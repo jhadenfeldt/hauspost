@@ -1,5 +1,5 @@
 use crate::backend::*;
-use crate::store::{Account, InboxRow, NEW_ARCHIVE, Section, Store};
+use crate::store::{Account, InboxRow, Message, NEW_ARCHIVE, Section, Store};
 use crate::{Error, Result};
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -72,6 +72,23 @@ impl Engine {
         Ok(!self.store().pending(account)?.is_empty())
     }
 
+    /// What is stored of a conversation, oldest message first.
+    pub fn conversation(&self, account: i64, thread: &str) -> Result<Vec<Message>> {
+        self.store().conversation(account, thread)
+    }
+
+    /// Downloads a conversation, after which it can be read offline.
+    pub fn load_conversation(&self, account: i64, thread: &str, backend: &dyn Backend) -> Result<()> {
+        let _one_at_a_time = lock(&self.syncing);
+        let messages = backend.conversation(&self.remote_id(account)?, thread)?;
+        self.store().save_conversation(account, &messages)
+    }
+
+    fn remote_id(&self, account: i64) -> Result<String> {
+        let found = self.accounts()?.into_iter().find(|a| a.id == account);
+        Ok(found.ok_or(Error::UnknownAccount(account))?.remote_id)
+    }
+
     pub fn mark_seen(&self, account: i64, thread: &str, seen: bool) -> Result<()> {
         let mut store = self.store();
         let updates: Vec<_> = store
@@ -123,8 +140,7 @@ impl Engine {
     /// older mail left to load: call it again for the next page.
     pub fn sync(&self, account: i64, backend: &dyn Backend) -> Result<bool> {
         let _one_at_a_time = lock(&self.syncing);
-        let remote = self.accounts()?.into_iter().find(|a| a.id == account);
-        let remote = remote.ok_or(Error::UnknownAccount(account))?.remote_id;
+        let remote = self.remote_id(account)?;
 
         self.push(account, &remote, backend)?;
         let mailboxes = backend.mailboxes(&remote)?;

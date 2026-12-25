@@ -65,6 +65,12 @@ impl Backend for Fake {
         let ids = self.changed.lock().unwrap().clone().ok_or(Error::CursorExpired)?;
         Ok(Change { cursor: "2".into(), changed: self.emails(account, &ids)?, removed: vec![] })
     }
+    fn conversation(&self, _: &str, thread: &str) -> Result<Vec<(Email, Body)>> {
+        self.check()?;
+        let mail = self.mail.lock().unwrap();
+        let body = |e: &Email| Body { text: Some(format!("Text of {}", e.id)), html: None };
+        Ok(mail.iter().filter(|e| e.thread == thread).map(|e| (e.clone(), body(e))).collect())
+    }
     fn emails(&self, _: &str, ids: &[String]) -> Result<Vec<Email>> {
         Ok(self.mail.lock().unwrap().iter().filter(|e| ids.contains(&e.id)).cloned().collect())
     }
@@ -226,6 +232,26 @@ fn a_conversation_is_one_row() {
     assert_eq!(rows[0].subject, "Subject 2");
     engine.mark_seen(a, "t2", true).unwrap();
     assert_eq!(engine.new_count(Some(a)).unwrap(), 0);
+}
+
+#[test]
+fn a_conversation_can_be_read_offline_even_after_it_changes() {
+    let engine = Engine::in_memory().unwrap();
+    let a = add(&engine, "a");
+    let reply = Email { thread: "t2".into(), mailboxes: vec!["sent".into()], ..mail(3, true) };
+    let server = Fake::with(vec![mail(2, false), reply]);
+    sync_all(&engine, a, &server);
+    assert_eq!(engine.conversation(a, "t2").unwrap()[0].body, None);
+    engine.load_conversation(a, "t2", &server).unwrap();
+
+    server.mail.lock().unwrap()[0].flagged = true;
+    *server.changed.lock().unwrap() = Some(vec!["e2".into()]);
+    sync_all(&engine, a, &server);
+    *server.offline.lock().unwrap() = true;
+    let messages = engine.conversation(a, "t2").unwrap();
+    assert_eq!(messages.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["e2", "e3"]);
+    assert!(messages[0].flagged);
+    assert_eq!(messages[0].body.as_ref().unwrap().text.as_deref(), Some("Text of e2"));
 }
 
 #[test]

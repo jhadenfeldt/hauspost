@@ -8,10 +8,10 @@ mod engine;
 mod jmap;
 mod store;
 
-pub use backend::{Backend, Change, Email, EmailUpdate, Mailbox, Outcome, Page, RemoteAccount, Role};
+pub use backend::{Backend, Body, Change, Email, EmailUpdate, Mailbox, Outcome, Page, RemoteAccount, Role};
 pub use engine::{Engine, Undo};
 pub use jmap::{Credentials, JmapBackend, discover};
-pub use store::{Account, InboxRow, Section};
+pub use store::{Account, InboxRow, Message, Section};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

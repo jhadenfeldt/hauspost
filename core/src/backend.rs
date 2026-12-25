@@ -62,6 +62,14 @@ pub struct Email {
     pub has_attachment: bool,
 }
 
+/// What a message says. Either form can be missing.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Body {
+    pub text: Option<String>,
+    /// As the sender wrote it. Show it only with scripts and network access turned off.
+    pub html: Option<String>,
+}
+
 /// A page of a mailbox, newest first.
 pub struct Page {
     /// Sync position from *before* the page was read, so mail arriving meanwhile is not missed.
@@ -100,6 +108,8 @@ pub trait Backend: Send + Sync {
     fn page(&self, account: &str, mailbox: &str, until: Option<i64>, limit: usize) -> Result<Page>;
     /// Everything that changed since `cursor`, or `Error::CursorExpired`.
     fn changes(&self, account: &str, cursor: &str) -> Result<Change>;
+    /// Every message of a conversation, including replies in other mailboxes.
+    fn conversation(&self, account: &str, thread: &str) -> Result<Vec<(Email, Body)>>;
     /// Messages that no longer exist are left out.
     fn emails(&self, account: &str, ids: &[String]) -> Result<Vec<Email>>;
     /// Applies updates in order and returns one outcome for each.

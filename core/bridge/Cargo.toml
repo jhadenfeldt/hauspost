@@ -1,0 +1,23 @@
+[package]
+name = "hauspost-bridge"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "hauspost"
+crate-type = ["cdylib", "staticlib"]
+
+[[bin]]
+name = "bindgen"
+path = "src/bin/bindgen.rs"
+required-features = ["bindgen"]
+
+[features]
+bindgen = ["uniffi/cli"]
+
+[dependencies]
+hauspost-core = { path = ".." }
+thiserror = "2"
+uniffi = "0.33"
+url = "2.5"

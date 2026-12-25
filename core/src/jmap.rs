@@ -246,6 +246,14 @@ fn parse_email(e: &Value) -> Result<Email> {
     })
 }
 
+/// Joins the text of the parts that are really of this type. For a message with only one
+/// form, JMAP lists the same part under both names.
+fn parse_body(email: &Value, list: &str, kind: &str) -> Option<String> {
+    let parts = email[list].as_array()?.iter().filter(|p| p["type"] == kind);
+    let values: Vec<_> = parts.filter_map(|p| email["bodyValues"][p["partId"].as_str()?]["value"].as_str()).collect();
+    (!values.is_empty()).then(|| values.join("\n"))
+}
+
 fn parse_emails(value: &Value) -> Result<Vec<Email>> {
     value["list"].as_array().into_iter().flatten().map(parse_email).collect()
 }
@@ -330,6 +338,28 @@ impl Backend for JmapBackend {
         changed.dedup();
         changed.retain(|id| !removed.contains(id));
         Ok(Change { cursor, changed: self.emails(account, &changed)?, removed })
+    }
+
+    fn conversation(&self, account: &str, thread: &str) -> Result<Vec<(Email, Body)>> {
+        let properties: Vec<_> =
+            EMAIL_PROPERTIES.iter().chain(&["textBody", "htmlBody", "bodyValues"]).collect();
+        let answers = self.call(&[
+            ("Thread/get", json!({ "accountId": account, "ids": [thread] })),
+            ("Email/get", json!({
+                "accountId": account, "properties": properties, "bodyProperties": ["partId", "type"],
+                "fetchTextBodyValues": true, "fetchHTMLBodyValues": true, "maxBodyValueBytes": 1_000_000,
+                "#ids": { "resultOf": "0", "name": "Thread/get", "path": "/list/*/emailIds" },
+            })),
+        ])?;
+        if let Some((_, error)) = answers.iter().find(|(name, _)| name == "error") {
+            return Err(method_error(error));
+        }
+        let list = answers[1].1["list"].as_array().into_iter().flatten();
+        list.map(|e| {
+            let body = Body { text: parse_body(e, "textBody", "text/plain"), html: parse_body(e, "htmlBody", "text/html") };
+            Ok((parse_email(e)?, body))
+        })
+        .collect()
     }
 
     fn emails(&self, account: &str, ids: &[String]) -> Result<Vec<Email>> {

@@ -37,6 +37,11 @@ CREATE TABLE email (
     seen INTEGER NOT NULL, flagged INTEGER NOT NULL, has_attachment INTEGER NOT NULL,
     PRIMARY KEY (account, id)
 ) WITHOUT ROWID;
+CREATE TABLE body (
+    account INTEGER NOT NULL, email TEXT NOT NULL, text TEXT, html TEXT,
+    PRIMARY KEY (account, email),
+    FOREIGN KEY (account, email) REFERENCES email ON DELETE CASCADE
+) WITHOUT ROWID;
 CREATE INDEX email_thread ON email (account, thread);
 CREATE TABLE email_mailbox (
     account INTEGER NOT NULL, email TEXT NOT NULL, mailbox TEXT NOT NULL,
@@ -86,6 +91,21 @@ pub struct InboxRow {
     pub has_attachment: bool,
     /// How many messages of the conversation are in the inbox.
     pub messages: u32,
+}
+
+/// One message of an open conversation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Message {
+    pub id: String,
+    pub from_name: String,
+    pub from_address: String,
+    pub subject: String,
+    pub preview: String,
+    pub received_at: i64,
+    pub seen: bool,
+    pub flagged: bool,
+    /// `None` until it has been downloaded.
+    pub body: Option<Body>,
 }
 
 pub(crate) struct SyncState {
@@ -218,6 +238,46 @@ impl Store {
         Ok(tx.commit()?)
     }
 
+    pub fn save_conversation(&mut self, account: i64, messages: &[(Email, Body)]) -> Result<()> {
+        let tx = self.0.transaction()?;
+        for (email, body) in messages {
+            save_emails(&tx, account, std::slice::from_ref(email))?;
+            tx.execute(
+                "INSERT OR REPLACE INTO body (account, email, text, html) VALUES (?, ?, ?, ?)",
+                params![account, email.id, body.text, body.html],
+            )?;
+        }
+        Ok(tx.commit()?)
+    }
+
+    /// Oldest first. Leaves out drafts and deleted messages.
+    pub fn conversation(&self, account: i64, thread: &str) -> Result<Vec<Message>> {
+        let mut q = self.0.prepare_cached(
+            "SELECT e.id, e.from_name, e.from_address, e.subject, e.preview, e.received_at, e.seen, e.flagged,
+                    b.email IS NOT NULL, b.text, b.html
+             FROM email e LEFT JOIN body b ON b.account = e.account AND b.email = e.id
+             WHERE e.account = ? AND e.thread = ? AND NOT EXISTS (
+                 SELECT 1 FROM email_mailbox em JOIN mailbox m ON m.account = em.account AND m.id = em.mailbox
+                 WHERE em.account = e.account AND em.email = e.id AND m.role IN ('trash', 'junk', 'drafts'))
+             ORDER BY e.received_at, e.id",
+        )?;
+        let rows = q.query_map(params![account, thread], |r| {
+            let body = if r.get(8)? { Some(Body { text: r.get(9)?, html: r.get(10)? }) } else { None };
+            Ok(Message {
+                id: r.get(0)?,
+                from_name: r.get(1)?,
+                from_address: r.get(2)?,
+                subject: r.get(3)?,
+                preview: r.get(4)?,
+                received_at: r.get(5)?,
+                seen: r.get(6)?,
+                flagged: r.get(7)?,
+                body,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn remove_email(&self, account: i64, email: &str) -> Result<()> {
         self.0.execute("DELETE FROM email WHERE account = ? AND id = ?", params![account, email])?;
         Ok(())
@@ -332,8 +392,9 @@ fn pending(db: &Connection, account: i64, email: Option<&str>) -> Result<Vec<Pen
 /// Stores what the server says, then puts actions it has not seen yet back on top.
 fn save_emails(db: &Connection, account: i64, emails: &[Email]) -> Result<()> {
     let mut insert = db.prepare_cached(
-        "INSERT OR REPLACE INTO email (account, id, thread, from_name, from_address, subject, preview,
-            received_at, seen, flagged, has_attachment) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO email (account, id, thread, from_name, from_address, subject, preview,
+            received_at, seen, flagged, has_attachment) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT DO UPDATE SET thread = excluded.thread, seen = excluded.seen, flagged = excluded.flagged",
     )?;
     for e in emails {
         insert.execute(params![

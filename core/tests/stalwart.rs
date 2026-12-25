@@ -88,6 +88,9 @@ fn unified_inbox_across_two_logins_and_a_shared_mailbox() {
     let row = &engine.inbox(Some(a), Section::New, 0, 1).unwrap()[0];
     assert_eq!((row.from_name.as_str(), row.preview.as_str()), ("Nora", "The spare set is in the blue tin."));
     assert_eq!(row.received_at, 1767261660);
+    engine.load_conversation(a, &row.thread, &alice).unwrap();
+    let body = engine.conversation(a, &row.thread).unwrap()[0].body.clone().unwrap();
+    assert_eq!((body.text.as_deref(), body.html), (Some("The spare set is in the blue tin."), None));
 
     // New mail arrives as a change, and an action made here reaches a second device.
     alice_box.receive("four", 4);
