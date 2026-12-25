@@ -6,7 +6,10 @@ use serde_json::{Value, json};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-const SERVER: &str = "http://127.0.0.1:8080";
+const SERVER: &str = match option_env!("HAUSPOST_TEST_SERVER") {
+    Some(server) => server,
+    None => "http://127.0.0.1:8080",
+};
 
 /// The tests share the mailboxes, so they take turns.
 static TURN: Mutex<()> = Mutex::new(());

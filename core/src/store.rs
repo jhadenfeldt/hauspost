@@ -470,6 +470,38 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    pub fn known(&self, account: i64) -> Result<Vec<Known>> {
+        let mut q = self.0.prepare_cached("SELECT id, seen, flagged FROM email WHERE account = ?")?;
+        let rows = q.query_map([account], |r| Ok(Known { id: r.get(0)?, seen: r.get(1)?, flagged: r.get(2)? }))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn ids_in(&self, account: i64, thread: &str) -> Result<Vec<String>> {
+        let mut q = self.0.prepare_cached("SELECT id FROM email WHERE account = ? AND thread = ?")?;
+        let rows = q.query_map(params![account, thread], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Follows a message whose id changed on the server.
+    pub fn rename_email(&mut self, account: i64, old: &str, new: &str) -> Result<()> {
+        let tx = self.0.transaction()?;
+        tx.pragma_update(None, "defer_foreign_keys", true)?;
+        let sql = "SELECT EXISTS (SELECT 1 FROM email WHERE account = ? AND id = ?)";
+        if tx.query_row(sql, params![account, old], |r| r.get(0))? {
+            tx.execute("DELETE FROM email WHERE account = ? AND id = ?", params![account, new])?;
+            tx.execute("UPDATE email SET id = ? WHERE account = ? AND id = ?", params![new, account, old])?;
+        }
+        for table in ["body", "email_mailbox", "pending"] {
+            tx.execute(&format!("UPDATE {table} SET email = ? WHERE account = ? AND email = ?"), params![new, account, old])?;
+        }
+        tx.execute(
+            "UPDATE draft SET source = json_set(source, '$.email', ?1)
+             WHERE json_extract(source, '$.account') = ?2 AND json_extract(source, '$.email') = ?3",
+            params![new, account, old],
+        )?;
+        Ok(tx.commit()?)
+    }
+
     pub fn remove_email(&self, account: i64, email: &str) -> Result<()> {
         self.0.execute("DELETE FROM email WHERE account = ? AND id = ?", params![account, email])?;
         Ok(())

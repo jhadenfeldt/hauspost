@@ -117,6 +117,14 @@ pub struct Page {
     pub emails: Vec<Email>,
 }
 
+/// A message in local storage.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Known {
+    pub id: String,
+    pub seen: bool,
+    pub flagged: bool,
+}
+
 pub struct Change {
     pub cursor: String,
     pub changed: Vec<Email>,
@@ -137,6 +145,8 @@ pub enum EmailUpdate {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Outcome {
     Done,
+    /// Done, and the message has this id from now on.
+    Moved(String),
     /// The server refused for good; trying again will not help.
     Rejected(String),
     /// Try again at the next sync.
@@ -148,10 +158,12 @@ pub trait Backend: Send + Sync {
     fn create_mailbox(&self, account: &str, name: &str, role: Role) -> Result<String>;
     /// Messages received at or before `until`, newest first.
     fn page(&self, account: &str, mailbox: &str, until: Option<i64>, limit: usize) -> Result<Page>;
-    /// Everything that changed since `cursor`, or `Error::CursorExpired`.
-    fn changes(&self, account: &str, cursor: &str) -> Result<Change>;
-    /// Every message of a conversation, including replies in other mailboxes.
-    fn conversation(&self, account: &str, thread: &str) -> Result<Vec<(Email, Body)>>;
+    /// Everything that changed since `cursor`, or `Error::CursorExpired`. Servers that do not
+    /// remember what they deleted need the messages that are `known` here.
+    fn changes(&self, account: &str, cursor: &str, known: &[Known]) -> Result<Change>;
+    /// Every message of a conversation, including replies in other mailboxes. The ones that are
+    /// `known` here help servers that cannot search for them.
+    fn conversation(&self, account: &str, thread: &str, known: &[String]) -> Result<Vec<(Email, Body)>>;
     /// Messages that no longer exist are left out.
     fn emails(&self, account: &str, ids: &[String]) -> Result<Vec<Email>>;
     /// Applies updates in order and returns one outcome for each.
@@ -161,4 +173,19 @@ pub trait Backend: Send + Sync {
     /// Sends a message by way of the `drafts` mailbox and keeps it in `sent`. With `retry`, an
     /// earlier attempt ended without an answer, so look for the message before sending it again.
     fn send(&self, account: &str, mail: &Outgoing, drafts: &str, sent: &str, retry: bool) -> Result<Outcome>;
+}
+
+/// A mail server the user is signed in to.
+pub trait Server: Backend {
+    fn accounts(&self) -> &[RemoteAccount];
+    /// Finds out whether this login can also send, when another server does that.
+    fn check_sending(&self) -> Result<()>;
+    /// Opens a connection on which the server reports changes in any account of this login.
+    fn listen(&self) -> Result<Box<dyn Listen>>;
+}
+
+/// An open connection to the server that tells when something changed.
+pub trait Listen: Send {
+    /// Waits for the next change, however long that takes. Any error ends the connection.
+    fn next(&mut self) -> Result<()>;
 }

@@ -12,6 +12,8 @@ struct Fake {
     offline: Mutex<bool>,
     refuse: Mutex<bool>,
     no_new_mailboxes: bool,
+    /// Gives a message another id when it moves, like IMAP.
+    new_ids: bool,
     page_size: Option<usize>,
     envelope: Envelope,
     sent: Mutex<Vec<(Outgoing, bool)>>,
@@ -67,12 +69,12 @@ impl Backend for Fake {
         emails.truncate(self.page_size.unwrap_or(limit));
         Ok(Page { cursor: "1".into(), emails })
     }
-    fn changes(&self, account: &str, _: &str) -> Result<Change> {
+    fn changes(&self, account: &str, _: &str, _: &[Known]) -> Result<Change> {
         self.check()?;
         let ids = self.changed.lock().unwrap().clone().ok_or(Error::CursorExpired)?;
         Ok(Change { cursor: "2".into(), changed: self.emails(account, &ids)?, removed: vec![] })
     }
-    fn conversation(&self, _: &str, thread: &str) -> Result<Vec<(Email, Body)>> {
+    fn conversation(&self, _: &str, thread: &str, _: &[String]) -> Result<Vec<(Email, Body)>> {
         self.check()?;
         let mail = self.mail.lock().unwrap();
         let body = |e: &Email| Body { text: Some(format!("Text of {}", e.id)), html: None, envelope: self.envelope.clone() };
@@ -86,7 +88,7 @@ impl Backend for Fake {
         let refuse = *self.refuse.lock().unwrap();
         let mut mail = self.mail.lock().unwrap();
         Ok(updates.iter().map(|(id, update)| {
-            let Some(e) = mail.iter_mut().find(|e| e.id == *id) else { return Outcome::Rejected("notFound".into()) };
+            let Some(e) = mail.iter_mut().find(|e| e.id.trim_end_matches('+') == id.trim_end_matches('+')) else { return Outcome::Rejected("notFound".into()) };
             match update {
                 _ if refuse => return Outcome::Rejected("forbidden".into()),
                 EmailUpdate::Seen(on) => e.seen = *on,
@@ -94,6 +96,10 @@ impl Backend for Fake {
                 EmailUpdate::Mailboxes(to) if to.iter().any(|m| m.contains(':')) => return Outcome::Rejected("invalid".into()),
                 EmailUpdate::Mailboxes(to) => e.mailboxes = to.clone(),
                 EmailUpdate::Spam { spam, to } => { e.mailboxes = to.clone(); e.possible_spam = *spam }
+            }
+            if self.new_ids && matches!(update, EmailUpdate::Mailboxes(_) | EmailUpdate::Spam { .. }) {
+                e.id.push('+');
+                return Outcome::Moved(e.id.clone());
             }
             Outcome::Done
         }).collect())
@@ -173,6 +179,39 @@ fn undo_restores_the_message() {
     assert_eq!(threads(&engine, None, Section::New), ["t1"]);
     sync_all(&engine, a, &server);
     assert_eq!(server.get("e1").mailboxes, ["in"]);
+}
+
+#[test]
+fn a_message_that_gets_a_new_id_stays_the_same_message() {
+    let engine = Engine::in_memory().unwrap();
+    let envelope = Envelope { message_id: vec!["1@x".into()], ..Default::default() };
+    let server = Fake { new_ids: true, envelope, ..Fake::with(vec![mail(1, false)]) };
+    let a = add(&engine, "a");
+    sync_all(&engine, a, &server);
+    engine.load_conversation(a, "t1", &server).unwrap();
+    let reply = engine.reply(a, "t1", false, intro).unwrap();
+
+    let archived = engine.archive(a, "t1").unwrap();
+    engine.sync(a, &server).unwrap();
+    assert_eq!((server.get("e1+").mailboxes, threads(&engine, None, Section::New).len()), (vec!["arch".to_string()], 0));
+    engine.undo(&archived).unwrap();
+    engine.sync(a, &server).unwrap();
+    assert_eq!(server.get("e1++").mailboxes, ["in"]);
+    engine.undo(&archived).unwrap(); // twice does no harm
+    // Two moves in one go, and the text is still there without asking the server.
+    let spam = engine.mark_spam(a, "t1").unwrap();
+    engine.sync(a, &server).unwrap();
+    engine.undo(&spam).unwrap();
+    engine.sync(a, &server).unwrap();
+    let messages = engine.conversation(a, "t1").unwrap();
+    assert_eq!((messages.len(), messages[0].id.as_str()), (1, server.mail.lock().unwrap()[0].id.as_str()));
+    assert!(messages[0].body.is_some());
+    assert!(!engine.has_unsent_actions(a).unwrap());
+
+    // An answer begun before still belongs to the message.
+    engine.send_later(&reply, Duration::ZERO).unwrap();
+    engine.send_waiting(a, &server).unwrap();
+    assert_eq!(server.sent.lock().unwrap()[0].0.answers.as_ref(), Some(&messages[0].id));
 }
 
 #[test]

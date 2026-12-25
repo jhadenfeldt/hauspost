@@ -194,32 +194,6 @@ impl JmapBackend {
         })
     }
 
-    pub fn accounts(&self) -> &[RemoteAccount] {
-        &self.accounts
-    }
-
-    /// Opens a connection on which the server reports changes in any account of this login.
-    pub fn listen(&self) -> Result<Listener> {
-        let url = self.events.as_ref().ok_or_else(|| Error::Protocol("the server does not report changes".into()))?;
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .max_redirects(0)
-            .max_redirects_will_error(false)
-            .timeout_connect(Some(Duration::from_secs(10)))
-            .timeout_recv_response(Some(Duration::from_secs(60)))
-            // It stays open for as long as the server says something now and then.
-            .timeout_per_read(Some(PING + Duration::from_secs(60)))
-            .user_agent("Hauspost")
-            .build()
-            .into();
-        let request = agent.get(url.as_str()).header("Authorization", &self.authorization);
-        let request = request.header("Accept", "text/event-stream").header("Accept-Encoding", "identity");
-        let response = request.call().map_err(offline)?;
-        check(response.status().as_u16())?;
-        let body = response.into_body().into_with_config().limit(u64::MAX).reader();
-        Ok(Listener { lines: BufReader::new(body) })
-    }
-
     /// Runs the calls in order and returns one `(name, arguments)` for each.
     fn call(&self, calls: &[(&str, Value)]) -> Result<Vec<(String, Value)>> {
         self.call_using(&[CORE, MAIL], calls)
@@ -273,14 +247,12 @@ impl JmapBackend {
 /// How often the server shows that a [`Listener`] is still connected.
 const PING: Duration = Duration::from_secs(300);
 
-/// An open connection to the server that tells when something changed.
-pub struct Listener {
+struct Listener {
     lines: BufReader<ureq::BodyReader<'static>>,
 }
 
-impl Listener {
-    /// Waits for the next change, however long that takes. Any error ends the connection.
-    pub fn next(&mut self) -> Result<()> {
+impl Listen for Listener {
+    fn next(&mut self) -> Result<()> {
         let mut is_change = false;
         let mut line = String::new();
         loop {
@@ -377,7 +349,7 @@ fn parse_email(e: &Value) -> Result<Email> {
 ///
 /// Stalwart writes `X-Spam-Status: No` and `X-Spam-Score: ham, score=3.20`, and calls a message
 /// spam from 5 points. SpamAssassin writes `X-Spam-Status: No, score=3.2 required=5.0`.
-fn possible_spam(status: &str, score: &str) -> bool {
+pub(crate) fn possible_spam(status: &str, score: &str) -> bool {
     let status = status.trim().to_ascii_lowercase();
     // Stalwart gives a reason when it trusts a sender in spite of the score.
     if status.contains("reason=") {
@@ -455,7 +427,7 @@ impl Backend for JmapBackend {
         Ok(Page { cursor: text(&answers[0].1["state"]), emails: parse_emails(&answers[2].1)? })
     }
 
-    fn changes(&self, account: &str, cursor: &str) -> Result<Change> {
+    fn changes(&self, account: &str, cursor: &str, _: &[Known]) -> Result<Change> {
         let mut cursor = cursor.to_string();
         let (mut changed, mut removed) = (Vec::new(), Vec::new());
         loop {
@@ -486,7 +458,7 @@ impl Backend for JmapBackend {
         Ok(Change { cursor, changed: self.emails(account, &changed)?, removed })
     }
 
-    fn conversation(&self, account: &str, thread: &str) -> Result<Vec<(Email, Body)>> {
+    fn conversation(&self, account: &str, thread: &str, _: &[String]) -> Result<Vec<(Email, Body)>> {
         let properties: Vec<_> =
             EMAIL_PROPERTIES.iter().chain(&["textBody", "htmlBody", "bodyValues", "replyTo", "to", "cc", "messageId", "references"]).collect();
         let answers = self.call(&[
@@ -635,6 +607,37 @@ impl Backend for JmapBackend {
             _ => return Ok(result),
         };
         Ok(result)
+    }
+}
+
+impl Server for JmapBackend {
+    fn accounts(&self) -> &[RemoteAccount] {
+        &self.accounts
+    }
+
+    fn check_sending(&self) -> Result<()> {
+        Ok(()) // the same server does it
+    }
+
+    fn listen(&self) -> Result<Box<dyn Listen>> {
+        let url = self.events.as_ref().ok_or_else(|| Error::Protocol("the server does not report changes".into()))?;
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .max_redirects(0)
+            .max_redirects_will_error(false)
+            .timeout_connect(Some(Duration::from_secs(10)))
+            .timeout_recv_response(Some(Duration::from_secs(60)))
+            // It stays open for as long as the server says something now and then.
+            .timeout_per_read(Some(PING + Duration::from_secs(60)))
+            .user_agent("Hauspost")
+            .build()
+            .into();
+        let request = agent.get(url.as_str()).header("Authorization", &self.authorization);
+        let request = request.header("Accept", "text/event-stream").header("Accept-Encoding", "identity");
+        let response = request.call().map_err(offline)?;
+        check(response.status().as_u16())?;
+        let body = response.into_body().into_with_config().limit(u64::MAX).reader();
+        Ok(Box::new(Listener { lines: BufReader::new(body) }))
     }
 }
 

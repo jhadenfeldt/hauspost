@@ -219,7 +219,7 @@ pub struct Notice {
 
 /// An open connection on which the server reports changes.
 #[derive(uniffi::Object)]
-pub struct Listener(Mutex<core::Listener>);
+pub struct Listener(Mutex<Box<dyn core::Listen>>);
 
 #[uniffi::export]
 impl Listener {
@@ -235,7 +235,7 @@ pub struct SignIn {
     server: String,
     username: String,
     password: String,
-    backend: Arc<core::JmapBackend>,
+    backend: Arc<dyn core::Server>,
 }
 
 #[uniffi::export]
@@ -262,7 +262,7 @@ pub fn sign_in(server: String, username: String, password: String) -> Result<Arc
     Ok(Arc::new(SignIn { server, username, password, backend }))
 }
 
-fn connect(server: &str, username: &str, password: &str) -> Result<Arc<core::JmapBackend>> {
+fn connect(server: &str, username: &str, password: &str) -> Result<Arc<dyn core::Server>> {
     let url = url::Url::parse(server).map_err(|e| MailError::Other { detail: e.to_string() })?;
     let login = core::Credentials::Basic { username: username.into(), password: password.into() };
     Ok(Arc::new(core::JmapBackend::connect(&url, &login)?))
@@ -277,11 +277,11 @@ pub struct Mail {
     engine: core::Engine,
     secrets: Arc<dyn Secrets>,
     /// Open connections, by login.
-    connections: Mutex<HashMap<String, Arc<core::JmapBackend>>>,
+    connections: Mutex<HashMap<String, Arc<dyn core::Server>>>,
 }
 
 impl Mail {
-    fn backend(&self, account: i64) -> Result<Arc<core::JmapBackend>> {
+    fn backend(&self, account: i64) -> Result<Arc<dyn core::Server>> {
         let account = self.engine.accounts()?.into_iter().find(|a| a.id == account);
         let account = account.ok_or_else(|| MailError::Other { detail: "unknown account".into() })?;
         let key = key(&account.session_url, &account.username);
@@ -303,7 +303,7 @@ impl Mail {
         Ok(result?)
     }
 
-    fn connections(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<core::JmapBackend>>> {
+    fn connections(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<dyn core::Server>>> {
         self.connections.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }

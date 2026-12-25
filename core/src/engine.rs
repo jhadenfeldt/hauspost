@@ -22,6 +22,8 @@ pub struct Engine {
     /// One exchange at a time for each account, so an older answer cannot overwrite a
     /// newer one. Separate, so that a slow server does not hold up the others.
     syncing: Mutex<HashMap<i64, Arc<Mutex<()>>>>,
+    /// Ids that changed since the app started, from old to new. An [`Undo`] may have the old one.
+    moved: Mutex<HashMap<(i64, String), String>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -47,7 +49,7 @@ impl Engine {
     }
 
     fn with(store: Store) -> Self {
-        Self { store: Mutex::new(store), syncing: Mutex::default() }
+        Self { store: Mutex::new(store), syncing: Mutex::default(), moved: Mutex::default() }
     }
 
     fn store(&self) -> MutexGuard<'_, Store> {
@@ -124,7 +126,8 @@ impl Engine {
     pub fn load_conversation(&self, account: i64, thread: &str, backend: &dyn Backend) -> Result<()> {
         let exchange = self.exchange_lock(account);
         let _one_at_a_time = lock(&exchange);
-        let messages = backend.conversation(&self.remote_id(account)?, thread)?;
+        let known = self.store().ids_in(account, thread)?;
+        let messages = backend.conversation(&self.remote_id(account)?, thread, &known)?;
         self.store().save_conversation(account, &messages)
     }
 
@@ -218,7 +221,18 @@ impl Engine {
     }
 
     pub fn undo(&self, undo: &Undo) -> Result<()> {
-        self.store().enqueue(undo.account, &undo.updates)
+        let mut store = self.store();
+        let updates: Vec<_> = undo.updates.iter().map(|(id, u)| (self.id_now(undo.account, id), u.clone())).collect();
+        store.enqueue(undo.account, &updates)
+    }
+
+    fn id_now(&self, account: i64, id: &str) -> String {
+        let moved = lock(&self.moved);
+        let mut now = id.to_string();
+        while let Some(next) = moved.get(&(account, now.clone())) {
+            now = next.clone();
+        }
+        now
     }
 
     // ---- Writing ----
@@ -460,7 +474,7 @@ impl Engine {
                 continue;
             }
             match backend.send(remote, &mail, &drafts, &sent, waiting.tried) {
-                Ok(Outcome::Done) => self.store().remove_draft(draft.id)?,
+                Ok(Outcome::Done | Outcome::Moved(_)) => self.store().remove_draft(draft.id)?,
                 Ok(Outcome::Later) => {}
                 Ok(Outcome::Rejected(why)) | Err(Error::Protocol(why)) => self.store().reopen_draft(draft.id, Some(&why))?,
                 Err(e) => return Err(e),
@@ -488,7 +502,8 @@ impl Engine {
 
         let mut state = self.store().sync_state(account)?;
         if let Some(cursor) = &state.cursor {
-            match backend.changes(&remote, cursor) {
+            let known = self.store().known(account)?;
+            match backend.changes(&remote, cursor, &known) {
                 Ok(change) => self.store().save_change(account, &change)?,
                 Err(Error::CursorExpired) => state.cursor = None,
                 Err(e) => return Err(e),
@@ -558,9 +573,18 @@ impl Engine {
             match outcome {
                 Outcome::Later => break, // keep the order: later actions wait too
                 Outcome::Done => self.store().finish(p.id)?,
+                Outcome::Moved(to) => {
+                    let mut store = self.store(); // held, so that an undo has the right id
+                    let from = self.id_now(account, &p.email);
+                    store.finish(p.id)?;
+                    if from != to {
+                        store.rename_email(account, &from, &to)?;
+                        lock(&self.moved).insert((account, from), to);
+                    }
+                }
                 Outcome::Rejected(_) => {
                     self.store().finish(p.id)?;
-                    rejected.push(p.email.clone());
+                    rejected.push(self.id_now(account, &p.email));
                 }
             }
         }
