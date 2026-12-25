@@ -1,5 +1,9 @@
 package dev.hadenfeldt.hauspost.ui
 
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Intent
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -41,6 +45,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -49,9 +54,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.net.toUri
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.hadenfeldt.hauspost.Delivery
 import dev.hadenfeldt.hauspost.MailViewModel
 import dev.hadenfeldt.hauspost.Move
+import dev.hadenfeldt.hauspost.Notifier
 import dev.hadenfeldt.hauspost.R
 import dev.hadenfeldt.hauspost.Toast
 import dev.hadenfeldt.hauspost.UiState
@@ -105,17 +114,68 @@ fun HauspostApp(model: MailViewModel) {
                     BackHandler(onBack = model::closeSpam)
                     SpamScreen(state, spam, onBack = model::closeSpam, model::open)
                 }
+                state.delivery != null -> {
+                    BackHandler { model.showNotifications(false) }
+                    Notifications(state, model)
+                }
                 state.showDrafts -> {
                     BackHandler { model.showDrafts(false) }
                     DraftsScreen(state, onBack = { model.showDrafts(false) }, model::openDraft)
                 }
-                else -> Home(state, model)
+                else -> {
+                    AskOnce()
+                    Home(state, model)
+                }
             }
             state.toast?.takeIf { composing == null }?.let {
                 ToastBar(it, onUndo = { model.undo(it) }, onGone = { model.dismiss(it) }, Modifier.align(Alignment.BottomCenter))
             }
         }
     }
+}
+
+/** Asks to show notifications when the inbox first appears, which is when it makes sense. */
+@Composable
+private fun AskOnce() {
+    val context = LocalContext.current
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    LaunchedEffect(Unit) {
+        @SuppressLint("InlinedApi") // shouldAsk is false on versions without it
+        if (Delivery.shouldAsk(context)) ask.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
+}
+
+@Composable
+private fun Notifications(state: UiState, model: MailViewModel) {
+    val context = LocalContext.current
+    var allowed by remember { mutableStateOf(Delivery.allowed(context)) }
+    var unrestricted by remember { mutableStateOf(Delivery.unrestricted(context)) }
+    LifecycleResumeEffect(Unit) { // the user may come back from Android's settings
+        allowed = Delivery.allowed(context)
+        unrestricted = Delivery.unrestricted(context)
+        onPauseOrDispose {}
+    }
+    @SuppressLint("BatteryLife") // the user has chosen a connection that stays open
+    fun unrestrict() = context.startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, "package:${context.packageName}".toUri()))
+    NotificationsScreen(
+        state.delivery ?: return, state.accounts, allowed, unrestricted,
+        onBack = { model.showNotifications(false) },
+        onChoose = {
+            model.choose(it)
+            if (it == Delivery.Instant && !unrestricted) unrestrict()
+        },
+        onAllow = {
+            context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
+        },
+        onUnrestrict = ::unrestrict,
+        onAccount = {
+            context.startActivity(
+                Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                    .putExtra(Settings.EXTRA_CHANNEL_ID, Notifier.channel(it.id)),
+            )
+        },
+    )
 }
 
 @Composable
@@ -133,6 +193,7 @@ private fun Home(state: UiState, model: MailViewModel) {
                 onInbox = { scope.launch { drawer.close() } },
                 onDrafts = { scope.launch { drawer.close() }; model.showDrafts(true) },
                 onSpam = { scope.launch { drawer.close() }; model.showSpam() },
+                onNotifications = { scope.launch { drawer.close() }; model.showNotifications(true) },
                 onAdd = { scope.launch { drawer.close() }; model.startAdding() },
                 onRemove = model::removeAccount,
             )
@@ -152,7 +213,7 @@ private fun Home(state: UiState, model: MailViewModel) {
 @Composable
 fun Drawer(
     accounts: List<Account>, newCount: Int, draftCount: Int,
-    onInbox: () -> Unit, onDrafts: () -> Unit, onSpam: () -> Unit, onAdd: () -> Unit, onRemove: (Long) -> Unit,
+    onInbox: () -> Unit, onDrafts: () -> Unit, onSpam: () -> Unit, onNotifications: () -> Unit, onAdd: () -> Unit, onRemove: (Long) -> Unit,
 ) {
     val palette = LocalPalette.current
     var removing by remember { mutableStateOf<Account?>(null) }
@@ -186,6 +247,10 @@ fun Drawer(
                     TextButton(onClick = { removing = account }) { Text(stringResource(R.string.remove), color = palette.faint, fontSize = 13.sp) }
                 }
             }
+        }
+        DrawerRow(Modifier.clickable(onClick = onNotifications)) {
+            Glyph(Icons.Bell, null)
+            Text(stringResource(R.string.notifications))
         }
         DrawerRow(Modifier.clickable(onClick = onAdd)) {
             Glyph(Icons.Plus, null)

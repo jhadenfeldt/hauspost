@@ -436,13 +436,18 @@ fn completes_people() {
     assert_eq!([found("sen"), found("SENDER 1"), found("1"), found("ender"), found("%"), found("s_n"), found(" ")], [1, 1, 1, 0, 0, 0, 0]);
 }
 
-/// The database as 0.1.0 made it, with one account, message and waiting action.
+/// Databases as earlier releases made them, with one account, message and waiting action.
 #[test]
 fn an_update_keeps_accounts_and_mail() {
-    let path = std::env::temp_dir().join(format!("hauspost-update-{}.db", std::process::id()));
+    keeps_accounts_and_mail("0.1.0", include_str!("version-0.1.0.sql"), 0);
+    keeps_accounts_and_mail("0.2.0", include_str!("version-0.2.0.sql"), 1);
+}
+
+fn keeps_accounts_and_mail(version: &str, database: &str, drafts: usize) {
+    let path = std::env::temp_dir().join(format!("hauspost-update-{version}-{}.db", std::process::id()));
     let _ = std::fs::remove_file(&path);
     let old = rusqlite::Connection::open(&path).unwrap();
-    old.execute_batch(include_str!("version-0.1.0.sql")).unwrap();
+    old.execute_batch(database).unwrap();
     drop(old);
     for _ in 0..2 {
         let engine = Engine::open(&path).unwrap();
@@ -450,7 +455,8 @@ fn an_update_keeps_accounts_and_mail() {
         assert_eq!(threads(&engine, None, Section::New), ["t1"]);
         assert_eq!(engine.conversation(1, "t1").unwrap()[0].body.as_ref().unwrap().text.as_deref(), Some("Hello"));
         assert!(engine.has_unsent_actions(1).unwrap());
-        assert!(engine.drafts().unwrap().is_empty());
+        assert_eq!(engine.drafts().unwrap().len(), drafts);
+        assert!(engine.notices().unwrap().is_empty());
     }
     for end in ["", "-wal", "-shm"] {
         let _ = std::fs::remove_file(format!("{}{end}", path.display()));
@@ -490,4 +496,54 @@ fn spam_leaves_the_inbox_and_can_come_back() {
     engine.delete(a, "t9").unwrap();
     engine.sync(a, &server).unwrap();
     assert_eq!(server.get("e9").mailboxes, ["bin"]);
+}
+
+#[test]
+fn only_mail_that_just_arrived_is_announced() {
+    const DAY: i64 = 24 * 60 * 60;
+    let engine = Engine::in_memory().unwrap();
+    let server = Fake::with(vec![mail(10 * DAY, false)]);
+    let a = add(&engine, "a");
+    sync_all(&engine, a, &server);
+    let notices = || engine.notices().unwrap().into_iter().map(|n| (n.subject, n.messages, n.alert)).collect::<Vec<_>>();
+    let arrive = |emails: Vec<Email>| {
+        *server.changed.lock().unwrap() = Some(emails.iter().map(|e| e.id.clone()).collect());
+        server.mail.lock().unwrap().extend(emails);
+        engine.sync(a, &server).unwrap();
+    };
+    assert!(notices().is_empty()); // the first download is not news
+
+    let at = |minute: i64| 10 * DAY + minute;
+    let one = Email { subject: "One".into(), thread: "t".into(), ..mail(at(1), false) };
+    let read = mail(at(2), true);
+    let elsewhere = Email { mailboxes: vec!["junk".into()], ..mail(at(3), false) };
+    arrive(vec![one.clone(), read, elsewhere, mail(2 * DAY, false)]); // the last one was copied here
+    assert_eq!(notices(), [("One".into(), 1, true)]);
+    assert_eq!(notices(), [("One".into(), 1, false)]); // told once
+    engine.sync(a, &server).unwrap();
+    assert_eq!(notices(), [("One".into(), 1, false)]);
+
+    arrive(vec![Email { subject: "Two".into(), thread: "t".into(), ..mail(at(4), false) }]);
+    assert_eq!(notices(), [("Two".into(), 2, true)]);
+
+    // The server forgot where we were. What is known stays, and later mail is still news.
+    *server.changed.lock().unwrap() = None;
+    server.mail.lock().unwrap().push(Email { subject: "Three".into(), ..mail(at(5), false) });
+    engine.sync(a, &server).unwrap();
+    assert_eq!(notices(), [("Three".into(), 1, true), ("Two".into(), 2, false)]);
+
+    // Read on another device.
+    let id = format!("e{}", at(5));
+    server.mail.lock().unwrap().iter_mut().find(|e| e.id == id).unwrap().seen = true;
+    *server.changed.lock().unwrap() = Some(vec![id]);
+    engine.sync(a, &server).unwrap();
+    assert_eq!(notices(), [("Two".into(), 2, false)]);
+
+    let undo = engine.archive(a, "t").unwrap();
+    assert!(notices().is_empty());
+    engine.undo(&undo).unwrap();
+    engine.clear_notices(Some((a, "other"))).unwrap();
+    assert_eq!(notices().len(), 1);
+    engine.clear_notices(Some((a, "t"))).unwrap();
+    assert!(notices().is_empty());
 }

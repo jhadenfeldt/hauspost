@@ -1,10 +1,13 @@
 package dev.hadenfeldt.hauspost
 
 import android.app.Application
+import android.app.NotificationManager
 import android.net.Uri
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -18,6 +21,8 @@ import org.robolectric.annotation.Config
 import uniffi.hauspost.Mail
 import uniffi.hauspost.MailException
 import uniffi.hauspost.Secrets
+import uniffi.hauspost.findServer
+import uniffi.hauspost.signIn
 import java.net.HttpURLConnection
 import java.net.URI
 import java.util.Base64
@@ -64,7 +69,8 @@ class StalwartTest {
 
         val secrets = Memory()
         var scheduled = 0L
-        val model = MailViewModel(ApplicationProvider.getApplicationContext(), Dispatchers.IO, { scheduled = it }) { Mail.open(folder.root.resolve("mail.db").path, secrets) }
+        var arranged = 0
+        val model = MailViewModel(ApplicationProvider.getApplicationContext(), Dispatchers.IO, { scheduled = it }, { arranged++ }) { Mail.open(folder.root.resolve("mail.db").path, secrets) }
         model.until("start") { it.ready }
         model.startAdding()
         model.edit { it.copy(address = "bob@example.org", server = server) }
@@ -79,10 +85,18 @@ class StalwartTest {
         model.nextStep()
 
         val row = model.until("mail") { it.new.size == 1 }.new.single()
+        assertTrue(arranged > 0)
         assertEquals(listOf("nora@example.net", "Grüße", "Schöne Feiertage"), listOf(row.sender, row.subject, row.preview))
         model.open(row)
         val open = model.until("text") { it.open?.messages?.singleOrNull()?.loaded == true && it.seen.size == 1 }
         assertEquals("Schöne Feiertage", open.open!!.messages.single().text)
+
+        // A notification opens it too, and one for mail that is gone does nothing.
+        model.closeConversation()
+        model.openFromNotification(row.account, "gone")
+        model.openFromNotification(99, row.thread)
+        model.openFromNotification(row.account, row.thread)
+        assertEquals("Grüße", model.until("opened") { it.open?.loading == false && it.open.messages.size == 1 }.open!!.subject)
 
         // Reply, close, go on, and take it back before it is sent.
         model.reply(all = false)
@@ -189,6 +203,89 @@ class StalwartTest {
         assertEquals(listOf(false, true, false, true), again.map { it.selected })
         model.stepBack()
         assertEquals(1, model.state.value.adding!!.step)
+    }
+
+    private fun receive(subject: String) {
+        val now = java.time.Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS)
+        jmap("""["Email/set",{"accountId":"${account()}","create":{"m":{"mailboxIds":{"${inbox()}":true},"subject":"$subject","receivedAt":"$now","from":[{"name":"Nora","email":"nora@example.net"}],"bodyStructure":{"type":"text/plain","partId":"1"},"bodyValues":{"1":{"value":"Text of $subject"}}}}},"0"]""")
+    }
+
+    private fun inbox(): String {
+        val boxes = org.json.JSONObject(jmap("""["Mailbox/get",{"accountId":"${account()}"},"0"]""")).getJSONArray("methodResponses").getJSONArray(0).getJSONObject(1).getJSONArray("list")
+        return (0..<boxes.length()).map(boxes::getJSONObject).first { it.optString("role") == "inbox" }.getString("id")
+    }
+
+    @Test fun notifiesOfNewMail() {
+        assumeTrue(server.isNotEmpty())
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        val manager = context.getSystemService(NotificationManager::class.java)
+        val mail = Mail.open(folder.root.resolve("mail.db").path, Memory())
+        val login = signIn(findServer("", server), "bob@example.org", "hauspost-bob-pw")
+        val bob = mail.addAccount(login, account(), "Work", 1u, true)
+        receive("old")
+        while (mail.sync(bob)) Unit
+
+        val notifier = Notifier(context, mail)
+        fun shown() = manager.activeNotifications.filter { "/" in it.tag }.associate { it.notification.extras.getString("android.text") to it }
+        fun until(what: String, condition: () -> Boolean) {
+            val end = System.nanoTime() + 20_000_000_000
+            while (!condition()) {
+                check(System.nanoTime() < end) { "Waited for: $what. Shown: ${shown().keys}" }
+                Thread.sleep(20)
+            }
+        }
+        val scope = CoroutineScope(Dispatchers.IO)
+        val watch = Watch({ mail }, scope, { null }, { accounts -> accounts.forEach { while (mail.sync(it)) Unit }; notifier.update() })
+        notifier.update()
+        assertTrue(shown().isEmpty())
+        watch.start()
+        Thread.sleep(1000)
+
+        receive("One")
+        receive("Two")
+        until("both") { shown().keys == setOf("One", "Two") }
+        val one = shown().getValue("One")
+        assertEquals("Nora", one.notification.extras.getString("android.title"))
+        assertEquals("One\nText of One", one.notification.extras.getCharSequence("android.bigText").toString())
+        assertEquals(Notifier.channel(bob), one.notification.channelId)
+        assertEquals(listOf("Archive", "Mark as read"), one.notification.actions.map { it.title })
+        assertEquals("Work", manager.getNotificationChannel(Notifier.channel(bob)).name)
+        val group = manager.activeNotifications.single { it.tag == "$bob" }.notification
+        assertEquals("2 new messages", group.extras.getString("android.title"))
+
+        // The buttons, which find the conversation by the link.
+        val (account, thread) = Notifier.conversation(shadowOf(one.notification.actions[0].actionIntent).savedIntent.data)!!
+        notifier.archive(account, thread)
+        assertEquals(setOf("Two"), shown().keys)
+        while (mail.sync(bob)) Unit
+        notifier.update()
+        assertEquals(setOf("Two"), shown().keys)
+
+        // Read on another device.
+        jmap("""["Email/query",{"accountId":"${account()}","filter":{"subject":"Two"}},"0"]""").let { answer ->
+            val id = org.json.JSONObject(answer).getJSONArray("methodResponses").getJSONArray(0).getJSONObject(1).getJSONArray("ids").getString(0)
+            jmap("""["Email/set",{"accountId":"${account()}","update":{"$id":{"keywords/${'$'}seen":true}}},"0"]""")
+        }
+        until("gone") { manager.activeNotifications.isEmpty() }
+
+        // Nothing while the app is open, nor afterwards for what came in the meantime.
+        notifier.setVisible(true)
+        receive("Seen on screen")
+        until("arrived") { mail.inbox(null, false, 0u, 9u).any { it.subject == "Seen on screen" } }
+        Thread.sleep(300)
+        notifier.setVisible(false)
+        assertTrue(shown().isEmpty())
+        Delivery.choose(context, Delivery.Off)
+        receive("Quiet")
+        until("arrived too") { mail.inbox(null, false, 0u, 9u).any { it.subject == "Quiet" } }
+        Thread.sleep(300)
+        assertTrue(shown().isEmpty())
+
+        mail.removeAccount(bob)
+        notifier.update()
+        assertEquals(null, manager.getNotificationChannel(Notifier.channel(bob)))
+        watch.stop()
+        scope.cancel()
     }
 
     private fun account(): String {

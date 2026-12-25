@@ -99,6 +99,7 @@ object Icons {
     val Down = icon("M6 9.5l6 6 6-6")
     val Draft = icon("M6 3.5h8l4 4v13H6zM14 3.5v4h4M9 12h6M9 16h4")
     val Spam = icon("M8.5 3.5h7l5 5v7l-5 5h-7l-5-5v-7zM12 8v4.5M12 15.8v.2")
+    val Bell = icon("M6 16.5v-5.5a6 6 0 0 1 12 0v5.5l1.5 1.500h-15zM10 20.500h4M12 5v-1.500")
     val Clip = icon("M18 11l-6.5 6.5a3.5 3.5 0 0 1-5-5L13.500 5.500a2.300 2.300 0 0 1 3.300 3.300L10 15.500")
 
     private fun icon(path: String) = ImageVector.Builder(defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f)

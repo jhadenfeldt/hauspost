@@ -200,6 +200,35 @@ pub trait Secrets: Send + Sync {
 #[derive(uniffi::Object)]
 pub struct Undo(core::Undo);
 
+/// New mail in one conversation, to notify the user of.
+#[derive(uniffi::Record)]
+pub struct Notice {
+    pub account: i64,
+    pub thread: String,
+    pub sender: String,
+    pub subject: String,
+    pub preview: String,
+    /// Seconds since 1970.
+    pub received_at: i64,
+    pub possible_spam: bool,
+    /// How many of its messages are new.
+    pub messages: u32,
+    /// Something arrived since `notices` was last called.
+    pub alert: bool,
+}
+
+/// An open connection on which the server reports changes.
+#[derive(uniffi::Object)]
+pub struct Listener(Mutex<core::Listener>);
+
+#[uniffi::export]
+impl Listener {
+    /// Returns when something changed, which can take hours. After an error, listen anew.
+    pub fn next(&self) -> Result<()> {
+        Ok(self.0.lock().unwrap_or_else(PoisonError::into_inner).next()?)
+    }
+}
+
 /// A successful sign-in that has not been added to the app yet.
 #[derive(uniffi::Object)]
 pub struct SignIn {
@@ -417,6 +446,54 @@ impl Mail {
     /// Downloads the newest messages in Junk. Uses the network.
     pub fn load_spam(&self, account: i64) -> Result<()> {
         self.with_backend(account, |backend| self.engine.load_spam(account, backend))
+    }
+
+    /// New mail to notify the user of. Take down notifications for anything that is not in it.
+    pub fn notices(&self) -> Result<Vec<Notice>> {
+        let notice = |n: core::Notice| Notice {
+            account: n.account,
+            thread: n.thread,
+            sender: if n.from_name.is_empty() { n.from_address } else { n.from_name },
+            subject: n.subject,
+            preview: n.preview,
+            received_at: n.received_at,
+            possible_spam: n.possible_spam,
+            messages: n.messages,
+            alert: n.alert,
+        };
+        Ok(self.engine.notices()?.into_iter().map(notice).collect())
+    }
+
+    /// The user has seen the new mail of one conversation.
+    pub fn clear_notice(&self, account: i64, thread: String) -> Result<()> {
+        Ok(self.engine.clear_notices(Some((account, &thread)))?)
+    }
+
+    /// The user has seen all new mail.
+    pub fn clear_notices(&self) -> Result<()> {
+        Ok(self.engine.clear_notices(None)?)
+    }
+
+    /// The accounts, grouped by login. One listener serves a whole group.
+    pub fn logins(&self) -> Result<Vec<Vec<i64>>> {
+        let mut logins: Vec<(String, Vec<i64>)> = Vec::new();
+        for a in self.engine.accounts()? {
+            let key = key(&a.session_url, &a.username);
+            match logins.iter_mut().find(|(known, _)| *known == key) {
+                Some((_, accounts)) => accounts.push(a.id),
+                None => logins.push((key, vec![a.id])),
+            }
+        }
+        Ok(logins.into_iter().map(|(_, accounts)| accounts).collect())
+    }
+
+    /// Connects to the server of an account, which then reports changes. Uses the network.
+    pub fn listen(&self, account: i64) -> Result<Arc<Listener>> {
+        let listener = self.backend(account)?.listen();
+        if matches!(listener, Err(core::Error::AuthFailed)) {
+            self.connections().clear(); // sign in afresh next time
+        }
+        Ok(Arc::new(Listener(Mutex::new(listener?))))
     }
 
     pub fn undo(&self, undo: &Undo) -> Result<()> {

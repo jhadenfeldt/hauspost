@@ -28,6 +28,7 @@ import dev.hadenfeldt.hauspost.ui.Drawer
 import dev.hadenfeldt.hauspost.ui.HauspostTheme
 import dev.hadenfeldt.hauspost.ui.InboxScreen
 import dev.hadenfeldt.hauspost.ui.LocalPalette
+import dev.hadenfeldt.hauspost.ui.NotificationsScreen
 import dev.hadenfeldt.hauspost.ui.SpamScreen
 import dev.hadenfeldt.hauspost.ui.ToastBar
 import org.junit.Assert.assertEquals
@@ -127,7 +128,7 @@ class ScreensTest {
 
     @Test fun conversationLight() = show("conversation-light", dark = false) { ConversationScreen(conversation, home, {}, {}, {}, {}, {}, {}) }
 
-    @Test fun drawer() = show("drawer") { Drawer(inbox.accounts, 3, 2, {}, {}, {}, {}, {}) }
+    @Test fun drawer() = show("drawer") { Drawer(inbox.accounts, 3, 2, {}, {}, {}, {}, {}, {}) }
 
     @Test fun add1() = show("add-1") {
         AddAccountScreen(AddAccount(address = "sam@garden.example", server = "", error = MailException.ServerNotFound()), true, {}, {}, {}, {}, {}, {})
@@ -167,6 +168,14 @@ class ScreensTest {
             AddAccount(1, "sam@bigmail.example", "imap.bigmail.example", imported = fromFile.take(2), position = 1, error = MailException.ServerNotFound()),
             true, {}, {}, {}, {}, {}, {},
         )
+    }
+
+    @Test fun notifications() = show("notifications") {
+        NotificationsScreen(Delivery.Regular, inbox.accounts, true, false, {}, {}, {}, {}, {})
+    }
+
+    @Test fun notificationsRestricted() = show("notifications-restricted", dark = false) {
+        NotificationsScreen(Delivery.Instant, inbox.accounts, true, false, {}, {}, {}, {}, {})
     }
 
     private val prize = row(studio, "Prize Office", "You have been selected", "Claim your reward before midnight today.", at("08:10"), spam = true)

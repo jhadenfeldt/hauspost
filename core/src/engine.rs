@@ -1,5 +1,5 @@
 use crate::backend::*;
-use crate::store::{Account, Draft, DraftState, InboxRow, Message, NEW_ARCHIVE, Section, Sender, Source, Store};
+use crate::store::{Account, Draft, DraftState, InboxRow, Message, NEW_ARCHIVE, Notice, Section, Sender, Source, Store};
 use crate::text::{Address, html_to_text, join, parse_addresses, reply_subject, with_quote};
 use crate::{Error, Result};
 use std::collections::HashMap;
@@ -79,6 +79,17 @@ impl Engine {
     /// The number on an account's tab, or on the All tab for `None`.
     pub fn new_count(&self, account: Option<i64>) -> Result<u32> {
         self.store().new_count(account)
+    }
+
+    /// New mail to notify the user of. Mail read or moved in the meantime is not in it, so whatever
+    /// is missing here should also disappear from the screen.
+    pub fn notices(&self) -> Result<Vec<Notice>> {
+        self.store().notices()
+    }
+
+    /// The user has seen that there is new mail, in one conversation or everywhere.
+    pub fn clear_notices(&self, conversation: Option<(i64, &str)>) -> Result<()> {
+        self.store().clear_notices(conversation)
     }
 
     pub fn has_unsent_actions(&self, account: i64) -> Result<bool> {

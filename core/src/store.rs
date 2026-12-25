@@ -62,7 +62,7 @@ PRAGMA user_version = 1;
 ";
 
 /// Steps from each released version to the next. Never change one that has been released.
-const MIGRATIONS: [&str; 1] = ["
+const MIGRATIONS: [&str; 2] = ["
 ALTER TABLE email ADD COLUMN possible_spam INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE body ADD COLUMN envelope TEXT; -- null for messages downloaded before this version
 CREATE TABLE identity (
@@ -85,6 +85,11 @@ CREATE TABLE draft (
     error TEXT
 );
 PRAGMA user_version = 2;
+", "
+-- For notifications: 1 when it has just arrived, 2 once the user was told, 0 when there is no need.
+ALTER TABLE email ADD COLUMN fresh INTEGER NOT NULL DEFAULT 0;
+CREATE INDEX email_fresh ON email (account) WHERE fresh > 0;
+PRAGMA user_version = 3;
 "];
 
 #[derive(Debug, Clone, PartialEq)]
@@ -123,6 +128,23 @@ pub struct InboxRow {
     /// How many messages of the conversation are in the inbox.
     pub messages: u32,
     pub possible_spam: bool,
+}
+
+/// A conversation with new mail to notify the user of, described by its newest new message.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Notice {
+    pub account: i64,
+    pub thread: String,
+    pub from_name: String,
+    pub from_address: String,
+    pub subject: String,
+    pub preview: String,
+    pub received_at: i64,
+    pub possible_spam: bool,
+    /// How many of its messages are new.
+    pub messages: u32,
+    /// Something arrived since the last time this was asked.
+    pub alert: bool,
 }
 
 /// One message of an open conversation.
@@ -304,11 +326,21 @@ impl Store {
     /// Stores a page of the inbox. The first page replaces whatever was there.
     pub fn save_page(&mut self, account: i64, page: &Page, first: bool, complete: bool) -> Result<()> {
         let tx = self.0.transaction()?;
+        // Starting over, because the server no longer knows what changed.
+        let (newest, known) = if first { (newest(&tx, account)?, fresh(&tx, account)?) } else { (None, Vec::new()) };
         if first {
             tx.execute("DELETE FROM email WHERE account = ?", [account])?;
             tx.execute("UPDATE account SET cursor = ?, oldest = NULL WHERE id = ?", params![page.cursor, account])?;
         }
         save_emails(&tx, account, &page.emails)?;
+        for (email, state) in &known {
+            tx.execute("UPDATE email SET fresh = ? WHERE account = ? AND id = ?", params![state, account, email])?;
+        }
+        if let Some(newest) = newest {
+            for e in page.emails.iter().filter(|e| e.received_at > newest) {
+                set_fresh(&tx, account, &e.id)?;
+            }
+        }
         let oldest = page.emails.iter().map(|e| e.received_at).min();
         tx.execute(
             "UPDATE account SET oldest = coalesce(?, oldest), complete = ? WHERE id = ?",
@@ -323,9 +355,71 @@ impl Store {
             tx.execute("DELETE FROM email WHERE account = ? AND id = ?", params![account, id])?;
             tx.execute("DELETE FROM pending WHERE account = ? AND email = ?", params![account, id])?;
         }
+        // Old mail also shows up as new, for example when it is copied from another server.
+        let since = newest(&tx, account)?.map_or(i64::MIN, |at| at - 24 * 60 * 60);
+        let mut arrived = Vec::new();
+        for e in change.changed.iter().filter(|e| e.received_at >= since) {
+            let sql = "SELECT EXISTS (SELECT 1 FROM email WHERE account = ? AND id = ?)";
+            if !tx.query_row(sql, params![account, e.id], |r| r.get(0))? {
+                arrived.push(&e.id);
+            }
+        }
         save_emails(&tx, account, &change.changed)?;
+        for email in arrived {
+            set_fresh(&tx, account, email)?;
+        }
         tx.execute("UPDATE account SET cursor = ? WHERE id = ?", params![change.cursor, account])?;
         Ok(tx.commit()?)
+    }
+
+    /// Conversations in the inbox with new unread mail, newest first.
+    pub fn notices(&mut self) -> Result<Vec<Notice>> {
+        let tx = self.0.transaction()?;
+        let mut notices: Vec<Notice> = Vec::new();
+        {
+            let mut q = tx.prepare_cached(&format!(
+                "SELECT account, thread, from_name, from_address, subject, preview, received_at, possible_spam, fresh
+                 FROM email WHERE fresh > 0 AND seen = 0 AND {IN_INBOX} ORDER BY received_at DESC, id"
+            ))?;
+            let rows = q.query_map([], |r| {
+                Ok(Notice {
+                    account: r.get(0)?,
+                    thread: r.get(1)?,
+                    from_name: r.get(2)?,
+                    from_address: r.get(3)?,
+                    subject: r.get(4)?,
+                    preview: r.get(5)?,
+                    received_at: r.get(6)?,
+                    possible_spam: r.get(7)?,
+                    messages: 1,
+                    alert: r.get::<_, i64>(8)? == 1,
+                })
+            })?;
+            for row in rows {
+                let row = row?;
+                match notices.iter_mut().find(|n| n.account == row.account && n.thread == row.thread) {
+                    Some(n) => {
+                        n.messages += 1;
+                        n.alert |= row.alert;
+                    }
+                    None => notices.push(row),
+                }
+            }
+        }
+        tx.execute("UPDATE email SET fresh = 2 WHERE fresh = 1", [])?;
+        tx.commit()?;
+        Ok(notices)
+    }
+
+    /// Forgets that mail is new, in one conversation or everywhere.
+    pub fn clear_notices(&self, conversation: Option<(i64, &str)>) -> Result<()> {
+        match conversation {
+            Some((account, thread)) => {
+                self.0.execute("UPDATE email SET fresh = 0 WHERE fresh > 0 AND account = ? AND thread = ?", params![account, thread])?
+            }
+            None => self.0.execute("UPDATE email SET fresh = 0 WHERE fresh > 0", [])?,
+        };
+        Ok(())
     }
 
     pub fn save_emails(&mut self, account: i64, emails: &[Email]) -> Result<()> {
@@ -628,6 +722,27 @@ fn pending(db: &Connection, account: i64, email: Option<&str>) -> Result<Vec<Pen
 }
 
 /// Stores what the server says, then puts actions it has not seen yet back on top.
+const IN_INBOX: &str = "EXISTS (
+    SELECT 1 FROM email_mailbox em JOIN mailbox m ON m.account = em.account AND m.id = em.mailbox
+    WHERE em.account = email.account AND em.email = email.id AND m.role = 'inbox')";
+
+fn newest(db: &Connection, account: i64) -> Result<Option<i64>> {
+    Ok(db.query_row("SELECT max(received_at) FROM email WHERE account = ?", [account], |r| r.get(0))?)
+}
+
+fn fresh(db: &Connection, account: i64) -> Result<Vec<(String, i64)>> {
+    let mut q = db.prepare_cached("SELECT id, fresh FROM email WHERE account = ? AND fresh > 0")?;
+    let rows = q.query_map([account], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Marks a message as just arrived, if it is unread and in the inbox.
+fn set_fresh(db: &Connection, account: i64, email: &str) -> Result<()> {
+    let sql = format!("UPDATE email SET fresh = 1 WHERE account = ? AND id = ? AND seen = 0 AND {IN_INBOX}");
+    db.prepare_cached(&sql)?.execute(params![account, email])?;
+    Ok(())
+}
+
 fn save_emails(db: &Connection, account: i64, emails: &[Email]) -> Result<()> {
     let mut insert = db.prepare_cached(
         "INSERT INTO email (account, id, thread, from_name, from_address, subject, preview,

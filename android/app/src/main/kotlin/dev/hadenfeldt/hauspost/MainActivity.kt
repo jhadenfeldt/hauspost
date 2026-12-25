@@ -1,5 +1,6 @@
 package dev.hadenfeldt.hauspost
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -20,6 +21,11 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         setContent { HauspostApp(model) }
+        // Not again when the screen was turned, or when the app is opened from the list of recent ones.
+        if (savedInstanceState == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) openConversation(intent)
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) { (application as App).changes.collect { model.showChanges() } }
+        }
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 while (true) {
@@ -30,8 +36,24 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        openConversation(intent)
+    }
+
+    private fun openConversation(intent: Intent) {
+        Notifier.conversation(intent.data)?.let { (account, thread) -> model.openFromNotification(account, thread) }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        (application as App).setVisible(true)
+        Delivery.arrange(this)
+    }
+
     override fun onStop() {
         super.onStop()
+        (application as App).setVisible(false)
         model.saveDraftNow()
     }
 }

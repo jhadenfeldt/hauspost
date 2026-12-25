@@ -1,9 +1,44 @@
 package dev.hadenfeldt.hauspost
 
 import android.app.Application
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.launch
 import uniffi.hauspost.Mail
+import uniffi.hauspost.MailException
 
 class App : Application() {
     /** Opened on first use, which must be on a background thread. */
     val mail: Mail by lazy { Mail.open(getDatabasePath("mail.db").apply { parentFile?.mkdirs() }.path, KeystoreSecrets(this)) }
+    val notifier by lazy { Notifier(this, mail) }
+
+    /** For work that goes on when the screen that started it is gone. */
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /** Fires when mail was fetched in the background. */
+    val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+
+    /** Fetches these accounts and shows what is new. Returns false when some could not be reached. */
+    fun check(accounts: List<Long>): Boolean {
+        var reached = true
+        for (account in accounts) {
+            try {
+                while (mail.sync(account)) Unit
+            } catch (e: MailException) {
+                // With a wrong password, trying again soon does not help. The app shows it when opened.
+                if (e is MailException.Offline) reached = false
+            }
+        }
+        notifier.update()
+        changes.tryEmit(Unit)
+        return reached
+    }
+
+    /** While the inbox is on screen, there is no need to notify of what is in it. */
+    fun setVisible(visible: Boolean) {
+        scope.launch { notifier.setVisible(visible) }
+    }
 }

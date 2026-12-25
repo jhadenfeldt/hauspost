@@ -341,3 +341,39 @@ fn spam_is_recognized_and_reported() {
     assert_eq!(rows, [("caught".into(), false), ("doubtful".into(), false), ("fine".into(), false)]);
     assert_eq!(phone.spam(None).unwrap().into_iter().map(|r| r.subject).collect::<Vec<_>>(), ["forged"]);
 }
+
+#[test]
+#[ignore = "needs dev/stalwart.sh up"]
+fn the_server_reports_new_mail() {
+    let _turn = my_turn();
+    let carol = sign_in("carol");
+    let account = carol.accounts()[0].clone();
+    let person = Person::start_empty("carol", &account.id);
+    person.receive("before", 1);
+    let engine = Engine::in_memory().unwrap();
+    let c = engine.add_account(SERVER, "carol@example.org", &account).unwrap();
+    sync_all(&engine, c, &carol);
+
+    let mut listener = carol.listen().unwrap();
+    let (tell, told) = std::sync::mpsc::channel();
+    std::thread::spawn(move || while listener.next().is_ok() { let _ = tell.send(()); });
+    while told.recv_timeout(Duration::from_secs(2)).is_ok() {} // echoes of the above
+    person.receive("news", 2);
+    let start = Instant::now();
+    told.recv_timeout(Duration::from_secs(10)).expect("no report");
+    println!("reported after {:?}", start.elapsed());
+    engine.sync(c, &carol).unwrap();
+    let notices = engine.notices().unwrap();
+    assert_eq!(notices.iter().map(|n| (n.subject.as_str(), n.alert)).collect::<Vec<_>>(), [("news", true)]);
+
+    // Reading it on another device is reported too.
+    let phone = Engine::in_memory().unwrap();
+    let p = phone.add_account(SERVER, "carol@example.org", &account).unwrap();
+    sync_all(&phone, p, &carol);
+    phone.mark_seen(p, &notices[0].thread, true).unwrap();
+    while told.try_recv().is_ok() {}
+    phone.sync(p, &carol).unwrap();
+    told.recv_timeout(Duration::from_secs(10)).expect("no report of reading");
+    engine.sync(c, &carol).unwrap();
+    assert!(engine.notices().unwrap().is_empty());
+}

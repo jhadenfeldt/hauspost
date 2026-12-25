@@ -3,6 +3,7 @@ use crate::text::Address;
 use crate::{Error, Result};
 use base64::Engine as _;
 use serde_json::{Map, Value, json};
+use std::io::{BufRead, BufReader, Read};
 use std::time::Duration;
 use url::{Host, Url};
 
@@ -128,6 +129,8 @@ fn probe(agent: &ureq::Agent, base: &str) -> Result<Option<Url>> {
 pub struct JmapBackend {
     agent: ureq::Agent,
     api: Url,
+    /// Where the server reports changes. `None` when it does not.
+    events: Option<Url>,
     authorization: String,
     accounts: Vec<RemoteAccount>,
     /// Accounts that can send.
@@ -166,6 +169,16 @@ impl JmapBackend {
         // The address may be relative.
         let api = session.join(body["apiUrl"].as_str().unwrap_or_default()).map_err(protocol)?;
         require_secure(&api)?;
+        let events = match body["eventSourceUrl"].as_str() {
+            Some(template) => {
+                let address = template.replace("{types}", "Email").replace("{closeafter}", "no");
+                let address = address.replace("{ping}", &PING.as_secs().to_string());
+                let url = session.join(&address).map_err(protocol)?;
+                require_secure(&url)?;
+                Some(url)
+            }
+            None => None,
+        };
         let limit = |name: &str, most: usize| {
             body["capabilities"][CORE][name].as_u64().map_or(most, |n| (n as usize).clamp(1, most))
         };
@@ -174,6 +187,7 @@ impl JmapBackend {
             max_get: limit("maxObjectsInGet", 200),
             agent,
             api,
+            events,
             authorization,
             accounts,
             senders,
@@ -182,6 +196,28 @@ impl JmapBackend {
 
     pub fn accounts(&self) -> &[RemoteAccount] {
         &self.accounts
+    }
+
+    /// Opens a connection on which the server reports changes in any account of this login.
+    pub fn listen(&self) -> Result<Listener> {
+        let url = self.events.as_ref().ok_or_else(|| Error::Protocol("the server does not report changes".into()))?;
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .max_redirects(0)
+            .max_redirects_will_error(false)
+            .timeout_connect(Some(Duration::from_secs(10)))
+            .timeout_recv_response(Some(Duration::from_secs(60)))
+            // It stays open for as long as the server says something now and then.
+            .timeout_per_read(Some(PING + Duration::from_secs(60)))
+            .user_agent("Hauspost")
+            .build()
+            .into();
+        let request = agent.get(url.as_str()).header("Authorization", &self.authorization);
+        let request = request.header("Accept", "text/event-stream").header("Accept-Encoding", "identity");
+        let response = request.call().map_err(offline)?;
+        check(response.status().as_u16())?;
+        let body = response.into_body().into_with_config().limit(u64::MAX).reader();
+        Ok(Listener { lines: BufReader::new(body) })
     }
 
     /// Runs the calls in order and returns one `(name, arguments)` for each.
@@ -234,13 +270,48 @@ impl JmapBackend {
     }
 }
 
-fn read(mut response: ureq::http::Response<ureq::Body>) -> Result<Value> {
-    match response.status().as_u16() {
-        200 => {}
-        401 | 403 => return Err(Error::AuthFailed),
-        status @ (408 | 429 | 500..) => return Err(Error::Offline(format!("HTTP {status}"))),
-        status => return Err(Error::Protocol(format!("HTTP {status}"))),
+/// How often the server shows that a [`Listener`] is still connected.
+const PING: Duration = Duration::from_secs(300);
+
+/// An open connection to the server that tells when something changed.
+pub struct Listener {
+    lines: BufReader<ureq::BodyReader<'static>>,
+}
+
+impl Listener {
+    /// Waits for the next change, however long that takes. Any error ends the connection.
+    pub fn next(&mut self) -> Result<()> {
+        let mut is_change = false;
+        let mut line = String::new();
+        loop {
+            line.clear();
+            if self.lines.by_ref().take(MAX_BODY).read_line(&mut line).map_err(|e| Error::Offline(e.to_string()))? == 0 {
+                return Err(Error::Offline("the server closed the connection".into()));
+            }
+            match line.trim_end() {
+                "" if is_change => return Ok(()),
+                "" => {}
+                text => {
+                    if let Some(event) = text.strip_prefix("event:") {
+                        is_change = event.trim() == "state";
+                    }
+                }
+            }
+        }
     }
+}
+
+fn check(status: u16) -> Result<()> {
+    match status {
+        200 => Ok(()),
+        401 | 403 => Err(Error::AuthFailed),
+        408 | 429 | 500.. => Err(Error::Offline(format!("HTTP {status}"))),
+        _ => Err(Error::Protocol(format!("HTTP {status}"))),
+    }
+}
+
+fn read(mut response: ureq::http::Response<ureq::Body>) -> Result<Value> {
+    check(response.status().as_u16())?;
     // A cut-off transfer and bad JSON look alike here. Either way, trying again is right.
     response.body_mut().with_config().limit(MAX_BODY).read_json().map_err(offline)
 }

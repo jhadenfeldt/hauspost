@@ -115,6 +115,28 @@
     <string name="color_teal">Teal</string>
     <string name="color_pink">Pink</string>
 
+    <string name="mark_as_read">Mark as read</string>
+    <string name="notifications">Notifications</string>
+    <string name="check_for_mail">New mail</string>
+    <string name="instantly">Instantly</string>
+    <string name="instantly_text">Keeps a connection to your mail server open. While it does, Android shows a small silent notification.</string>
+    <string name="regularly">Every 15 minutes or so</string>
+    <string name="regularly_text">Uses the least battery. Android may wait longer while the phone is not in use.</string>
+    <string name="never">Off</string>
+    <string name="never_text">New mail appears when you open the app.</string>
+    <string name="sound_by_account">Sound and appearance</string>
+    <string name="change">Change</string>
+    <string name="allow">Allow</string>
+    <string name="not_allowed">Android does not let Hauspost show notifications yet.</string>
+    <string name="restricted">To hear of mail while the phone sleeps, Hauspost must be allowed to run in the background.</string>
+    <string name="push_channel">Connection to the mail server</string>
+    <string name="push_title">Waiting for new mail</string>
+    <string name="push_text">You can hide this in the notification settings. Mail still arrives.</string>
+    <plurals name="new_messages">
+        <item quantity="one">%1$d new message</item>
+        <item quantity="other">%1$d new messages</item>
+    </plurals>
+
     <string name="error_import_file">This is not a settings file from K-9 Mail or Thunderbird. In that app, open Settings and choose Export settings first.</string>
     <string name="error_import_empty">There are no accounts in this file.</string>
     <string name="error_import_server">No JMAP mail server was found for this account. Hauspost cannot use IMAP or POP3 yet. Check your connection, enter another server, or skip this account.</string>

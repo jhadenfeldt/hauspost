@@ -57,6 +57,8 @@ data class UiState(
     val showDrafts: Boolean = false,
     /** What is in Junk, while that screen is open. */
     val spam: List<InboxRow>? = null,
+    /** What is chosen on the Notifications screen, while that is open. */
+    val delivery: Delivery? = null,
     val adding: AddAccount? = null,
     val toast: Toast? = null,
 )
@@ -123,10 +125,20 @@ class MailViewModel(
     app: Application,
     private val io: CoroutineDispatcher,
     private val sendInBackground: (delayMillis: Long) -> Unit = {},
+    /** Called when there are other accounts to watch, or another way to do it. */
+    private val arrangeDelivery: () -> Unit = {},
     openMail: () -> Mail,
 ) : AndroidViewModel(app) {
     @Suppress("unused") // used by the system
-    constructor(app: Application) : this(app, Dispatchers.IO, { SendWorker.schedule(app, it) }, { (app as App).mail })
+    constructor(app: Application) : this(
+        app, Dispatchers.IO, { SendWorker.schedule(app, it) },
+        {
+            Delivery.arrange(app)
+            if (Delivery.of(app) == Delivery.Instant) PushService.start(app, refresh = true)
+            (app as App).scope.launch { app.notifier.update() } // each account has its own settings in Android
+        },
+        { (app as App).mail },
+    )
 
     private val mail by lazy(openMail)
     private val _state = MutableStateFlow(UiState())
@@ -306,23 +318,53 @@ class MailViewModel(
 
     fun closeSpam() = _state.update { it.copy(spam = null) }
 
+    // ---- Notifications ----
+
+    /** Mail was fetched in the background. */
+    fun showChanges() {
+        viewModelScope.launch { reload() }
+    }
+
+    fun showNotifications(show: Boolean) = _state.update { it.copy(delivery = if (show) Delivery.of(getApplication()) else null) }
+
+    fun choose(delivery: Delivery) {
+        Delivery.choose(getApplication(), delivery)
+        _state.update { it.copy(delivery = delivery) }
+        arrangeDelivery()
+    }
+
+    fun openFromNotification(account: Long, thread: String) {
+        closeDraft() // keeps it
+        viewModelScope.launch {
+            // It may have been deleted since, or its account removed.
+            val newest = withContext(io) {
+                if (mail.accounts().any { it.id == account }) mail.conversation(account, thread, false).lastOrNull() else null
+            } ?: return@launch
+            stopAdding()
+            _state.update { it.copy(spam = null, showDrafts = false, delivery = null) }
+            open(account, thread, newest.subject)
+        }
+    }
+
     // ---- Conversation ----
 
-    fun open(row: InboxRow) {
+    fun open(row: InboxRow) = open(row.account, row.thread, row.subject)
+
+    private fun open(account: Long, thread: String, subject: String) {
         val spam = _state.value.spam != null
-        _state.update { it.copy(open = OpenConversation(row.account, row.thread, row.subject, spam), toast = null) }
-        if (!spam) act(row.account) { mail.markSeen(row.account, row.thread, true) }
+        _state.update { it.copy(open = OpenConversation(account, thread, subject, spam), toast = null) }
+        if (!spam) act(account) { mail.markSeen(account, thread, true) }
         viewModelScope.launch {
             reload()
             try {
-                withContext(io) { mail.loadConversation(row.account, row.thread) }
+                withContext(io) { mail.loadConversation(account, thread) }
                 reload()
             } catch (_: MailException) {
                 // What is stored stays on screen. The sync reports the problem.
             }
             _state.update { now ->
                 val open = now.open
-                if (open?.thread == row.thread && open.account == row.account) now.copy(open = open.copy(loading = false)) else now
+                if (open?.thread == thread && open.account == account) now.copy(open = open.copy(loading = false)) else now
             }
         }
     }
@@ -442,7 +484,10 @@ class MailViewModel(
 
     // ---- Accounts ----
 
-    fun removeAccount(id: Long) = act(null) { mail.removeAccount(id) }
+    fun removeAccount(id: Long) = act(null) {
+        mail.removeAccount(id)
+        arrangeDelivery()
+    }
 
     fun startAdding() = _state.update { it.copy(adding = AddAccount(color = it.accounts.size % COLORS), toast = null) }
 
@@ -539,6 +584,7 @@ class MailViewModel(
                         withContext(io) { save(form) }
                         reload()
                         syncAll()
+                        arrangeDelivery()
                         // Null when the screen was closed in the meantime.
                         if (_state.value.adding != null) startImport(form.imported, form.position + 1)
                         return@launch
