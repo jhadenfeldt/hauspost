@@ -1,4 +1,5 @@
 use crate::backend::*;
+use crate::category::{Hints, categorize};
 use crate::text::Address;
 use crate::{Error, Result};
 use base64::Engine as _;
@@ -13,9 +14,16 @@ const SUBMISSION: &str = "urn:ietf:params:jmap:submission";
 const MAX_BODY: u64 = 50 * 1024 * 1024;
 const SPAM_STATUS: &str = "header:X-Spam-Status:asText:all";
 const SPAM_SCORE: &str = "header:X-Spam-Score:asText:all";
-const EMAIL_PROPERTIES: [&str; 11] = [
+// JMAP allows `asText` for headers it does not know and for List-Id, but not for these two.
+const LIST_UNSUBSCRIBE: &str = "header:List-Unsubscribe:asRaw";
+const LIST_POST: &str = "header:List-Post:asRaw";
+const LIST_ID: &str = "header:List-Id:asText";
+const PRECEDENCE: &str = "header:Precedence:asText";
+const AUTO_SUBMITTED: &str = "header:Auto-Submitted:asText";
+const FEEDBACK_ID: &str = "header:Feedback-ID:asText";
+const EMAIL_PROPERTIES: [&str; 17] = [
     "id", "threadId", "mailboxIds", "keywords", "from", "subject", "preview", "receivedAt", "hasAttachment",
-    SPAM_STATUS, SPAM_SCORE,
+    SPAM_STATUS, SPAM_SCORE, LIST_UNSUBSCRIBE, LIST_POST, LIST_ID, PRECEDENCE, AUTO_SUBMITTED, FEEDBACK_ID,
 ];
 
 pub enum Credentials {
@@ -370,6 +378,16 @@ fn parse_email(e: &Value) -> Result<Email> {
             // The first header is the one our server added. Any others came with the message.
             _ => possible_spam(e[SPAM_STATUS][0].as_str().unwrap_or_default(), e[SPAM_SCORE][0].as_str().unwrap_or_default()),
         },
+        category: categorize(&Hints {
+            from: from["email"].as_str().unwrap_or_default(),
+            subject: e["subject"].as_str().unwrap_or_default(),
+            list_unsubscribe: e[LIST_UNSUBSCRIBE].as_str(),
+            list_id: e[LIST_ID].as_str(),
+            list_post: e[LIST_POST].as_str(),
+            precedence: e[PRECEDENCE].as_str(),
+            auto_submitted: e[AUTO_SUBMITTED].as_str(),
+            feedback_id: e[FEEDBACK_ID].as_str(),
+        }),
     })
 }
 
@@ -525,6 +543,35 @@ impl Backend for JmapBackend {
             emails.extend(parse_emails(&self.one("Email/get", arguments)?)?);
         }
         Ok(emails)
+    }
+
+    fn written(&self, account: &str, sent: &str, limit: u32) -> Result<Vec<Written>> {
+        let (limit, mut written) = (limit as usize, Vec::new());
+        while written.len() < limit {
+            let answers = self.call(&[
+                ("Email/query", json!({
+                    "accountId": account, "filter": { "inMailbox": sent }, "position": written.len(),
+                    "limit": (limit - written.len()).min(self.max_get),
+                    "sort": [{ "property": "receivedAt", "isAscending": false }],
+                })),
+                ("Email/get", json!({
+                    "accountId": account, "properties": ["threadId", "to", "cc", "bcc"],
+                    "#ids": { "resultOf": "0", "name": "Email/query", "path": "/ids" },
+                })),
+            ])?;
+            if let Some((_, error)) = answers.iter().find(|(name, _)| name == "error") {
+                return Err(method_error(error));
+            }
+            let before = written.len();
+            written.extend(answers[1].1["list"].as_array().into_iter().flatten().map(|e| Written {
+                thread: text(&e["threadId"]),
+                to: ["to", "cc", "bcc"].iter().flat_map(|field| addresses(&e[*field])).map(|a| a.email).collect(),
+            }));
+            if written.len() == before {
+                break;
+            }
+        }
+        Ok(written)
     }
 
     fn update(&self, account: &str, updates: &[(String, EmailUpdate)]) -> Result<Vec<Outcome>> {

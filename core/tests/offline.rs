@@ -14,6 +14,8 @@ struct Fake {
     no_new_mailboxes: bool,
     page_size: Option<usize>,
     envelope: Envelope,
+    /// What is in the Sent mailbox. `None` when there is no such mailbox.
+    written: Mutex<Option<Vec<Written>>>,
     sent: Mutex<Vec<(Outgoing, bool)>>,
     answer: Mutex<Option<Outcome>>,
     /// Sends, but the connection drops before the answer.
@@ -34,6 +36,7 @@ fn mail(n: i64, seen: bool) -> Email {
         flagged: false,
         has_attachment: false,
         possible_spam: false,
+        category: Category::Primary,
     }
 }
 
@@ -53,7 +56,9 @@ impl Backend for Fake {
     fn mailboxes(&self, _: &str) -> Result<Vec<Mailbox>> {
         self.check()?;
         let m = |id: &str, role: &str| Mailbox { id: id.into(), name: role.into(), parent: None, role: Some(role.into()) };
-        Ok(vec![m("in", "inbox"), m("bin", "trash"), m("junk", "junk")])
+        let mut all = vec![m("in", "inbox"), m("bin", "trash"), m("junk", "junk")];
+        all.extend(self.written.lock().unwrap().is_some().then(|| m("sent", "sent")));
+        Ok(all)
     }
     fn create_mailbox(&self, _: &str, _: &str, _: Role) -> Result<String> {
         if self.no_new_mailboxes { Err(Error::Protocol("forbidden".into())) } else { Ok("arch".into()) }
@@ -80,6 +85,10 @@ impl Backend for Fake {
     }
     fn emails(&self, _: &str, ids: &[String]) -> Result<Vec<Email>> {
         Ok(self.mail.lock().unwrap().iter().filter(|e| ids.contains(&e.id)).cloned().collect())
+    }
+    fn written(&self, _: &str, _: &str, limit: u32) -> Result<Vec<Written>> {
+        self.check()?;
+        Ok(self.written.lock().unwrap().iter().flatten().take(limit as usize).cloned().collect())
     }
     fn update(&self, _: &str, updates: &[(String, EmailUpdate)]) -> Result<Vec<Outcome>> {
         self.check()?;
@@ -441,14 +450,24 @@ fn completes_people() {
 fn an_update_keeps_accounts_and_mail() {
     keeps_accounts_and_mail("0.1.0", include_str!("version-0.1.0.sql"), 0);
     keeps_accounts_and_mail("0.2.0", include_str!("version-0.2.0.sql"), 1);
+    keeps_accounts_and_mail("0.3.0", include_str!("version-0.3.0.sql"), 1);
+}
+
+fn stored_by(version: &str, database: &str) -> std::path::PathBuf {
+    let path = std::env::temp_dir().join(format!("hauspost-update-{version}-{}.db", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    rusqlite::Connection::open(&path).unwrap().execute_batch(database).unwrap();
+    path
+}
+
+fn remove_database(path: &std::path::Path) {
+    for end in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{end}", path.display()));
+    }
 }
 
 fn keeps_accounts_and_mail(version: &str, database: &str, drafts: usize) {
-    let path = std::env::temp_dir().join(format!("hauspost-update-{version}-{}.db", std::process::id()));
-    let _ = std::fs::remove_file(&path);
-    let old = rusqlite::Connection::open(&path).unwrap();
-    old.execute_batch(database).unwrap();
-    drop(old);
+    let path = stored_by(version, database);
     for _ in 0..2 {
         let engine = Engine::open(&path).unwrap();
         assert_eq!(engine.accounts().unwrap()[0].name, "Home");
@@ -458,9 +477,150 @@ fn keeps_accounts_and_mail(version: &str, database: &str, drafts: usize) {
         assert_eq!(engine.drafts().unwrap().len(), drafts);
         assert!(engine.notices().unwrap().is_empty());
     }
-    for end in ["", "-wal", "-shm"] {
-        let _ = std::fs::remove_file(format!("{}{end}", path.display()));
-    }
+    remove_database(&path);
+}
+
+/// Mail from before there were groups is asked about at the next sync.
+#[test]
+fn an_update_sorts_the_mail_that_is_already_there() {
+    let more = "
+        WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 700)
+        INSERT INTO email SELECT 1, 'n' || i, 'n' || i, '', 'shop@x.org', 's', 'p', 2, 0, 0, 0, 0, 0 FROM n;
+        INSERT INTO email_mailbox SELECT 1, id, 'in' FROM email WHERE id LIKE 'n%';";
+    let database = [include_str!("version-0.3.0.sql"), more].concat();
+    let path = stored_by("sorting", &database);
+    let engine = Engine::open(&path).unwrap();
+    let known = Email { category: Category::Updates, from_address: "nora@example.org".into(), ..mail(1, false) };
+    let shop = |n: i64| Email { id: format!("n{n}"), thread: format!("n{n}"), received_at: 2, category: Category::Promotions, ..mail(2, false) };
+    let server = Fake::with((1..700).map(shop).chain([known]).collect()); // n700 is gone from the server
+    *server.offline.lock().unwrap() = true;
+    assert!(engine.sync(1, &server).is_err());
+    assert_eq!(engine.new_count(None).unwrap(), 701); // as before, until the server can be asked
+
+    *server.offline.lock().unwrap() = false;
+    assert!(engine.sync(1, &server).unwrap()); // in parts, so that a large inbox does not take one long step
+    sync_all(&engine, 1, &server);
+    let count = |c| engine.new_count_in(None, c).unwrap();
+    assert_eq!([count(Category::Primary), count(Category::Updates), count(Category::Promotions)], [1, 1, 699]);
+    assert_eq!(engine.conversation(1, "t1").unwrap()[0].body.as_ref().unwrap().text.as_deref(), Some("Hello"));
+    assert_eq!(engine.drafts().unwrap().len(), 1);
+    assert!(engine.notices().unwrap().is_empty());
+    drop(engine);
+    remove_database(&path);
+}
+
+fn in_group(n: i64, from: &str, category: Category) -> Email {
+    Email { from_address: from.into(), category, ..mail(n, false) }
+}
+
+#[test]
+fn new_mail_is_in_three_groups() {
+    let engine = Engine::in_memory().unwrap();
+    let news = in_group(3, "news@shop.example", Category::Promotions);
+    // Someone answered in a conversation that a machine began.
+    let mixed = [in_group(4, "bot@x.org", Category::Updates), Email { thread: "t4".into(), ..in_group(5, "nora@x.org", Category::Primary) }];
+    let read = Email { seen: true, ..in_group(6, "news@shop.example", Category::Promotions) };
+    let server = Fake::with([vec![mail(1, false), in_group(2, "bot@x.org", Category::Updates), news, read], mixed.to_vec()].concat());
+    let (a, b) = (add(&engine, "a"), add(&engine, "b"));
+    sync_all(&engine, a, &server);
+    let show = |account| [Section::New, Section::Updates, Section::Promotions, Section::Seen].map(|s| threads(&engine, account, s).join(" "));
+    assert_eq!(show(None), ["t4 t1", "t2", "t3", "t6"]);
+    assert_eq!((engine.new_count(None).unwrap(), engine.new_count_in(Some(a), Category::Updates).unwrap()), (2, 1));
+
+    // Off for one account only.
+    sync_all(&engine, b, &Fake::with(vec![in_group(9, "news@shop.example", Category::Promotions)]));
+    engine.set_sorting(a, false).unwrap();
+    assert_eq!(show(Some(a)), ["t4 t3 t2 t1", "", "", "t6"]);
+    assert_eq!(show(None), ["t4 t3 t2 t1", "", "t9", "t6"]);
+    assert_eq!((engine.sorting(a, "t3").unwrap(), engine.new_count(None).unwrap()), (None, 4));
+    engine.set_sorting(a, true).unwrap();
+
+    // Marking New as read leaves the other groups alone.
+    engine.mark_all_seen(None).unwrap();
+    assert_eq!(show(None), ["", "t2", "t9 t3", "t6 t4 t1"]);
+
+    // A whole group goes to the archive of each account, and comes back.
+    *server.offline.lock().unwrap() = true;
+    let undo = engine.archive_all(&[(b, "t9".into()), (a, "t3".into())]).unwrap();
+    assert_eq!(show(None), ["", "t2", "", "t6 t4 t1"]);
+    assert!(engine.has_unsent_actions(a).unwrap() && engine.has_unsent_actions(b).unwrap());
+    engine.undo(&undo).unwrap();
+    assert_eq!(show(None), ["", "t2", "t9 t3", "t6 t4 t1"]);
+}
+
+#[test]
+fn the_choice_for_a_sender_wins() {
+    let engine = Engine::in_memory().unwrap();
+    let server = Fake::with(vec![in_group(1, "News@Shop.example", Category::Promotions), in_group(2, "nora@x.org", Category::Primary)]);
+    let a = add(&engine, "a");
+    sync_all(&engine, a, &server);
+    let sorting = |thread: &str| engine.sorting(a, thread).unwrap().unwrap();
+    assert_eq!(sorting("t1"), Sorting { category: Category::Promotions, sender: "News@Shop.example".into(), rule: None });
+
+    *server.offline.lock().unwrap() = true;
+    engine.sort_sender("news@shop.example", Some(Category::Primary)).unwrap();
+    engine.sort_sender("nora@x.org", Some(Category::Updates)).unwrap();
+    assert_eq!((threads(&engine, None, Section::New), threads(&engine, None, Section::Updates)), (vec!["t1".to_string()], vec!["t2".to_string()]));
+    assert_eq!(sorting("t1"), Sorting { category: Category::Primary, sender: "News@Shop.example".into(), rule: Some(Category::Primary) });
+
+    // Also for later mail, and against what is known from sent mail.
+    *server.offline.lock().unwrap() = false;
+    *server.written.lock().unwrap() = Some(vec![Written { thread: "t2".into(), to: vec!["nora@x.org".into()] }]);
+    server.mail.lock().unwrap().extend([in_group(3, "news@shop.example", Category::Promotions), in_group(4, "Nora@x.org", Category::Primary)]);
+    *server.changed.lock().unwrap() = Some(vec!["e3".into(), "e4".into()]);
+    sync_all(&engine, a, &server);
+    assert_eq!((threads(&engine, None, Section::New), threads(&engine, None, Section::Updates)), (vec!["t3".to_string(), "t1".into()], vec!["t4".to_string(), "t2".into()]));
+    engine.sort_sender("nora@x.org", None).unwrap();
+    engine.sort_sender("news@shop.example", None).unwrap();
+    assert_eq!(threads(&engine, None, Section::New), ["t4", "t2"]);
+
+    // One's own messages are nobody to sort.
+    let own = Email { thread: "t1".into(), ..in_group(5, "user@example.org", Category::Primary) };
+    server.mail.lock().unwrap().push(own);
+    *server.changed.lock().unwrap() = Some(vec!["e5".into()]);
+    sync_all(&engine, a, &server);
+    assert_eq!(sorting("t1").sender, "News@Shop.example");
+}
+
+#[test]
+fn mail_from_people_the_user_writes_to_is_primary() {
+    let engine = Engine::in_memory().unwrap();
+    let server = Fake::with(vec![
+        in_group(1, "list@club.example", Category::Updates), in_group(2, "Ben@club.example", Category::Updates), in_group(3, "bot@x.org", Category::Updates),
+    ]);
+    *server.written.lock().unwrap() = Some(vec![Written { thread: "t1".into(), to: vec!["ben@club.example".into()] }]);
+    let a = add(&engine, "a");
+    sync_all(&engine, a, &server);
+    assert_eq!((threads(&engine, None, Section::New), threads(&engine, None, Section::Updates)), (vec!["t2".to_string(), "t1".into()], vec!["t3".to_string()]));
+
+    // Written on another device. Only then is the server asked again.
+    server.written.lock().unwrap().as_mut().unwrap().insert(0, Written { thread: "x".into(), to: vec!["bot@x.org".into()] });
+    sync_all(&engine, a, &server);
+    assert_eq!(threads(&engine, None, Section::Updates), ["t3"]);
+    server.mail.lock().unwrap().push(Email { mailboxes: vec!["sent".into()], ..mail(9, true) });
+    *server.changed.lock().unwrap() = Some(vec!["e9".into()]);
+    sync_all(&engine, a, &server);
+    assert_eq!(threads(&engine, None, Section::New), ["t3", "t2", "t1"]);
+}
+
+#[test]
+fn notices_say_which_group_they_are_in() {
+    let engine = Engine::in_memory().unwrap();
+    let server = Fake::with(vec![mail(1, true)]);
+    let a = add(&engine, "a");
+    sync_all(&engine, a, &server);
+    let arrive = |e: Email| {
+        *server.changed.lock().unwrap() = Some(vec![e.id.clone()]);
+        server.mail.lock().unwrap().push(e);
+        engine.sync(a, &server).unwrap();
+        engine.notices().unwrap().into_iter().map(|n| (n.thread, n.category, n.alert)).collect::<Vec<_>>()
+    };
+    let t2 = |alert| ("t2".to_string(), Category::Updates, alert);
+    assert_eq!(arrive(in_group(2, "bot@x.org", Category::Updates)), [t2(true)]);
+    let promotion = in_group(3, "news@x.org", Category::Promotions);
+    assert_eq!(arrive(promotion), [("t3".into(), Category::Promotions, true), t2(false)]);
+    let answer = Email { thread: "t2".into(), ..in_group(4, "nora@x.org", Category::Primary) };
+    assert_eq!(arrive(answer)[0], ("t2".into(), Category::Primary, true));
 }
 
 #[test]

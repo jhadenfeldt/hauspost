@@ -3,10 +3,12 @@
 
 use hauspost_core::*;
 use serde_json::{Value, json};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-const SERVER: &str = "http://127.0.0.1:8080";
+/// Another one can be given in `HAUSPOST_TEST_SERVER`.
+static SERVER: LazyLock<String> =
+    LazyLock::new(|| std::env::var("HAUSPOST_TEST_SERVER").unwrap_or_else(|_| "http://127.0.0.1:8080".into()));
 
 /// The tests share the mailboxes, so they take turns.
 static TURN: Mutex<()> = Mutex::new(());
@@ -23,7 +25,7 @@ fn jmap_using(user: &str, using: &[&str], calls: Value) -> Value {
     let using: Vec<_> = using.iter().map(|u| format!("urn:ietf:params:jmap:{u}")).collect();
     use base64::Engine as _;
     let pair = format!("{user}@example.org:hauspost-{user}-pw");
-    let answer: Value = ureq::post(format!("{SERVER}/jmap"))
+    let answer: Value = ureq::post(format!("{}/jmap", *SERVER))
         .header("Authorization", format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(pair)))
         .send_json(json!({ "using": using, "methodCalls": calls }))
         .unwrap().body_mut().read_json().unwrap();
@@ -58,10 +60,21 @@ impl Person {
         let got = jmap(self.user, json!([["Email/set", { "accountId": self.remote, "create": { "m": email } }, "0"]]));
         assert!(got[0][1]["created"]["m"].is_object(), "{got}");
     }
+
+    /// Stores a message with these headers in a mailbox, as another mail program would.
+    fn import(&self, mailbox: &str, subject: &str, headers: &str) {
+        let text = format!("{headers}Subject: {subject}\r\nMessage-ID: <{subject}@example.net>\r\n\r\nHi\r\n");
+        use base64::Engine as _;
+        let got = jmap_using(self.user, &["core", "mail", "blob"], json!([
+            ["Blob/upload", { "accountId": self.remote, "create": { "b": { "data": [{ "data:asBase64": base64::engine::general_purpose::STANDARD.encode(text) }] } } }, "0"],
+            ["Email/import", { "accountId": self.remote, "emails": { "m": { "blobId": "#b", "mailboxIds": { mailbox: true } } } }, "1"],
+        ]));
+        assert!(got[1][1]["created"]["m"].is_object(), "{got}");
+    }
 }
 
 fn sign_in(user: &str) -> JmapBackend {
-    let session = discover("", Some(SERVER)).unwrap();
+    let session = discover("", Some(&SERVER)).unwrap();
     let username = format!("{user}@example.org");
     JmapBackend::connect(&session, &Credentials::Basic { username, password: format!("hauspost-{user}-pw") }).unwrap()
 }
@@ -93,9 +106,9 @@ fn unified_inbox_across_two_logins_and_a_shared_mailbox() {
     team_box.receive("three", 3);
 
     let engine = Engine::in_memory().unwrap();
-    let a = engine.add_account(SERVER, "alice", &own).unwrap();
-    let t = engine.add_account(SERVER, "alice", &team).unwrap();
-    let b = engine.add_account(SERVER, "bob", &bobs).unwrap();
+    let a = engine.add_account(&SERVER, "alice", &own).unwrap();
+    let t = engine.add_account(&SERVER, "alice", &team).unwrap();
+    let b = engine.add_account(&SERVER, "bob", &bobs).unwrap();
     for (id, server) in [(a, &alice), (t, &alice), (b, &bob)] {
         sync_all(&engine, id, server);
     }
@@ -120,7 +133,7 @@ fn unified_inbox_across_two_logins_and_a_shared_mailbox() {
     sync_all(&engine, a, &alice);
 
     let phone = Engine::in_memory().unwrap();
-    let p = phone.add_account(SERVER, "alice", &own).unwrap();
+    let p = phone.add_account(&SERVER, "alice", &own).unwrap();
     sync_all(&phone, p, &alice);
     assert!(subjects(&phone, None, Section::New).is_empty());
     assert_eq!(subjects(&phone, None, Section::Seen), ["one"]);
@@ -161,7 +174,7 @@ fn loads_a_large_inbox_page_by_page() {
         jmap("carol", json!([["Email/set", { "accountId": account.id, "create": create }, "0"]]));
     }
     let engine = Engine::in_memory().unwrap();
-    let id = engine.add_account(SERVER, "carol", &account).unwrap();
+    let id = engine.add_account(&SERVER, "carol", &account).unwrap();
     assert!(engine.sync(id, &carol).unwrap());
     assert_eq!(engine.new_count(None).unwrap(), 100);
     sync_all(&engine, id, &carol);
@@ -171,7 +184,7 @@ fn loads_a_large_inbox_page_by_page() {
 #[test]
 #[ignore = "needs dev/stalwart.sh up"]
 fn a_wrong_password_is_reported_as_such() {
-    let session = discover("", Some(SERVER)).unwrap();
+    let session = discover("", Some(&SERVER)).unwrap();
     let wrong = Credentials::Basic { username: "alice@example.org".into(), password: "wrong".into() };
     assert!(matches!(JmapBackend::connect(&session, &wrong), Err(Error::AuthFailed)));
 }
@@ -202,10 +215,10 @@ fn writes_and_replies() {
         Person::start_empty(user, &account.id);
     }
     let engine = Engine::in_memory().unwrap();
-    let a = engine.add_account(SERVER, "alice@example.org", &own).unwrap();
-    let t = engine.add_account(SERVER, "alice@example.org", &team).unwrap();
-    let b = engine.add_account(SERVER, "bob@example.org", &bobs).unwrap();
-    let c = engine.add_account(SERVER, "carol@example.org", &carols).unwrap();
+    let a = engine.add_account(&SERVER, "alice@example.org", &own).unwrap();
+    let t = engine.add_account(&SERVER, "alice@example.org", &team).unwrap();
+    let b = engine.add_account(&SERVER, "bob@example.org", &bobs).unwrap();
+    let c = engine.add_account(&SERVER, "carol@example.org", &carols).unwrap();
     for (id, server) in [(a, &alice), (t, &alice), (b, &bob), (c, &carol)] {
         sync_all(&engine, id, server);
     }
@@ -295,13 +308,7 @@ fn spam_is_recognized_and_reported() {
     let boxes = bob.mailboxes(&account.id).unwrap();
     let junk = boxes.iter().find(|m| m.role.as_deref() == Some("junk")).unwrap().id.clone();
     let raw = |subject: &str, mailbox: &str, headers: &str| {
-        let text = format!("{headers}From: x@example.net\r\nTo: bob@example.org\r\nSubject: {subject}\r\nMessage-ID: <{subject}@example.net>\r\n\r\nHi\r\n");
-        use base64::Engine as _;
-        let got = jmap_using("bob", &["core", "mail", "blob"], json!([
-            ["Blob/upload", { "accountId": account.id, "create": { "b": { "data": [{ "data:asBase64": base64::engine::general_purpose::STANDARD.encode(text) }] } } }, "0"],
-            ["Email/import", { "accountId": account.id, "emails": { "m": { "blobId": "#b", "mailboxIds": { mailbox: true } } } }, "1"],
-        ]));
-        assert!(got[1][1]["created"]["m"].is_object(), "{got}");
+        person.import(mailbox, subject, &format!("{headers}From: x@example.net\r\nTo: bob@example.org\r\n"));
     };
     raw("fine", &person.inbox, "X-Spam-Score: ham, score=0.50\r\nX-Spam-Status: No\r\n");
     raw("doubtful", &person.inbox, "X-Spam-Score: ham, score=3.80\r\nX-Spam-Status: No\r\n");
@@ -310,7 +317,7 @@ fn spam_is_recognized_and_reported() {
     raw("caught", &junk, "X-Spam-Score: spam, score=8.00\r\nX-Spam-Status: Yes\r\n");
 
     let engine = Engine::in_memory().unwrap();
-    let b = engine.add_account(SERVER, "bob@example.org", &account).unwrap();
+    let b = engine.add_account(&SERVER, "bob@example.org", &account).unwrap();
     sync_all(&engine, b, &bob);
     engine.load_spam(b, &bob).unwrap();
     let inbox = || {
@@ -333,13 +340,53 @@ fn spam_is_recognized_and_reported() {
 
     // A second device sees the same.
     let phone = Engine::in_memory().unwrap();
-    let p = phone.add_account(SERVER, "bob@example.org", &account).unwrap();
+    let p = phone.add_account(&SERVER, "bob@example.org", &account).unwrap();
     sync_all(&phone, p, &bob);
     phone.load_spam(p, &bob).unwrap();
     let mut rows: Vec<_> = phone.inbox(None, Section::New, 0, 9).unwrap().into_iter().map(|r| (r.subject, r.possible_spam)).collect();
     rows.sort();
     assert_eq!(rows, [("caught".into(), false), ("doubtful".into(), false), ("fine".into(), false)]);
     assert_eq!(phone.spam(None).unwrap().into_iter().map(|r| r.subject).collect::<Vec<_>>(), ["forged"]);
+}
+
+#[test]
+#[ignore = "needs dev/stalwart.sh up"]
+fn mail_is_sorted_by_its_headers_and_by_sent_mail() {
+    let _turn = my_turn();
+    let bob = sign_in("bob");
+    let account = bob.accounts()[0].clone();
+    let person = Person::start_empty("bob", &account.id);
+    let sent = bob.mailboxes(&account.id).unwrap().into_iter().find(|m| m.role.as_deref() == Some("sent")).unwrap().id;
+    let receive = |subject: &str, headers: &str| person.import(&person.inbox, subject, headers);
+    const UNSUBSCRIBE: &str = "List-Unsubscribe: <https://example.net/u>,\r\n <mailto:u@example.net>\r\n";
+    receive("Hello", "From: Nora <nora@example.net>\r\n");
+    receive("Your code is 482913", &format!("From: noreply@app.example\r\n{UNSUBSCRIBE}"));
+    receive("Rechnung Nr. 7", "From: shop@example.net\r\nAuto-Submitted: auto-generated\r\n");
+    receive("[dev] Release", "From: per@example.net\r\nList-Id: Dev <dev.example.net>\r\nList-Post: <mailto:dev@example.net>\r\n");
+    receive("Hello from the garden", &format!("From: hello@garden.example\r\nPrecedence: bulk\r\n{UNSUBSCRIBE}"));
+    receive("Our spring", "From: hi@mode.example\r\nFeedback-ID: 1:2:3:esp\r\nList-Unsubscribe: <https://mode.example/u>\r\n");
+    // Bob has written to the club before he had this app, so its mail matters to him.
+    receive("Club night", &format!("From: Club@example.net\r\n{UNSUBSCRIBE}"));
+    person.import(&sent, "Question", "From: bob@example.org\r\nTo: x@example.net\r\nCc: The club <club@example.net>\r\n");
+
+    let engine = Engine::in_memory().unwrap();
+    let b = engine.add_account(&SERVER, "bob@example.org", &account).unwrap();
+    sync_all(&engine, b, &bob);
+    let sorted = |section| {
+        let mut found = subjects(&engine, None, section);
+        found.sort();
+        found
+    };
+    assert_eq!(sorted(Section::New), ["Club night", "Hello", "Your code is 482913"]);
+    assert_eq!(sorted(Section::Updates), ["Rechnung Nr. 7", "[dev] Release"]);
+    assert_eq!(sorted(Section::Promotions), ["Hello from the garden", "Our spring"]);
+
+    // Writing to someone moves their mail to Primary.
+    let draft = Draft { to: "hi@mode.example".into(), subject: "Sizes?".into(), ..engine.new_draft(Some(b)).unwrap() };
+    engine.send_later(&draft, Duration::ZERO).unwrap();
+    sync_all(&engine, b, &bob);
+    assert_eq!(engine.drafts().unwrap(), []);
+    assert_eq!(sorted(Section::Promotions), ["Hello from the garden"]);
 }
 
 #[test]
@@ -351,7 +398,7 @@ fn the_server_reports_new_mail() {
     let person = Person::start_empty("carol", &account.id);
     person.receive("before", 1);
     let engine = Engine::in_memory().unwrap();
-    let c = engine.add_account(SERVER, "carol@example.org", &account).unwrap();
+    let c = engine.add_account(&SERVER, "carol@example.org", &account).unwrap();
     sync_all(&engine, c, &carol);
 
     let mut listener = carol.listen().unwrap();
@@ -368,7 +415,7 @@ fn the_server_reports_new_mail() {
 
     // Reading it on another device is reported too.
     let phone = Engine::in_memory().unwrap();
-    let p = phone.add_account(SERVER, "carol@example.org", &account).unwrap();
+    let p = phone.add_account(&SERVER, "carol@example.org", &account).unwrap();
     sync_all(&phone, p, &carol);
     phone.mark_seen(p, &notices[0].thread, true).unwrap();
     while told.try_recv().is_ok() {}

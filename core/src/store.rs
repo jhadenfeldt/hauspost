@@ -62,7 +62,7 @@ PRAGMA user_version = 1;
 ";
 
 /// Steps from each released version to the next. Never change one that has been released.
-const MIGRATIONS: [&str; 2] = ["
+const MIGRATIONS: [&str; 3] = ["
 ALTER TABLE email ADD COLUMN possible_spam INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE body ADD COLUMN envelope TEXT; -- null for messages downloaded before this version
 CREATE TABLE identity (
@@ -90,6 +90,28 @@ PRAGMA user_version = 2;
 ALTER TABLE email ADD COLUMN fresh INTEGER NOT NULL DEFAULT 0;
 CREATE INDEX email_fresh ON email (account) WHERE fresh > 0;
 PRAGMA user_version = 3;
+", "
+-- A group of the inbox. Null for mail stored before there were any, until the server is asked again.
+ALTER TABLE email ADD COLUMN category INTEGER;
+CREATE INDEX email_unsorted ON email (account) WHERE category IS NULL;
+ALTER TABLE account ADD COLUMN sorting INTEGER NOT NULL DEFAULT 1;
+-- How many of the newest sent messages still have to be looked at, to learn whom the user writes to.
+ALTER TABLE account ADD COLUMN sent_to_read INTEGER NOT NULL DEFAULT 1000;
+CREATE TABLE written_to (
+    address TEXT NOT NULL COLLATE NOCASE,
+    account INTEGER NOT NULL REFERENCES account ON DELETE CASCADE,
+    PRIMARY KEY (address, account)
+) WITHOUT ROWID;
+CREATE TABLE written_in ( -- conversations
+    account INTEGER NOT NULL REFERENCES account ON DELETE CASCADE,
+    thread TEXT NOT NULL,
+    PRIMARY KEY (account, thread)
+) WITHOUT ROWID;
+CREATE TABLE sender_rule ( -- what the user chose
+    address TEXT PRIMARY KEY COLLATE NOCASE,
+    category INTEGER NOT NULL
+) WITHOUT ROWID;
+PRAGMA user_version = 4;
 "];
 
 #[derive(Debug, Clone, PartialEq)]
@@ -105,11 +127,19 @@ pub struct Account {
     pub color: u8,
     /// Whether its mail appears in the All tab.
     pub in_unified: bool,
+    /// Whether Updates and Promotions are kept apart. Otherwise all its mail is Primary.
+    pub sorting: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Section {
+    /// Primary mail only.
     New,
+    /// New mail in Updates.
+    Updates,
+    /// New mail in Promotions.
+    Promotions,
+    /// Whatever has been read, of every group.
     Seen,
 }
 
@@ -145,6 +175,17 @@ pub struct Notice {
     pub messages: u32,
     /// Something arrived since the last time this was asked.
     pub alert: bool,
+    pub category: Category,
+}
+
+/// Where a conversation is, and what the user can change about it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Sorting {
+    pub category: Category,
+    /// The address of the newest message that is not the user's own.
+    pub sender: String,
+    /// Where the user wants the mail of this sender.
+    pub rule: Option<Category>,
 }
 
 /// One message of an open conversation.
@@ -222,6 +263,7 @@ pub(crate) struct SyncState {
     pub cursor: Option<String>,
     pub oldest: Option<i64>,
     pub complete: bool,
+    pub sent_to_read: u32,
 }
 
 pub(crate) struct Pending {
@@ -269,7 +311,7 @@ impl Store {
 
     pub fn accounts(&self) -> Result<Vec<Account>> {
         let mut q = self.0.prepare(
-            "SELECT id, session_url, username, remote_id, name, personal, color, in_unified FROM account ORDER BY id",
+            "SELECT id, session_url, username, remote_id, name, personal, color, in_unified, sorting FROM account ORDER BY id",
         )?;
         let rows = q.query_map([], |r| {
             Ok(Account {
@@ -281,6 +323,7 @@ impl Store {
                 personal: r.get(5)?,
                 color: r.get(6)?,
                 in_unified: r.get(7)?,
+                sorting: r.get(8)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -292,6 +335,70 @@ impl Store {
         Ok(())
     }
 
+    pub fn set_sorting(&self, account: i64, on: bool) -> Result<()> {
+        self.0.execute("UPDATE account SET sorting = ? WHERE id = ?", params![on, account])?;
+        Ok(())
+    }
+
+    /// Says where mail from an address belongs, or with `None` leaves that to the other rules.
+    pub fn set_rule(&self, address: &str, category: Option<Category>) -> Result<()> {
+        match category {
+            Some(c) => self.0.execute("INSERT OR REPLACE INTO sender_rule (address, category) VALUES (?, ?)", params![address, c as i64])?,
+            None => self.0.execute("DELETE FROM sender_rule WHERE address = ?", [address])?,
+        };
+        Ok(())
+    }
+
+    /// `None` when the account is not sorted, or when nobody else wrote in the conversation.
+    pub fn sorting(&self, account: i64, thread: &str) -> Result<Option<Sorting>> {
+        let mut q = self.0.prepare_cached(&format!(
+            "SELECT {}, from_address, (SELECT category FROM sender_rule WHERE address = from_address)
+             FROM email WHERE account = ?1 AND thread = ?2 AND {IN_INBOX} AND from_address <> ''
+                 AND (SELECT sorting FROM account WHERE id = ?1)
+                 AND NOT EXISTS (SELECT 1 FROM identity i WHERE i.account = ?1 AND i.email = from_address COLLATE NOCASE)
+             ORDER BY received_at DESC, id LIMIT 1",
+            thread_category()
+        ))?;
+        let row = |r: &Row| {
+            Ok(Sorting { category: category(r.get(0)?), sender: r.get(1)?, rule: r.get::<_, Option<i64>>(2)?.map(category) })
+        };
+        Ok(q.query_row(params![account, thread], row).optional()?)
+    }
+
+    /// Remembers whom the user has written to, and in which conversations.
+    pub fn save_written(&mut self, account: i64, written: &[Written]) -> Result<()> {
+        let tx = self.0.transaction()?;
+        for w in written {
+            tx.prepare_cached("INSERT OR IGNORE INTO written_in (account, thread) VALUES (?, ?)")?.execute(params![account, w.thread])?;
+            for address in &w.to {
+                tx.prepare_cached("INSERT OR IGNORE INTO written_to (address, account) VALUES (?, ?)")?.execute(params![address, account])?;
+            }
+        }
+        tx.execute("UPDATE account SET sent_to_read = 0 WHERE id = ?", [account])?;
+        Ok(tx.commit()?)
+    }
+
+    /// The newest messages whose group is not known yet.
+    pub fn unsorted(&self, account: i64, limit: usize) -> Result<Vec<String>> {
+        let mut q = self.0.prepare_cached(
+            "SELECT id FROM email WHERE account = ? AND category IS NULL ORDER BY received_at DESC, id LIMIT ?",
+        )?;
+        let rows = q.query_map(params![account, limit as i64], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Stores what the server says about messages from [`Store::unsorted`].
+    pub fn save_sorted(&mut self, account: i64, asked: &[String], emails: &[Email]) -> Result<()> {
+        let tx = self.0.transaction()?;
+        save_emails(&tx, account, emails)?;
+        for id in asked {
+            // The server no longer has it, and will say so in the next list of changes.
+            let sql = "UPDATE email SET category = 0 WHERE account = ? AND id = ? AND category IS NULL";
+            tx.prepare_cached(sql)?.execute(params![account, id])?;
+        }
+        Ok(tx.commit()?)
+    }
+
     pub fn remove_account(&self, id: i64) -> Result<()> {
         self.0.execute("DELETE FROM account WHERE id = ?", [id])?;
         Ok(())
@@ -299,8 +406,8 @@ impl Store {
 
     pub fn sync_state(&self, account: i64) -> Result<SyncState> {
         self.0
-            .query_row("SELECT cursor, oldest, complete FROM account WHERE id = ?", [account], |r| {
-                Ok(SyncState { cursor: r.get(0)?, oldest: r.get(1)?, complete: r.get(2)? })
+            .query_row("SELECT cursor, oldest, complete, sent_to_read FROM account WHERE id = ?", [account], |r| {
+                Ok(SyncState { cursor: r.get(0)?, oldest: r.get(1)?, complete: r.get(2)?, sent_to_read: r.get(3)? })
             })
             .optional()?
             .ok_or(Error::UnknownAccount(account))
@@ -368,18 +475,24 @@ impl Store {
         for email in arrived {
             set_fresh(&tx, account, email)?;
         }
-        tx.execute("UPDATE account SET cursor = ? WHERE id = ?", params![change.cursor, account])?;
+        // Sent from here or from another device. Its recipients are not part of the change.
+        let sent = "SELECT id FROM mailbox WHERE account = ? AND role = 'sent'";
+        let sent: Option<String> = tx.query_row(sent, [account], |r| r.get(0)).optional()?;
+        let sent = change.changed.iter().filter(|e| e.mailboxes.iter().any(|m| Some(m) == sent.as_ref())).count();
+        let sql = "UPDATE account SET cursor = ?, sent_to_read = max(sent_to_read, ?) WHERE id = ?";
+        tx.execute(sql, params![change.cursor, sent as i64, account])?;
         Ok(tx.commit()?)
     }
 
-    /// Conversations in the inbox with new unread mail, newest first.
+    /// Conversations in the inbox with new unread mail of any group, newest first.
     pub fn notices(&mut self) -> Result<Vec<Notice>> {
         let tx = self.0.transaction()?;
         let mut notices: Vec<Notice> = Vec::new();
         {
             let mut q = tx.prepare_cached(&format!(
-                "SELECT account, thread, from_name, from_address, subject, preview, received_at, possible_spam, fresh
-                 FROM email WHERE fresh > 0 AND seen = 0 AND {IN_INBOX} ORDER BY received_at DESC, id"
+                "SELECT account, thread, from_name, from_address, subject, preview, received_at, possible_spam, fresh,
+                     {} FROM email WHERE fresh > 0 AND seen = 0 AND {IN_INBOX} ORDER BY received_at DESC, id",
+                thread_category()
             ))?;
             let rows = q.query_map([], |r| {
                 Ok(Notice {
@@ -393,6 +506,7 @@ impl Store {
                     possible_spam: r.get(7)?,
                     messages: 1,
                     alert: r.get::<_, i64>(8)? == 1,
+                    category: category(r.get(9)?),
                 })
             })?;
             for row in rows {
@@ -519,10 +633,16 @@ impl Store {
     /// While older mail is still loading, the unified inbox stops at the point every
     /// account has reached. Otherwise gaps would fill in above mail already on screen.
     pub fn inbox(&self, account: Option<i64>, section: Section, offset: u32, limit: u32) -> Result<Vec<InboxRow>> {
+        let group = match section {
+            Section::New => Some(Category::Primary),
+            Section::Updates => Some(Category::Updates),
+            Section::Promotions => Some(Category::Promotions),
+            Section::Seen => None,
+        };
         self.rows(
-            &format!("{THREADS} SELECT {ROW} FROM threads WHERE position = 1 AND all_seen = ?2
-             ORDER BY received_at DESC, account, id LIMIT ?3 OFFSET ?4"),
-            params![account, section == Section::Seen, limit, offset],
+            &format!("{} SELECT {ROW} FROM threads WHERE position = 1 AND all_seen = ?2 AND (?2 OR thread_category = ?3)
+             ORDER BY received_at DESC, account, id LIMIT ?4 OFFSET ?5", threads()),
+            params![account, group.is_none(), group.map(|g| g as i64), limit, offset],
         )
     }
 
@@ -658,13 +778,40 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    pub fn new_count(&self, account: Option<i64>) -> Result<u32> {
-        let sql = format!("{THREADS} SELECT count(*) FROM threads WHERE position = 1 AND all_seen = 0");
-        Ok(self.0.prepare_cached(&sql)?.query_row([account], |r| r.get(0))?)
+    /// How many conversations with new mail are in a group.
+    pub fn new_count(&self, account: Option<i64>, category: Category) -> Result<u32> {
+        let sql = format!("{} SELECT count(*) FROM threads WHERE position = 1 AND all_seen = 0 AND thread_category = ?2", threads());
+        Ok(self.0.prepare_cached(&sql)?.query_row(params![account, category as i64], |r| r.get(0))?)
     }
 }
 
-const THREADS: &str = "
+/// The group of one message `e`: what the user chose for the sender, then Primary for people and
+/// conversations they have written to, then what the message says.
+const CATEGORY: &str = "CASE WHEN (SELECT sorting FROM account WHERE id = e.account) THEN coalesce(
+    (SELECT category FROM sender_rule WHERE address = e.from_address),
+    CASE WHEN EXISTS (SELECT 1 FROM written_to w WHERE w.address = e.from_address)
+        OR EXISTS (SELECT 1 FROM written_in w WHERE w.account = e.account AND w.thread = e.thread) THEN 0 END,
+    e.category, 0) ELSE 0 END";
+
+/// The group of the conversation of `email`: that of its most important message in the inbox.
+fn thread_category() -> String {
+    format!("(
+    SELECT min({CATEGORY}) FROM email e
+    JOIN email_mailbox em ON em.account = e.account AND em.email = e.id
+    JOIN mailbox m ON m.account = em.account AND m.id = em.mailbox AND m.role = 'inbox'
+    WHERE e.account = email.account AND e.thread = email.thread)")
+}
+
+fn category(stored: i64) -> Category {
+    match stored {
+        1 => Category::Updates,
+        2 => Category::Promotions,
+        _ => Category::Primary,
+    }
+}
+
+fn threads() -> String {
+    format!("
 WITH shown AS (
     SELECT id, oldest, complete FROM account WHERE CASE WHEN ?1 IS NULL THEN in_unified ELSE id = ?1 END
 ), threads AS (
@@ -674,6 +821,7 @@ WITH shown AS (
         max(e.flagged) OVER t AS any_flagged,
         max(e.has_attachment) OVER t AS any_attachment,
         max(e.possible_spam) OVER t AS any_possible_spam,
+        min({CATEGORY}) OVER t AS thread_category,
         count(*) OVER t AS messages
     FROM shown s
     JOIN mailbox m ON m.account = s.id AND m.role = 'inbox'
@@ -681,7 +829,8 @@ WITH shown AS (
     JOIN email e ON e.account = em.account AND e.id = em.email
     WHERE e.received_at >= coalesce((SELECT max(oldest) FROM shown WHERE NOT complete), e.received_at)
     WINDOW t AS (PARTITION BY e.account, e.thread)
-)";
+)")
+}
 
 const ROW: &str = "account, thread, from_name, from_address, subject, preview, received_at,
     any_flagged, any_attachment, messages, any_possible_spam";
@@ -746,14 +895,14 @@ fn set_fresh(db: &Connection, account: i64, email: &str) -> Result<()> {
 fn save_emails(db: &Connection, account: i64, emails: &[Email]) -> Result<()> {
     let mut insert = db.prepare_cached(
         "INSERT INTO email (account, id, thread, from_name, from_address, subject, preview,
-            received_at, seen, flagged, has_attachment, possible_spam) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            received_at, seen, flagged, has_attachment, possible_spam, category) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT DO UPDATE SET thread = excluded.thread, seen = excluded.seen, flagged = excluded.flagged,
-             possible_spam = excluded.possible_spam",
+             possible_spam = excluded.possible_spam, category = excluded.category",
     )?;
     for e in emails {
         insert.execute(params![
             account, e.id, e.thread, e.from_name, e.from_address, e.subject, e.preview,
-            e.received_at, e.seen, e.flagged, e.has_attachment, e.possible_spam
+            e.received_at, e.seen, e.flagged, e.has_attachment, e.possible_spam, e.category as i64
         ])?;
         set_mailboxes_of(db, account, &e.id, &e.mailboxes)?;
         for p in pending(db, account, Some(&e.id))? {
