@@ -1,11 +1,12 @@
 use crate::backend::*;
 use crate::category::{Hints, categorize};
+use crate::log::{note, went};
 use crate::text::Address;
 use crate::{Error, Result};
 use base64::Engine as _;
 use serde_json::{Map, Value, json};
 use std::io::{BufRead, BufReader, Read};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use url::{Host, Url};
 
 const CORE: &str = "urn:ietf:params:jmap:core";
@@ -95,7 +96,9 @@ pub fn discover(address: &str, server: Option<&str>) -> Result<Url> {
     let agent = agent();
     let mut failure = None;
     for candidate in &candidates {
-        match probe(&agent, candidate) {
+        let found = probe(&agent, candidate);
+        note!("jmap: look at {candidate}: {}", if matches!(found, Ok(None)) { "nothing".into() } else { went(&found) });
+        match found {
             Ok(Some(url)) => return Ok(url),
             Ok(None) => {}
             Err(e) => failure = Some(e),
@@ -154,7 +157,9 @@ impl JmapBackend {
         let agent = agent();
         let authorization = credentials.header();
         let request = agent.get(session.as_str()).header("Authorization", &authorization);
-        let body = read(request.call().map_err(offline)?)?;
+        let body = request.call().map_err(offline).and_then(read);
+        note!("jmap: sign in at {}: {}", session.host_str().unwrap_or_default(), went(&body));
+        let body = body?;
 
         let accounts: Vec<_> = body["accounts"]
             .as_object()
@@ -208,14 +213,20 @@ impl JmapBackend {
     }
 
     fn call_using(&self, using: &[&str], calls: &[(&str, Value)]) -> Result<Vec<(String, Value)>> {
-        let calls: Vec<_> = calls.iter().enumerate().map(|(i, (n, a))| json!([n, a, i.to_string()])).collect();
+        let calls: Vec<Value> = calls.iter().enumerate().map(|(i, (n, a))| json!([n, a, i.to_string()])).collect();
         let count = calls.len();
+        let start = Instant::now();
         let body = json!({ "using": using, "methodCalls": calls });
         let request = self.agent.post(self.api.as_str()).header("Authorization", &self.authorization);
-        let mut answer = read(request.send_json(&body).map_err(offline)?)?;
+        let answer = request.send_json(&body).map_err(offline).and_then(read);
+        note!("jmap: {}: {} ({} ms)", calls.iter().filter_map(|c| c[0].as_str()).collect::<Vec<_>>().join(", "), went(&answer), start.elapsed().as_millis());
+        let mut answer = answer?;
         let mut responses = Vec::with_capacity(count);
         for r in answer["methodResponses"].as_array_mut().into_iter().flatten() {
             // Sending adds a second answer to one call, about the message it moved. Skip that.
+            if r[0] == "error" {
+                note!("jmap: call {} was refused: {}", r[2], r[1]["type"]);
+            }
             if r[2].as_str() == Some(&responses.len().to_string()) {
                 responses.push((text(&r[0]), r[1].take()));
             }

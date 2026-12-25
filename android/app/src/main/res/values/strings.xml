@@ -177,6 +177,13 @@
         <item quantity="other">%1$d new messages</item>
     </plurals>
 
+    <string name="help">Help</string>
+    <string name="log">Log</string>
+    <string name="log_text">What the app did, for finding faults</string>
+    <string name="log_about">The log stays on this phone until you share it. It names your mail servers and this phone, but holds no passwords, addresses or mail.</string>
+    <string name="log_clear">Clear</string>
+    <string name="log_share">Share log</string>
+
     <string name="error_import_file">This is not a settings file from K-9 Mail or Thunderbird. In that app, open Settings and choose Export settings first.</string>
     <string name="error_import_empty">There are no accounts in this file.</string>
     <string name="error_import_server">No mail server was found for this account. Hauspost cannot use POP3. Check your connection, enter another server, or skip this account.</string>

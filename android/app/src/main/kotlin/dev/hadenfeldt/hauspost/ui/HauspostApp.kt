@@ -125,11 +125,16 @@ fun HauspostApp(model: MailViewModel) {
                     BackHandler { model.showNotifications(false) }
                     Notifications(state, model)
                 }
+                state.log != null -> {
+                    BackHandler { model.showLog(false) }
+                    LogScreen(state.log.orEmpty(), onBack = { model.showLog(false) }, model::shareLog, model::clearLog)
+                }
                 state.showSettings -> {
                     BackHandler { model.showSettings(false) }
                     SettingsScreen(
                         state.swipes, Delivery.of(LocalContext.current), state.accounts, onBack = { model.showSettings(false) },
                         onSwipes = model::choose, onNotifications = { model.showNotifications(true) }, onAccount = { model.editAccount(it.id) },
+                        onLog = { model.showLog(true) },
                     )
                 }
                 state.showDrafts -> {

@@ -7,7 +7,7 @@ A mail client for Mac and Android with one unified inbox, built to work well wit
 JMAP servers, and on Gmail and other IMAP servers. It shows what the spam filter suspects, and reports spam back to it. It can take over
 accounts from a settings file of K-9 Mail or Thunderbird for Android. New mail is sorted on the
 phone: people first, with updates (receipts, notices, mailing lists) and promotions kept apart
-below. You can correct it for any sender, or turn it off. It notifies you of new mail, at once if
+below. Gmail's own tabs decide for Gmail. You can correct it for any sender, or turn it off. It notifies you of new mail, at once if
 you like, without Google's services. What swiping does, and the name and color of each account, can
 be changed. It has no attachments yet. The Mac app comes later.
 
@@ -34,6 +34,13 @@ Stalwart server is used at its best.
   and Cloudflare's DNS for the servers that receive mail for the domain. They see the domain, but never
   your address. No lookup is made when you enter the server yourself.
 - Passwords are only sent over encrypted connections to servers with a valid certificate.
+
+## When something goes wrong
+
+**Settings > Log** shows what the app did: connections, commands, syncs, and what Android allowed.
+It stays on the phone until you share it, and is there without having to turn anything on. It names
+your mail servers and the phone model, but is made to hold no passwords, addresses or mail. Please
+look through it before you add it to a public issue.
 
 ## Layout
 

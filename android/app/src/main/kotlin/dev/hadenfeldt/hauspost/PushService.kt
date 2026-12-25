@@ -42,11 +42,13 @@ class PushService : Service() {
     private val network = object : ConnectivityManager.NetworkCallback() {
         // Connections do not survive a change of network.
         override fun onAvailable(network: Network) {
+            Log.write("connection service: network available")
             online = true
             watch?.start()
         }
 
         override fun onLost(network: Network) {
+            Log.write("connection service: network lost")
             online = false
             watch?.stop()
         }
@@ -57,6 +59,7 @@ class PushService : Service() {
     override fun onCreate() {
         super.onCreate()
         val app = application as App
+        Log.write("connection service: created")
         watch = Watch({ app.mail }, scope, { awake(app) }, app::check, onNothing = ::stopSelf)
         getSystemService<ConnectivityManager>()?.registerDefaultNetworkCallback(network, Handler(Looper.getMainLooper()))
     }
@@ -67,6 +70,7 @@ class PushService : Service() {
             ServiceCompat.startForeground(this, NOTIFICATION, notification(), type)
         } catch (e: IllegalStateException) {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || e !is ForegroundServiceStartNotAllowedException) throw e
+            Log.write("connection service: Android does not allow it now")
             stopSelf() // the regular check tries again
             return START_NOT_STICKY
         }
@@ -76,6 +80,7 @@ class PushService : Service() {
     }
 
     override fun onDestroy() {
+        Log.write("connection service: ended")
         getSystemService<ConnectivityManager>()?.unregisterNetworkCallback(network)
         scope.cancel()
         super.onDestroy()
@@ -109,6 +114,7 @@ class PushService : Service() {
             try {
                 ContextCompat.startForegroundService(context, intent)
             } catch (e: IllegalStateException) {
+                Log.write("connection service: Android does not allow starting it now")
                 // Not allowed from the background right now. The regular check goes on.
                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || e !is ForegroundServiceStartNotAllowedException) throw e
             }
@@ -157,6 +163,7 @@ class Watch(
                     wait = FIRST_WAIT
                 }
             } catch (_: MailException) {
+                Log.write("connection service: connects again in ${wait / 1000} s")
                 delay(wait)
                 wait = (wait * 2).coerceAtMost(LONGEST_WAIT)
             }

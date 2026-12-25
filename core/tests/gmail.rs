@@ -314,6 +314,30 @@ fn archives_deletes_and_brings_back() {
 }
 
 #[test]
+fn the_log_keeps_secrets() {
+    let path = std::env::temp_dir().join(format!("hauspost-gmail-log-{}", std::process::id()));
+    log::start(&path).unwrap();
+    let gmail = Gmail::start();
+    gmail.receive(ALL, &["\\Inbox", "Reisen & Meer"], 500, 1, raw("question", ""));
+    let (engine, a, server) = start(&gmail);
+    assert!(ImapBackend::connect(&gmail.1, "me@gmail.com", "wrongpassword").is_err());
+    engine.load_conversation(a, "500", &server).unwrap();
+    let mut reply = engine.reply(a, "500", false, |who, _| format!("{who}:")).unwrap();
+    reply.body = "Yes".into();
+    engine.send_later(&reply, Duration::ZERO).unwrap();
+    engine.sync(a, &server).unwrap();
+    let text = log::read();
+    std::fs::remove_file(&path).unwrap();
+    for expected in ["signed in, can APPENDLIMIT", "SELECT [Gmail]/Alle Nachrichten", "Application-specific password required", "smtp: send: ok", "message sent: ok", "sync of account 1 done"] {
+        assert!(text.contains(expected), "{expected}\n{text}");
+    }
+    let login = |password: &str| { use base64::Engine as _; base64::engine::general_purpose::STANDARD.encode(format!("\0me@gmail.com\0{password}")) };
+    for secret in ["me@gmail", "example.net", "nora", "Nora", "question", "Text of", "Yes", "Reisen", PASSWORD, "wrongpassword", &login(PASSWORD), &login("wrongpassword")] {
+        assert!(!text.contains(secret), "{secret}\n{text}");
+    }
+}
+
+#[test]
 fn takes_over_the_tabs() {
     let gmail = Gmail::start();
     let shop = "List-Unsubscribe: <https://shop.example/u>\r\n";

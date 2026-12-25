@@ -38,6 +38,14 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Keeps a connection to the user's own mail server open, on which it reports new mail." />
         </service>
+        <!-- Hands the log to the app the user shares it with, and nothing else. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.log"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/log" />
+        </provider>
         <receiver android:name=".NoticeReceiver" android:exported="false" />
         <receiver android:name=".RestartReceiver" android:exported="false">
             <intent-filter>

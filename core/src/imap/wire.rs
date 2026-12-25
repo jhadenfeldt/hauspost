@@ -1,13 +1,15 @@
 //! The IMAP protocol: one connection, its commands, and reading the answers.
 
 use super::Trust;
+use crate::log::{self, note, went};
 use crate::{Error, Result};
 use base64::Engine as _;
 use std::collections::HashSet;
 use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::Arc;
-use std::time::Duration;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 use url::Url;
 
 const CONNECT: Duration = Duration::from_secs(10);
@@ -102,6 +104,8 @@ pub struct Connection {
     socket: TcpStream,
     tag: u32,
     abilities: HashSet<String>,
+    /// Tells connections apart in the log.
+    number: u32,
 }
 
 fn offline(e: impl std::fmt::Display) -> Error {
@@ -147,6 +151,16 @@ impl Connection {
     /// Connects without signing in. `imaps` is encrypted from the start, `imap+starttls` before
     /// anything is said, and plain `imap` is only for a server on this same machine.
     pub fn open(url: &Url, trust: &Trust) -> Result<Self> {
+        static COUNT: AtomicU32 = AtomicU32::new(1);
+        let number = COUNT.fetch_add(1, Ordering::Relaxed);
+        let start = Instant::now();
+        let opened = Self::open_as(number, url, trust);
+        let (scheme, host, port) = (url.scheme(), url.host_str().unwrap_or_default(), url.port());
+        note!("imap {number}: connect {scheme} {host} {port:?}: {} ({} ms)", went(&opened), start.elapsed().as_millis());
+        opened
+    }
+
+    fn open_as(number: u32, url: &Url, trust: &Trust) -> Result<Self> {
         let (host, local) = host(url)?;
         let secure = url.scheme() == "imaps";
         if !secure && url.scheme() != "imap+starttls" && !(url.scheme() == "imap" && local) {
@@ -155,7 +169,7 @@ impl Connection {
         let socket = reach(url, if secure { 993 } else { 143 })?;
         let plain = socket.try_clone().map_err(offline)?;
         let stream = if secure { encrypt(plain, host, trust)? } else { Box::new(plain) };
-        let mut c = Self { stream: BufReader::new(stream), socket, tag: 0, abilities: HashSet::new() };
+        let mut c = Self { stream: BufReader::new(stream), socket, tag: 0, abilities: HashSet::new(), number };
         match c.line()? {
             Line::Note(text) => c.learn(&text),
             _ => return Err(Error::Protocol("this is not an IMAP server".into())),
@@ -196,7 +210,13 @@ impl Connection {
             Err(Error::Protocol(_)) => return Err(Error::AuthFailed),
             Err(e) => return Err(e),
         }
-        if self.abilities.is_empty() { self.ask_abilities() } else { Ok(()) }
+        if self.abilities.is_empty() {
+            self.ask_abilities()?;
+        }
+        let mut abilities: Vec<_> = self.abilities.iter().map(String::as_str).collect();
+        abilities.sort_unstable();
+        note!("imap {}: signed in, can {}", self.number, abilities.join(" "));
+        Ok(())
     }
 
     /// Servers can say what they support in a greeting: `[CAPABILITY IMAP4rev1 IDLE] Welcome`.
@@ -218,14 +238,20 @@ impl Connection {
 
     /// Sends a command and reads the whole answer. A refusal is an `Error::Protocol`.
     pub fn run(&mut self, command: &str) -> Result<Answer> {
-        self.send(command)?;
-        self.finish(None)
+        self.logged(command, None)
     }
 
     /// Like `run`, with data that the server asks for once it has seen the command.
     pub fn run_with(&mut self, command: &str, data: &[u8]) -> Result<Answer> {
-        self.send(command)?;
-        self.finish(Some(data))
+        self.logged(command, Some(data))
+    }
+
+    fn logged(&mut self, command: &str, data: Option<&[u8]>) -> Result<Answer> {
+        let start = Instant::now();
+        let answer = self.send(command).and_then(|()| self.finish(data));
+        let lines = answer.as_ref().map(|a| a.data.len()).unwrap_or_default();
+        note!("imap {}: {}: {}, {lines} lines ({} ms)", self.number, log::imap(command), went(&answer), start.elapsed().as_millis());
+        answer
     }
 
     fn send(&mut self, command: &str) -> Result<()> {

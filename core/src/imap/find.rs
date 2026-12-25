@@ -2,6 +2,7 @@
 
 use super::{Trust, setting, smtp, wire::Connection};
 use crate::jmap::discover;
+use crate::log::note;
 use crate::{Error, Result};
 use serde_json::Value;
 use std::thread::{self, ScopedJoinHandle};
@@ -168,8 +169,10 @@ fn ask(url: &str) -> Option<String> {
         .user_agent("Hauspost")
         .build()
         .into();
-    let mut response = agent.get(url).header("Accept", "application/dns-json, text/xml, */*").call().ok()?;
-    response.body_mut().read_to_string().ok()
+    let response = agent.get(url).header("Accept", "application/dns-json, text/xml, */*").call();
+    let host = url.split('/').nth(2).unwrap_or_default();
+    note!("find: ask {host}: {}", response.as_ref().map_or_else(ToString::to_string, |_| "answered".into()));
+    response.ok()?.body_mut().read_to_string().ok()
 }
 
 /// Asks the domain itself for its settings.

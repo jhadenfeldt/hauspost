@@ -8,6 +8,7 @@ mod category;
 mod engine;
 mod imap;
 mod jmap;
+pub mod log;
 mod store;
 mod text;
 

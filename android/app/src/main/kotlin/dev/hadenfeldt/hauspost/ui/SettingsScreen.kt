@@ -54,6 +54,7 @@ fun SettingsScreen(
     onSwipes: (Swipes) -> Unit,
     onNotifications: () -> Unit,
     onAccount: (Account) -> Unit,
+    onLog: () -> Unit,
 ) = Column(Modifier.fillMaxSize().systemBarsPadding()) {
     /** The side being chosen: true for right. */
     var choosing by remember { mutableStateOf<Boolean?>(null) }
@@ -71,6 +72,8 @@ fun SettingsScreen(
         SettingRow(stringResource(R.string.check_for_mail), stringResource(how), onClick = onNotifications)
         Heading(R.string.accounts)
         accounts.forEach { account -> SettingRow(account.name, account.username, account) { onAccount(account) } }
+        Heading(R.string.help)
+        SettingRow(stringResource(R.string.log), stringResource(R.string.log_text), onClick = onLog)
     }
     choosing?.let { right ->
         val title = stringResource(if (right) R.string.swipe_right else R.string.swipe_left)

@@ -30,6 +30,7 @@ class Notifier(private val context: Context, private val mail: Mail) {
         channels(accounts)
         val onlyPrimary = Delivery.onlyPrimary(context)
         val notices = mail.notices().filter { !onlyPrimary || it.category == Category.PRIMARY }
+        Log.write("notifications: ${notices.size} new conversations, ${notices.count { it.alert }} of them to announce, app visible: $visible")
         val shown = manager.activeNotifications.mapNotNull { it.tag }.toSet()
         val wanted = mutableSetOf<String>()
         for ((id, all) in notices.groupBy { it.account }) {

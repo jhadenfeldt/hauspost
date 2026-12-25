@@ -71,6 +71,8 @@ data class UiState(
     val onlyPrimary: Boolean = true,
     val swipes: Swipes = Swipes(),
     val showSettings: Boolean = false,
+    /** The text on the page of the log, while that is open. */
+    val log: String? = null,
     /** The account whose page is open. */
     val editing: Long? = null,
     val adding: AddAccount? = null,
@@ -395,6 +397,26 @@ class MailViewModel(
         _state.update { it.copy(swipes = swipes) }
     }
 
+    fun showLog(show: Boolean) {
+        _state.update { it.copy(log = if (show) "" else null) }
+        if (show) viewModelScope.launch {
+            val text = withContext(io) { Log.read() }
+            _state.update { if (it.log != null) it.copy(log = text) else it }
+        }
+    }
+
+    fun clearLog() {
+        viewModelScope.launch {
+            withContext(io) { Log.clear() }
+            showLog(true)
+        }
+    }
+
+    fun shareLog() {
+        val text = _state.value.log ?: return
+        viewModelScope.launch { withContext(io) { Log.share(getApplication(), text) } }
+    }
+
     fun editAccount(id: Long?) = _state.update { it.copy(editing = id) }
 
     fun saveAccount(account: Account) {
@@ -439,7 +461,7 @@ class MailViewModel(
                 if (mail.accounts().any { it.id == account }) mail.conversation(account, thread, false).lastOrNull() else null
             } ?: return@launch
             stopAdding()
-            _state.update { it.copy(spam = null, group = null, showDrafts = false, delivery = null, showSettings = false, editing = null) }
+            _state.update { it.copy(spam = null, group = null, showDrafts = false, delivery = null, showSettings = false, log = null, editing = null) }
             open(account, thread, newest.subject)
         }
     }
@@ -696,6 +718,7 @@ class MailViewModel(
                     }
                 }
             } catch (e: MailException) {
+                Log.write("adding an account, step ${form.step}: ${e.javaClass.simpleName}")
                 edit { it.copy(error = e, server = if (e is MailException.ServerNotFound) it.server.orEmpty() else it.server) }
             }
             edit { it.copy(busy = false) }

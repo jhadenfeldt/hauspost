@@ -37,6 +37,11 @@ class App : Application() {
         return reached
     }
 
+    override fun onCreate() {
+        super.onCreate()
+        scope.launch { Log.start(this@App) }
+    }
+
     /** While the inbox is on screen, there is no need to notify of what is in it. */
     fun setVisible(visible: Boolean) {
         scope.launch { notifier.setVisible(visible) }

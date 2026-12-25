@@ -239,7 +239,7 @@ class StalwartTest {
         val database = folder.root.resolve("mail.db").path
         val secrets = Memory()
         val mail = Mail.open(database, secrets)
-        val bob = mail.addAccount(signIn(findServer("", server), "bob@example.org", "hauspost-bob-pw"), account(), "Work", 1u, true)
+        val bob = mail.addAccount(signIn("bob@example.org", findServer("", server), "bob@example.org", "hauspost-bob-pw"), account(), "Work", 1u, true)
         while (mail.sync(bob)) Unit
         // From here on without a server, because all of this must work offline.
         val password = secrets.saved.toMap()

@@ -261,13 +261,16 @@ pub struct Notice {
 
 /// An open connection on which the server reports changes.
 #[derive(uniffi::Object)]
-pub struct Listener(Mutex<Box<dyn core::Listen>>);
+pub struct Listener(i64, Mutex<Box<dyn core::Listen>>);
 
 #[uniffi::export]
 impl Listener {
     /// Returns when something changed, which can take hours. After an error, listen anew.
     pub fn next(&self) -> Result<()> {
-        Ok(self.0.lock().unwrap_or_else(PoisonError::into_inner).next()?)
+        let result = self.1.lock().unwrap_or_else(PoisonError::into_inner).next();
+        let what = result.as_ref().map_or_else(ToString::to_string, |()| "the server reports a change".into());
+        core::log::write(&format!("listening for account {}: {what}", self.0));
+        Ok(result?)
     }
 }
 
@@ -299,6 +302,27 @@ pub struct ImportedServer {
     pub port: Option<u16>,
     pub starttls: bool,
     pub username: String,
+}
+
+/// Starts the log for finding faults. Before this, nothing is written.
+#[uniffi::export]
+pub fn start_log(path: String) {
+    let _ = core::log::start(path.as_ref()); // the app works without
+}
+
+#[uniffi::export]
+pub fn write_log(text: String) {
+    core::log::write(&text);
+}
+
+#[uniffi::export]
+pub fn read_log() -> String {
+    core::log::read()
+}
+
+#[uniffi::export]
+pub fn clear_log() {
+    core::log::clear();
 }
 
 /// Finds the mail server for an address, or checks the server the user typed.
@@ -620,7 +644,9 @@ impl Mail {
         if matches!(listener, Err(core::Error::AuthFailed)) {
             self.connections().clear(); // sign in afresh next time
         }
-        Ok(Arc::new(Listener(Mutex::new(listener?))))
+        let what = listener.as_ref().map_or_else(ToString::to_string, |_| "connected".into());
+        core::log::write(&format!("listening for account {account}: {what}"));
+        Ok(Arc::new(Listener(account, Mutex::new(listener?))))
     }
 
     pub fn undo(&self, undo: &Undo) -> Result<()> {

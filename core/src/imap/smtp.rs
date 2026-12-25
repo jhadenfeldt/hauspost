@@ -2,6 +2,7 @@
 
 use super::{Trust, wire};
 use crate::backend::{Outcome, Outgoing};
+use crate::log::{note, went};
 use crate::text::Address;
 use crate::{Error, Result};
 use lettre::message::{Mailbox, header::ContentType};
@@ -23,6 +24,12 @@ fn offline(e: impl std::fmt::Display) -> Error {
 /// Connects without signing in. The schemes are `smtps`, `smtp+starttls`, and `smtp` for a
 /// server on this same machine.
 pub fn open(url: &Url, trust: &Trust) -> Result<SmtpConnection> {
+    let opened = connect(url, trust);
+    note!("smtp: connect {} {} {:?}: {}", url.scheme(), url.host_str().unwrap_or_default(), url.port(), went(&opened));
+    opened
+}
+
+fn connect(url: &Url, trust: &Trust) -> Result<SmtpConnection> {
     let (host, local) = wire::host(url)?;
     let wrapped = url.scheme() == "smtps";
     let upgrade = url.scheme() == "smtp+starttls";
@@ -48,7 +55,9 @@ pub fn open(url: &Url, trust: &Trust) -> Result<SmtpConnection> {
 pub fn sign_in(url: &Url, username: &str, password: &str, trust: &Trust) -> Result<SmtpConnection> {
     let mut connection = open(url, trust)?;
     let login = Credentials::new(username.into(), password.into());
-    match connection.auth(&[Mechanism::Plain, Mechanism::Login], &login) {
+    let answer = connection.auth(&[Mechanism::Plain, Mechanism::Login], &login);
+    note!("smtp: sign in: {}", answer.as_ref().map_or_else(ToString::to_string, |_| "ok".into()));
+    match answer {
         Ok(_) => Ok(connection),
         Err(e) if e.is_permanent() => Err(Error::AuthFailed),
         Err(e) if e.is_client() => Err(Error::Protocol(e.to_string())),
@@ -58,6 +67,7 @@ pub fn sign_in(url: &Url, username: &str, password: &str, trust: &Trust) -> Resu
 
 pub fn send(mut connection: SmtpConnection, message: &Message) -> Result<Outcome> {
     let sent = connection.send(message.envelope(), &message.formatted());
+    note!("smtp: send: {}", sent.as_ref().map_or_else(ToString::to_string, |_| "ok".into()));
     match sent {
         Ok(_) => {
             let _ = connection.quit(); // it is on its way, whatever the server says to this

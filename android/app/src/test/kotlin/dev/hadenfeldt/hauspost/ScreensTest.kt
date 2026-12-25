@@ -31,6 +31,7 @@ import dev.hadenfeldt.hauspost.ui.GroupScreen
 import dev.hadenfeldt.hauspost.ui.HauspostTheme
 import dev.hadenfeldt.hauspost.ui.InboxScreen
 import dev.hadenfeldt.hauspost.ui.LocalPalette
+import dev.hadenfeldt.hauspost.ui.LogScreen
 import dev.hadenfeldt.hauspost.ui.NotificationsScreen
 import dev.hadenfeldt.hauspost.ui.SettingsScreen
 import dev.hadenfeldt.hauspost.ui.AccountScreen
@@ -353,7 +354,11 @@ class ScreensTest {
         compose.onRoot().captureRoboImage("build/screens/swiping.png")
     }
 
-    @Test fun settings() = show("settings") { SettingsScreen(Swipes(), Delivery.Regular, inbox.accounts, {}, {}, {}, {}) }
+    @Test fun settings() = show("settings") { SettingsScreen(Swipes(), Delivery.Regular, inbox.accounts, {}, {}, {}, {}, {}) }
+
+    @Test fun logPage() = show("log") {
+        LogScreen("12-25 10:00:01.120 ---- Hauspost 0.4.0, Android 16\n12-25 10:00:02.004 imap 1: connect imaps imap.gmail.com None: ok (182 ms)\n12-25 10:00:02.310 imap 1: SELECT [Gmail]/All Mail: ok, 5 lines (98 ms)", {}, {}, {})
+    }
 
     @Test fun colors() = show("colors") {
         val many = AccountColor.entries.map { Account(it.ordinal + 1L, it.name, "x", true, it.ordinal.toUByte(), true) }
@@ -370,7 +375,7 @@ class ScreensTest {
 
     @Test fun choosingASwipe() {
         var swipes by mutableStateOf(Swipes())
-        compose.setContent { HauspostTheme(true) { SettingsScreen(swipes, Delivery.Regular, inbox.accounts, {}, { swipes = it }, {}, {}) } }
+        compose.setContent { HauspostTheme(true) { SettingsScreen(swipes, Delivery.Regular, inbox.accounts, {}, { swipes = it }, {}, {}, {}) } }
         compose.onNodeWithText("Swipe left").performClick()
         compose.onNodeWithText("Delete").performClick()
         compose.waitForIdle()

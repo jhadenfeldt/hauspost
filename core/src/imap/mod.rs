@@ -13,6 +13,7 @@ pub use find::{Place, find_imported, find_server, with_login};
 use crate::backend::*;
 use crate::category::{Hints, categorize};
 use crate::jmap::possible_spam;
+use crate::log::note;
 use crate::{Error, Result};
 use mail_parser::MessageParser;
 use mime::Part;
@@ -450,6 +451,7 @@ impl Session {
         if before.validity != now.validity {
             return Err(Error::CursorExpired);
         }
+        note!("  {before:?} is now {now:?}, with {} known", known.len());
         let mut new = Vec::new();
         if now.next > before.next {
             new = self.search(folder, &format!("UID {}:*", before.next))?;
@@ -484,6 +486,7 @@ impl Session {
                 _ => {}
             }
         }
+        note!("  {} new, {} reported, {} of them to read again", new.len(), got.len(), changed.len());
         // Old mail that is new here is rare. Without this, a change to all mail would load all of it.
         if changed.len() > MANY {
             return Err(Error::CursorExpired);

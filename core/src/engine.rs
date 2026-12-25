@@ -1,11 +1,12 @@
 use crate::backend::*;
+use crate::log::{note, went};
 use crate::store::{Account, Draft, DraftState, InboxRow, Message, NEW_ARCHIVE, Notice, Section, Sender, Sorting, Source, Store};
 use crate::text::{Address, html_to_text, join, parse_addresses, reply_subject, with_quote};
 use crate::{Error, Result};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 const PAGE: usize = 100;
 
@@ -508,7 +509,13 @@ impl Engine {
             if !self.store().begin_sending(&waiting)? {
                 continue;
             }
-            match backend.send(remote, &mail, &drafts, &sent, waiting.tried) {
+            let result = backend.send(remote, &mail, &drafts, &sent, waiting.tried);
+            note!("  message sent: {}", match &result {
+                Ok(Outcome::Rejected(why)) => format!("refused: {why}"),
+                Ok(Outcome::Later) => "the server asks to try later".into(),
+                other => went(other),
+            });
+            match result {
                 Ok(Outcome::Done | Outcome::Moved(_)) => self.store().remove_draft(draft.id)?,
                 Ok(Outcome::Later) => {}
                 Ok(Outcome::Rejected(why)) | Err(Error::Protocol(why)) => self.store().reopen_draft(draft.id, Some(&why))?,
@@ -523,8 +530,16 @@ impl Engine {
     pub fn sync(&self, account: i64, backend: &dyn Backend) -> Result<bool> {
         let exchange = self.exchange_lock(account);
         let _one_at_a_time = lock(&exchange);
-        let remote = self.remote_id(account)?;
+        note!("sync of account {account}");
+        let start = Instant::now();
+        let more = self.sync_now(account, backend);
+        let result = more.as_ref().map_or_else(|e| format!("failed: {e}"), |more| format!("done, more to load: {more}"));
+        note!("sync of account {account} {result} ({} ms)", start.elapsed().as_millis());
+        more
+    }
 
+    fn sync_now(&self, account: i64, backend: &dyn Backend) -> Result<bool> {
+        let remote = self.remote_id(account)?;
         self.send_due(account, &remote, backend)?;
         self.push(account, &remote, backend)?;
         let mailboxes = backend.mailboxes(&remote)?;
@@ -539,8 +554,14 @@ impl Engine {
         if let Some(cursor) = &state.cursor {
             let known = self.store().known(account)?;
             match backend.changes(&remote, cursor, &known) {
-                Ok(change) => self.store().save_change(account, &change)?,
-                Err(Error::CursorExpired) => state.cursor = None,
+                Ok(change) => {
+                    note!("  {} changed, {} gone", change.changed.len(), change.removed.len());
+                    self.store().save_change(account, &change)?;
+                }
+                Err(Error::CursorExpired) => {
+                    note!("  the server cannot say what changed, so this starts over");
+                    state.cursor = None;
+                }
                 Err(e) => return Err(e),
             }
         }
@@ -586,6 +607,7 @@ impl Engine {
         let mut limit = PAGE;
         loop {
             let page = backend.page(remote, inbox, until, limit)?;
+            note!("  a page of {}", page.emails.len());
             // Servers may send short pages, so only a page with nothing older is the last.
             let moved = page.emails.iter().any(|e| until.is_none_or(|until| e.received_at < until));
             if moved || page.emails.len() < limit {
@@ -625,6 +647,7 @@ impl Engine {
         let updates: Vec<_> = pending.iter().map(|p| (p.email.clone(), p.update.clone())).collect();
         let outcomes = backend.update(remote, &updates)?;
         let mut rejected = Vec::new();
+        note!("  sent {} changes", updates.len());
         for (p, outcome) in pending.iter().zip(outcomes) {
             match outcome {
                 Outcome::Later => break, // keep the order: later actions wait too
@@ -638,7 +661,8 @@ impl Engine {
                         lock(&self.moved).insert((account, from), to);
                     }
                 }
-                Outcome::Rejected(_) => {
+                Outcome::Rejected(why) => {
+                    note!("  a change was refused: {why}");
                     self.store().finish(p.id)?;
                     rejected.push(self.id_now(account, &p.email));
                 }

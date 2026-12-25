@@ -83,6 +83,7 @@ class CheckWorker(context: Context, parameters: WorkerParameters) : CoroutineWor
         } catch (_: MailException) {
             false
         }
+        Log.write("regular check, attempt ${runAttemptCount + 1}: ${if (reached) "done" else "a server was not reached"}")
         if (reached || runAttemptCount >= 3) Result.success() else Result.retry()
     }
 
@@ -111,6 +112,9 @@ class CheckWorker(context: Context, parameters: WorkerParameters) : CoroutineWor
 /** Goes on after the phone was restarted or the app was updated. */
 class RestartReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) Delivery.arrange(context)
+        if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
+            Log.write("started by ${intent.action}")
+            Delivery.arrange(context)
+        }
     }
 }
