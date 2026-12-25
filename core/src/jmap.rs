@@ -39,6 +39,7 @@ fn agent() -> ureq::Agent {
         .http_status_as_error(false)
         .max_redirects(0) // followed by hand in `discover`, never with credentials
         .max_redirects_will_error(false)
+        .timeout_connect(Some(Duration::from_secs(10)))
         .timeout_global(Some(Duration::from_secs(60)))
         .user_agent("Hauspost")
         .build()

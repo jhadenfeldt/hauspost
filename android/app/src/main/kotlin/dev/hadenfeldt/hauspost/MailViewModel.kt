@@ -2,6 +2,8 @@ package dev.hadenfeldt.hauspost
 
 import android.app.Application
 import android.content.Context
+import android.graphics.Color
+import android.net.Uri
 import android.text.format.DateFormat
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -33,7 +35,9 @@ import uniffi.hauspost.SignIn
 import uniffi.hauspost.Undo
 import uniffi.hauspost.findServer
 import uniffi.hauspost.signIn
+import java.io.IOException
 import java.util.Date
+import kotlin.math.abs
 
 data class UiState(
     /** False until storage has been read once, to avoid a flash of the wrong screen. */
@@ -88,6 +92,7 @@ data class Composing(
 )
 
 data class AddAccount(
+    /** From 1 to 3, or 0 while choosing accounts from a settings file. */
     val step: Int = 1,
     val address: String = "",
     /** Null until the user chooses to type it. */
@@ -104,7 +109,15 @@ data class AddAccount(
     val shared: Set<String> = emptySet(),
     val busy: Boolean = false,
     val error: MailException? = null,
-)
+    /** While importing: the accounts to choose from, and then the chosen ones. */
+    val imported: List<Imported> = emptyList(),
+    /** Which of [imported] this form is for. */
+    val position: Int = 0,
+    /** A message about the settings file. */
+    val fileError: Int? = null,
+) {
+    val importing get() = imported.isNotEmpty()
+}
 
 class MailViewModel(
     app: Application,
@@ -433,35 +446,102 @@ class MailViewModel(
 
     fun startAdding() = _state.update { it.copy(adding = AddAccount(color = it.accounts.size % COLORS), toast = null) }
 
-    fun stopAdding() = _state.update { it.copy(adding = null) }
+    fun stopAdding() {
+        stopWaiting()
+        _state.update { it.copy(adding = null) }
+    }
+
+    /** What the server answers after this does not change the form. An account being saved still is. */
+    private fun stopWaiting() {
+        if (_state.value.adding?.step != 3) signingIn?.cancel()
+    }
+
+    private var signingIn: Job? = null
 
     fun edit(change: (AddAccount) -> AddAccount) = _state.update { it.copy(adding = it.adding?.let(change)) }
 
-    fun stepBack() = when (_state.value.adding?.step) {
-        2 -> edit { it.copy(step = 1, password = "", error = null) }
-        else -> stopAdding()
+    fun stepBack() {
+        stopWaiting()
+        when (_state.value.adding?.step) {
+            0 -> startAdding()
+            2 -> edit { it.copy(step = 1, password = "", error = null, busy = false) }
+            else -> stopAdding()
+        }
+    }
+
+    /** Reads a settings file of K-9 Mail or Thunderbird. */
+    fun importFrom(file: Uri) {
+        stopWaiting()
+        edit { it.copy(busy = true, error = null, fileError = null) }
+        signingIn = viewModelScope.launch {
+            val found = withContext(io) {
+                try {
+                    getApplication<Application>().contentResolver.openInputStream(file)?.use(::readSettingsFile)
+                } catch (_: IOException) {
+                    null
+                } catch (_: SecurityException) {
+                    null
+                }
+            }
+            val own = _state.value.accounts.filter { it.personal }.map { it.username.lowercase() }
+            val accounts = found.orEmpty().map { account ->
+                val known = account.username.lowercase() in own || account.address.lowercase() in own
+                account.copy(known = known, selected = !known)
+            }
+            edit {
+                when {
+                    found == null -> it.copy(busy = false, fileError = R.string.error_import_file)
+                    accounts.isEmpty() -> it.copy(busy = false, fileError = R.string.error_import_empty)
+                    else -> AddAccount(step = 0, imported = accounts)
+                }
+            }
+        }
+    }
+
+    /** Leaves out one account from the settings file. */
+    fun skip() {
+        val form = _state.value.adding?.takeUnless { it.step == 3 && it.busy } ?: return
+        signingIn?.cancel()
+        startImport(form.imported, form.position + 1)
+    }
+
+    private fun startImport(accounts: List<Imported>, position: Int) {
+        val account = accounts.getOrNull(position) ?: return stopAdding()
+        edit {
+            AddAccount(
+                address = account.address, server = account.host, username = account.username,
+                // Many people leave the address as the name, which is too long for a tab.
+                name = account.name.takeUnless { '@' in it }.orEmpty(),
+                color = freeColor(account.color, _state.value.accounts.map { it.color.toInt() }),
+                imported = accounts, position = position,
+            )
+        }
+        nextStep()
     }
 
     fun nextStep() {
         val form = _state.value.adding?.takeUnless { it.busy } ?: return
-        edit { it.copy(busy = true, error = null) }
-        viewModelScope.launch {
+        if (form.step == 0) return startImport(form.imported.filter { it.selected }, 0)
+        edit { it.copy(busy = true, error = null, fileError = null) }
+        signingIn = viewModelScope.launch {
             try {
                 when (form.step) {
                     1 -> {
-                        val server = withContext(io) { findServer(form.address.trim(), form.server) }
-                        edit { it.copy(step = 2, foundServer = server, username = form.address.trim()) }
+                        val server = withContext(io) { if (form.importing) findImported(form) else findServer(form.address.trim(), form.server) }
+                        edit { it.copy(step = 2, foundServer = server, username = if (form.importing) form.username else form.address.trim()) }
                     }
                     2 -> {
                         val login = withContext(io) { signIn(form.foundServer, form.username.trim(), form.password) }
                         val name = form.address.substringAfter('@').substringBefore('.').replaceFirstChar { it.uppercase() }
-                        edit { it.copy(step = 3, password = "", signIn = login, found = login.accounts(), name = name) }
+                        edit { it.copy(step = 3, password = "", signIn = login, found = login.accounts(), name = form.name.ifEmpty { name }) }
                     }
                     else -> {
                         withContext(io) { save(form) }
                         reload()
-                        stopAdding()
                         syncAll()
+                        // Null when the screen was closed in the meantime.
+                        if (_state.value.adding != null) startImport(form.imported, form.position + 1)
+                        return@launch
                     }
                 }
             } catch (e: MailException) {
@@ -469,6 +549,17 @@ class MailViewModel(
             }
             edit { it.copy(busy = false) }
         }
+    }
+
+    /** The server from the file may only do IMAP, so the domain of the address gets a chance too. */
+    private fun findImported(form: AddAccount): String {
+        if (!form.server.isNullOrBlank()) {
+            try {
+                return findServer(form.address.trim(), form.server)
+            } catch (_: MailException) {
+            }
+        }
+        return findServer(form.address.trim(), null)
     }
 
     private fun save(form: AddAccount) {
@@ -490,6 +581,18 @@ class MailViewModel(
         /** Time to press Undo. A little longer than the button is there. */
         const val SEND_DELAY = 7_000L
     }
+}
+
+/** The color of the app that is closest to [wanted], or the first free one when another account has that. */
+internal fun freeColor(wanted: Int?, used: List<Int>): Int {
+    val free = (0..<MailViewModel.COLORS).filter { it !in used }
+    val next = free.firstOrNull() ?: (used.size % MailViewModel.COLORS)
+    val hsv = FloatArray(3)
+    Color.colorToHSV(wanted ?: return next, hsv)
+    if (hsv[1] < 0.15f) return next // gray
+    val hues = listOf(215f, 25f, 172f, 333f)
+    val closest = hues.indices.minBy { i -> abs(hues[i] - hsv[0]).let { minOf(it, 360 - it) } }
+    return if (free.isEmpty() || closest in free) closest else next
 }
 
 private class Intro(private val context: Context) : QuoteIntro {

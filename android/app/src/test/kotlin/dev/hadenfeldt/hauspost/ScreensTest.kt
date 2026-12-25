@@ -130,19 +130,43 @@ class ScreensTest {
     @Test fun drawer() = show("drawer") { Drawer(inbox.accounts, 3, 2, {}, {}, {}, {}, {}) }
 
     @Test fun add1() = show("add-1") {
-        AddAccountScreen(AddAccount(address = "sam@garden.example", server = "", error = MailException.ServerNotFound()), true, {}, {}, {}, {})
+        AddAccountScreen(AddAccount(address = "sam@garden.example", server = "", error = MailException.ServerNotFound()), true, {}, {}, {}, {}, {}, {})
     }
 
     @Test fun add2() = show("add-2") {
         AddAccountScreen(
             AddAccount(2, "sam@garden.example", foundServer = "https://mail.garden.example/jmap/session", username = "sam@garden.example", password = "secret"),
-            true, {}, {}, {}, {},
+            true, {}, {}, {}, {}, {}, {},
         )
     }
 
     @Test fun add3() = show("add-3") {
         val found = listOf(FoundAccount("a", "sam@garden.example", true), FoundAccount("b", "plot@garden.example", false))
-        AddAccountScreen(AddAccount(3, name = "Garden", color = 3, found = found), true, {}, {}, {}, {})
+        AddAccountScreen(AddAccount(3, name = "Garden", color = 3, found = found), true, {}, {}, {}, {}, {}, {})
+    }
+
+    private val fromFile = listOf(
+        Imported("Garden", "sam@garden.example", "sam", "mail.garden.example", null),
+        Imported("sam@bigmail.example", "sam@bigmail.example", "sam@bigmail.example", "imap.bigmail.example", null),
+        Imported("Home", "alex@hollis.example", "alex", null, null, selected = false, known = true),
+    )
+
+    @Test fun add() = show("add") { AddAccountScreen(AddAccount(), true, {}, {}, {}, {}, {}, {}) }
+
+    @Test fun import() = show("import") { AddAccountScreen(AddAccount(0, imported = fromFile), true, {}, {}, {}, {}, {}, {}) }
+
+    @Test fun importPassword() = show("import-password") {
+        AddAccountScreen(
+            AddAccount(2, "sam@garden.example", foundServer = "https://mail.garden.example/jmap/session", username = "sam", imported = fromFile.take(2)),
+            true, {}, {}, {}, {}, {}, {},
+        )
+    }
+
+    @Test fun importWithoutJmap() = show("import-no-server", dark = false) {
+        AddAccountScreen(
+            AddAccount(1, "sam@bigmail.example", "imap.bigmail.example", imported = fromFile.take(2), position = 1, error = MailException.ServerNotFound()),
+            true, {}, {}, {}, {}, {}, {},
+        )
     }
 
     private val prize = row(studio, "Prize Office", "You have been selected", "Claim your reward before midnight today.", at("08:10"), spam = true)

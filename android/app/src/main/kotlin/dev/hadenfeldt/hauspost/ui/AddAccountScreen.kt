@@ -61,11 +61,20 @@ fun AddAccountScreen(
     onNext: () -> Unit,
     onBack: () -> Unit,
     onClose: () -> Unit,
+    onImport: () -> Unit,
+    onSkip: () -> Unit,
 ) = Column(Modifier.fillMaxSize().systemBarsPadding().imePadding(), horizontalAlignment = Alignment.CenterHorizontally) {
     val palette = LocalPalette.current
     Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(48.dp)) { if (form.step == 2) IconButton(Icons.Back, stringResource(R.string.back), onBack) }
-        Box(Modifier.weight(1f), Alignment.Center) { Text(stringResource(R.string.step, form.step), color = palette.faint) }
+        Box(Modifier.size(48.dp)) { if (form.step == 0 || form.step == 2) IconButton(Icons.Back, stringResource(R.string.back), onBack) }
+        Box(Modifier.weight(1f), Alignment.Center) {
+            val place = when {
+                form.step == 0 -> ""
+                form.importing -> stringResource(R.string.import_position, form.position + 1, form.imported.size)
+                else -> stringResource(R.string.step, form.step)
+            }
+            Text(place, color = palette.faint)
+        }
         Box(Modifier.size(48.dp)) { if (canClose) IconButton(Icons.Close, stringResource(R.string.close), onClose) }
     }
     Column(
@@ -73,12 +82,16 @@ fun AddAccountScreen(
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
         when (form.step) {
+            0 -> ChooseImported(form, edit)
             1 -> FindServer(form, edit, onNext)
             2 -> SignInForm(form, edit, onNext)
             else -> Choose(form, edit)
         }
-        form.error?.let { Text(errorText(it, form), Modifier.semantics { liveRegion = LiveRegionMode.Assertive }) }
+        (form.fileError?.let { stringResource(it) } ?: form.error?.let { errorText(it, form) })?.let {
+            Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Assertive })
+        }
         val complete = when (form.step) {
+            0 -> form.imported.any { it.selected }
             1 -> if (form.server.isNullOrBlank()) form.address.substringAfter('@', "").isNotBlank() else true
             2 -> form.username.isNotBlank() && form.password.isNotEmpty()
             else -> true
@@ -87,11 +100,17 @@ fun AddAccountScreen(
             if (form.busy) {
                 CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
             } else {
-                Text(stringResource(listOf(R.string.continue_button, R.string.sign_in, R.string.done)[form.step - 1]), fontWeight = FontWeight.SemiBold)
+                Text(stringResource(listOf(R.string.continue_button, R.string.continue_button, R.string.sign_in, R.string.done)[form.step]), fontWeight = FontWeight.SemiBold)
             }
         }
         if (form.step == 1 && form.server == null) {
             TextButton({ edit { it.copy(server = "") } }, Modifier.fillMaxWidth()) { Text(stringResource(R.string.enter_server)) }
+        }
+        if (form.step == 1 && !form.importing) {
+            TextButton(onImport, Modifier.fillMaxWidth(), enabled = !form.busy) { Text(stringResource(R.string.import_button)) }
+        }
+        if (form.step > 0 && form.importing) {
+            TextButton(onSkip, Modifier.fillMaxWidth()) { Text(stringResource(R.string.skip_account)) }
         }
     }
 }
@@ -114,8 +133,21 @@ private fun Field(
 )
 
 @Composable
+private fun ChooseImported(form: AddAccount, edit: ((AddAccount) -> AddAccount) -> Unit) {
+    Title(R.string.import_title, R.string.import_text)
+    Column {
+        form.imported.forEachIndexed { i, account ->
+            val text = if (account.known) stringResource(R.string.import_known) else account.address
+            SwitchRow(account.name, text, account.selected) { on ->
+                edit { it.copy(imported = it.imported.mapIndexed { j, other -> if (i == j) other.copy(selected = on) else other }) }
+            }
+        }
+    }
+}
+
+@Composable
 private fun FindServer(form: AddAccount, edit: ((AddAccount) -> AddAccount) -> Unit, onNext: () -> Unit) {
-    Title(R.string.add_title, R.string.add_text)
+    if (form.importing) Title(R.string.import_looking_title, R.string.import_looking_text) else Title(R.string.add_title, R.string.add_text)
     val server = form.server
     Field(
         R.string.email_address, form.address, { text -> edit { it.copy(address = text) } },
@@ -198,7 +230,13 @@ private fun SwitchRow(title: String, text: String, on: Boolean, onChange: (Boole
 
 @Composable
 private fun errorText(error: MailException, form: AddAccount) = when (error) {
-    is MailException.ServerNotFound -> stringResource(if (form.server.isNullOrBlank()) R.string.error_no_server else R.string.error_no_server_typed)
+    is MailException.ServerNotFound -> stringResource(
+        when {
+            form.importing -> R.string.error_import_server
+            form.server.isNullOrBlank() -> R.string.error_no_server
+            else -> R.string.error_no_server_typed
+        },
+    )
     is MailException.AuthFailed -> stringResource(R.string.error_auth)
     is MailException.Insecure -> stringResource(R.string.error_insecure)
     is MailException.Offline -> stringResource(R.string.error_offline)

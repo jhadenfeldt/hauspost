@@ -1,0 +1,72 @@
+package dev.hadenfeldt.hauspost
+
+import android.app.Application
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.io.IOException
+
+/** What SettingsExporter of Thunderbird for Android writes, shortened. */
+internal fun settingsFile(vararg accounts: String) = """<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+<k9settings version="110" format="1">
+  <global><value key="theme">DARK</value></global>
+  <accounts>${accounts.joinToString("")}</accounts>
+</k9settings>"""
+
+internal fun settingsAccount(name: String, address: String, username: String, host: String) = """
+    <account uuid="6f0fd3b8-93a5-4a1c-8a0b-d2d0ba5f3b1e">
+      <name>$name</name>
+      <incoming-server type="IMAP">
+        <host>$host</host><port>993</port>
+        <connection-security>SSL_TLS_REQUIRED</connection-security>
+        <authentication-type>PLAIN</authentication-type>
+        <username>$username</username>
+        <extra><value key="autoDetectNamespace">true</value></extra>
+      </incoming-server>
+      <outgoing-server type="SMTP"><host>smtp.other.example</host><username>smtp-user</username></outgoing-server>
+      <settings><value key="chipColor">#ff6d00</value><value key="signatureBeforeQuotedText">false</value></settings>
+      <identities>
+        <identity><name>Alex</name><email>$address</email><description>Main</description>
+          <settings><value key="signature">Alex &amp; Co</value></settings></identity>
+        <identity><name>Alex</name><email>second@hollis.example</email></identity>
+      </identities>
+      <folders><folder name="INBOX"><value key="visible">true</value></folder></folders>
+    </account>"""
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], application = Application::class)
+class SettingsFileTest {
+    private fun read(text: String) = readSettingsFile(text.byteInputStream())
+
+    @Test fun readsAccounts() {
+        val home = settingsAccount("Büro &amp; Home", "alex@hollis.example", "alex", "mail.hollis.example")
+        val bare = "<account uuid=\"2\"><incoming-server type=\"POP3\"><username>sam@garden.example</username></incoming-server></account>"
+        val useless = "<account uuid=\"3\"><name>Nothing</name></account>"
+        assertEquals(
+            listOf(
+                Imported("Büro & Home", "alex@hollis.example", "alex", "mail.hollis.example", 0xff6d00),
+                Imported("sam@garden.example", "sam@garden.example", "sam@garden.example", null, null),
+            ),
+            read(settingsFile(home, bare, useless)),
+        )
+        assertEquals(emptyList<Imported>(), read(settingsFile()))
+    }
+
+    @Test fun refusesOtherFiles() {
+        for (text in listOf("", "hello", "<html><body/></html>", "<k9settings><accounts>", "\u0000\u0001PK")) {
+            assertThrows(text, IOException::class.java) { read(text) }
+        }
+    }
+
+    @Test fun picksColors() {
+        assertEquals(1, freeColor(0xff6d00, listOf(0)))
+        assertEquals(0, freeColor(0xff6d00, listOf(1))) // taken
+        assertEquals(1, freeColor(0xff6d00, listOf(0, 1, 2, 3))) // all are taken
+        assertEquals(3, freeColor(0xff0033, emptyList())) // red is nearer to pink, across zero
+        assertEquals(2, freeColor(0x808080, listOf(0, 1)))
+        assertEquals(0, freeColor(null, emptyList()))
+    }
+}

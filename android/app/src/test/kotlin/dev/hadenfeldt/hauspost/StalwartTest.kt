@@ -1,6 +1,7 @@
 package dev.hadenfeldt.hauspost
 
 import android.app.Application
+import android.net.Uri
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.Dispatchers
@@ -137,6 +138,57 @@ class StalwartTest {
         model.removeAccount(row.account)
         model.until("removed") { it.accounts.isEmpty() }
         assertTrue(secrets.saved.isEmpty())
+    }
+
+    @Test fun importsFromK9() {
+        assumeTrue(server.isNotEmpty())
+        val secrets = Memory()
+        val model = MailViewModel(ApplicationProvider.getApplicationContext(), Dispatchers.IO) { Mail.open(folder.root.resolve("mail.db").path, secrets) }
+        model.until("start") { it.ready }
+        model.startAdding()
+        val file = folder.newFile("k9_settings_export.k9s")
+
+        file.writeText("not a settings file")
+        model.importFrom(Uri.fromFile(file))
+        model.until("refused") { it.adding?.fileError == R.string.error_import_file && !it.adding.busy }
+
+        // Nothing answers at the second one, and the last one is left out.
+        val elsewhere = settingsAccount("Elsewhere", "x@nowhere.invalid", "x", "http://127.0.0.1:9")
+        file.writeText(settingsFile(
+            settingsAccount("Work", "robert@example.org", "bob@example.org", server), elsewhere,
+            settingsAccount("carol@example.org", "carol@example.org", "carol@example.org", server), elsewhere,
+        ))
+        model.importFrom(Uri.fromFile(file))
+        model.until("list") { it.adding?.step == 0 && it.adding.imported.size == 4 }
+        model.edit { it.copy(imported = it.imported.dropLast(1) + it.imported.last().copy(selected = false)) }
+        model.nextStep()
+
+        val bob = model.until("server of bob") { it.adding?.step == 2 && !it.adding.busy }.adding!!
+        assertEquals(listOf("bob@example.org", 0, 3), listOf(bob.username, bob.position, bob.imported.size))
+        model.edit { it.copy(password = "hauspost-bob-pw") }
+        model.nextStep()
+        val named = model.until("bob signed in") { it.adding?.step == 3 && !it.adding.busy }.adding!!
+        assertEquals(listOf("Work", 1), listOf(named.name, named.color))
+        model.nextStep()
+
+        model.until("no server") { it.adding?.position == 1 && it.adding.error is MailException.ServerNotFound && !it.adding.busy }
+        model.skip()
+        model.until("server of carol") { it.adding?.position == 2 && it.adding.step == 2 && !it.adding.busy }
+        model.edit { it.copy(password = "hauspost-carol-pw") }
+        model.nextStep()
+        val carol = model.until("carol signed in") { it.adding?.step == 3 && !it.adding.busy }.adding!!
+        assertEquals(listOf("Example", 0), listOf(carol.name, carol.color))
+        model.nextStep()
+        val done = model.until("done") { it.adding == null && it.accounts.count { a -> a.personal } == 2 }
+        assertEquals(listOf("Work", "Example"), done.accounts.filter { it.personal }.map { it.name })
+
+        model.startAdding()
+        model.importFrom(Uri.fromFile(file))
+        val again = model.until("list again") { it.adding?.step == 0 }.adding!!.imported
+        assertEquals(listOf(true, false, true, false), again.map { it.known })
+        assertEquals(listOf(false, true, false, true), again.map { it.selected })
+        model.stepBack()
+        assertEquals(1, model.state.value.adding!!.step)
     }
 
     private fun account(): String {
