@@ -1,8 +1,9 @@
 use crate::backend::*;
 use crate::store::{Account, InboxRow, Message, NEW_ARCHIVE, Section, Store};
 use crate::{Error, Result};
+use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 const PAGE: usize = 100;
 
@@ -16,8 +17,9 @@ pub struct Undo {
 pub struct Engine {
     /// Held only for short local work, never while waiting for the network.
     store: Mutex<Store>,
-    /// One sync at a time, so an older answer cannot overwrite a newer one.
-    syncing: Mutex<()>,
+    /// One exchange at a time for each account, so an older answer cannot overwrite a
+    /// newer one. Separate, so that a slow server does not hold up the others.
+    syncing: Mutex<HashMap<i64, Arc<Mutex<()>>>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -34,7 +36,7 @@ impl Engine {
     }
 
     fn with(store: Store) -> Self {
-        Self { store: Mutex::new(store), syncing: Mutex::new(()) }
+        Self { store: Mutex::new(store), syncing: Mutex::default() }
     }
 
     fn store(&self) -> MutexGuard<'_, Store> {
@@ -50,8 +52,8 @@ impl Engine {
         self.store().accounts()
     }
 
-    pub fn update_account(&self, id: i64, name: &str, in_unified: bool) -> Result<()> {
-        self.store().update_account(id, name, in_unified)
+    pub fn update_account(&self, id: i64, name: &str, color: u8, in_unified: bool) -> Result<()> {
+        self.store().update_account(id, name, color, in_unified)
     }
 
     /// Removes the account from this device. Nothing changes on the server.
@@ -79,9 +81,14 @@ impl Engine {
 
     /// Downloads a conversation, after which it can be read offline.
     pub fn load_conversation(&self, account: i64, thread: &str, backend: &dyn Backend) -> Result<()> {
-        let _one_at_a_time = lock(&self.syncing);
+        let exchange = self.exchange_lock(account);
+        let _one_at_a_time = lock(&exchange);
         let messages = backend.conversation(&self.remote_id(account)?, thread)?;
         self.store().save_conversation(account, &messages)
+    }
+
+    fn exchange_lock(&self, account: i64) -> Arc<Mutex<()>> {
+        lock(&self.syncing).entry(account).or_default().clone()
     }
 
     fn remote_id(&self, account: i64) -> Result<String> {
@@ -98,6 +105,14 @@ impl Engine {
             .map(|(id, ..)| (id, EmailUpdate::Seen(seen)))
             .collect();
         store.enqueue(account, &updates)
+    }
+
+    /// Marks everything under New as seen, for one account or the unified inbox.
+    pub fn mark_all_seen(&self, account: Option<i64>) -> Result<()> {
+        for row in self.inbox(account, Section::New, 0, u32::MAX)? {
+            self.mark_seen(row.account, &row.thread, true)?;
+        }
+        Ok(())
     }
 
     pub fn archive(&self, account: i64, thread: &str) -> Result<Undo> {
@@ -139,7 +154,8 @@ impl Engine {
     /// Sends queued actions, then fetches what changed. Returns true while there is
     /// older mail left to load: call it again for the next page.
     pub fn sync(&self, account: i64, backend: &dyn Backend) -> Result<bool> {
-        let _one_at_a_time = lock(&self.syncing);
+        let exchange = self.exchange_lock(account);
+        let _one_at_a_time = lock(&exchange);
         let remote = self.remote_id(account)?;
 
         self.push(account, &remote, backend)?;

@@ -214,7 +214,7 @@ fn unified_inbox_has_no_gaps_while_loading() {
     sync_all(&engine, busy, &server);
     assert_eq!(threads(&engine, None, Section::Seen).last().unwrap(), "t5");
 
-    engine.update_account(busy, "Busy", false).unwrap();
+    engine.update_account(busy, "Busy", 2, false).unwrap();
     assert_eq!(threads(&engine, None, Section::Seen), ["t1000", "t5"]);
     engine.remove_account(busy).unwrap();
     assert_eq!(engine.accounts().unwrap().len(), 1);
@@ -232,6 +232,9 @@ fn a_conversation_is_one_row() {
     assert_eq!(rows[0].subject, "Subject 2");
     engine.mark_seen(a, "t2", true).unwrap();
     assert_eq!(engine.new_count(Some(a)).unwrap(), 0);
+    engine.mark_seen(a, "t2", false).unwrap();
+    engine.mark_all_seen(None).unwrap();
+    assert_eq!(engine.new_count(None).unwrap(), 0);
 }
 
 #[test]

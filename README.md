@@ -3,7 +3,8 @@
 A mail client for Mac and Android with one unified inbox, built to work well with
 [Stalwart](https://stalw.art).
 
-**Status:** design done, app not started. There is nothing to install yet.
+**Status:** early. The Android app can read, archive and delete mail from Stalwart and other
+JMAP servers. It cannot send yet, and it does not notify you of new mail. The Mac app comes later.
 
 ## Plan
 
@@ -18,6 +19,9 @@ A mail client for Mac and Android with one unified inbox, built to work well wit
 | Path | What |
 | --- | --- |
 | `design/` | Screen designs. See `design/README.md`. |
+| `core/` | The mail engine in Rust, and the bridge the apps use to call it. |
+| `android/` | The Android app. |
+| `docs/releasing.md` | How to create the signing key and cut a release. |
 | `dev/stalwart.sh` | Runs a throwaway Stalwart server with test accounts (needs Docker). |
 
 ## Development server
@@ -28,3 +32,13 @@ dev/stalwart.sh down
 ```
 
 Its passwords are fixed and public. Use it for development only.
+
+## Building
+
+Needs Rust, a JDK (21) and the Android SDK.
+
+```sh
+rustup target add aarch64-linux-android x86_64-linux-android
+cd core && cargo test                      # add `-- --include-ignored` with the server running
+cd android && ./gradlew installDebug       # onto a connected phone
+```

@@ -1,0 +1,5 @@
+# JNA and the generated bindings find each other by name.
+-keep class com.sun.jna.** { *; }
+-keep class * extends com.sun.jna.** { *; }
+-keep class uniffi.** { *; }
+-dontwarn java.awt.**

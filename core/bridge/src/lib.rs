@@ -42,6 +42,8 @@ pub struct Account {
     pub username: String,
     /// False for a shared mailbox.
     pub personal: bool,
+    /// A position in the palette of the app.
+    pub color: u8,
     pub in_unified: bool,
 }
 
@@ -170,14 +172,21 @@ impl Mail {
     }
 
     /// Adds one of the accounts a sign-in found and returns its id.
-    pub fn add_account(&self, sign_in: &SignIn, remote_id: String, name: String, in_unified: bool) -> Result<i64> {
+    pub fn add_account(
+        &self,
+        sign_in: &SignIn,
+        remote_id: String,
+        name: String,
+        color: u8,
+        in_unified: bool,
+    ) -> Result<i64> {
         let remote = sign_in.backend.accounts().iter().find(|a| a.id == remote_id);
         let remote = remote.ok_or_else(|| MailError::Other { detail: "unknown account".into() })?;
         let key = key(&sign_in.server, &sign_in.username);
         self.secrets.save(key.clone(), sign_in.password.clone());
         self.connections().insert(key, sign_in.backend.clone());
         let id = self.engine.add_account(&sign_in.server, &sign_in.username, remote)?;
-        self.engine.update_account(id, &name, in_unified)?;
+        self.engine.update_account(id, &name, color, in_unified)?;
         Ok(id)
     }
 
@@ -201,6 +210,7 @@ impl Mail {
             name: a.name,
             username: a.username,
             personal: a.personal,
+            color: a.color,
             in_unified: a.in_unified,
         };
         Ok(self.engine.accounts()?.into_iter().map(account).collect())
@@ -255,6 +265,11 @@ impl Mail {
 
     pub fn mark_seen(&self, account: i64, thread: String, seen: bool) -> Result<()> {
         Ok(self.engine.mark_seen(account, &thread, seen)?)
+    }
+
+    /// Marks everything under New as seen.
+    pub fn mark_all_seen(&self, account: Option<i64>) -> Result<()> {
+        Ok(self.engine.mark_all_seen(account)?)
     }
 
     pub fn archive(&self, account: i64, thread: String) -> Result<Arc<Undo>> {

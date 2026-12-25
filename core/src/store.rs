@@ -17,6 +17,7 @@ CREATE TABLE account (
     remote_id TEXT NOT NULL,
     name TEXT NOT NULL,
     personal INTEGER NOT NULL,
+    color INTEGER NOT NULL DEFAULT 0,
     in_unified INTEGER NOT NULL DEFAULT 1,
     cursor TEXT,             -- sync position, null before the first sync
     oldest INTEGER,          -- the inbox is complete back to this moment
@@ -67,6 +68,8 @@ pub struct Account {
     pub name: String,
     /// False for a shared mailbox.
     pub personal: bool,
+    /// A position in the palette of the app.
+    pub color: u8,
     /// Whether its mail appears in the All tab.
     pub in_unified: bool,
 }
@@ -153,7 +156,7 @@ impl Store {
 
     pub fn accounts(&self) -> Result<Vec<Account>> {
         let mut q = self.0.prepare(
-            "SELECT id, session_url, username, remote_id, name, personal, in_unified FROM account ORDER BY id",
+            "SELECT id, session_url, username, remote_id, name, personal, color, in_unified FROM account ORDER BY id",
         )?;
         let rows = q.query_map([], |r| {
             Ok(Account {
@@ -163,14 +166,16 @@ impl Store {
                 remote_id: r.get(3)?,
                 name: r.get(4)?,
                 personal: r.get(5)?,
-                in_unified: r.get(6)?,
+                color: r.get(6)?,
+                in_unified: r.get(7)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    pub fn update_account(&self, id: i64, name: &str, in_unified: bool) -> Result<()> {
-        self.0.execute("UPDATE account SET name = ?, in_unified = ? WHERE id = ?", params![name, in_unified, id])?;
+    pub fn update_account(&self, id: i64, name: &str, color: u8, in_unified: bool) -> Result<()> {
+        let sql = "UPDATE account SET name = ?, color = ?, in_unified = ? WHERE id = ?";
+        self.0.execute(sql, params![name, color, in_unified, id])?;
         Ok(())
     }
 

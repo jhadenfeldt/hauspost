@@ -1,8 +1,12 @@
 target/
 build/
 .gradle/
+.kotlin/
 .build/
 DerivedData/
 local.properties
 .DS_Store
 .idea/
+*.p12
+*.jks
+hauspost-signing-*

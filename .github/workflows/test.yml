@@ -1,0 +1,44 @@
+name: Test
+
+on:
+  push:
+    branches: ["**"]
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v6
+      - name: Update Rust
+        run: rustup update stable --no-self-update && rustup default stable
+      - name: Start Stalwart
+        run: dev/stalwart.sh up
+      - name: Test the mail engine
+        working-directory: core
+        run: cargo test --locked --workspace -- --include-ignored
+      - name: Test the Android app
+        working-directory: android
+        env:
+          HAUSPOST_TEST_SERVER: http://127.0.0.1:8080
+        run: ./gradlew testDebugUnitTest --console=plain
+      - name: Keep the screen pictures
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: screens
+          path: android/app/build/screens
+          retention-days: 14

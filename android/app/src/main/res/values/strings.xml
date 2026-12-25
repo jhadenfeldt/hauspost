@@ -1,0 +1,79 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name" translatable="false">Hauspost</string>
+
+    <string name="inbox">Inbox</string>
+    <string name="tab_all">All</string>
+    <string name="section_new">New</string>
+    <string name="section_seen">Seen</string>
+    <string name="nothing_new">Nothing new</string>
+    <string name="empty_inbox">No mail here</string>
+    <string name="mark_all_read">Mark all read</string>
+    <string name="yesterday">Yesterday</string>
+    <string name="menu">Menu</string>
+    <string name="back">Back</string>
+    <string name="close">Close</string>
+    <string name="archive">Archive</string>
+    <string name="delete">Delete</string>
+    <string name="mark_read">Read</string>
+    <string name="undo">Undo</string>
+    <string name="archived">Archived</string>
+    <string name="deleted">Deleted</string>
+    <string name="no_subject">(no subject)</string>
+    <string name="has_attachment">Has attachment</string>
+
+    <string name="you">You</string>
+    <string name="to_account">to %1$s, %2$s</string>
+    <string name="loading_message">Loading…</string>
+    <string name="message_unavailable">This message has not been downloaded yet. Connect to the internet to read it.</string>
+    <string name="show_images">Show images</string>
+    <string name="darken">Dark background</string>
+    <string name="lighten">Original colors</string>
+
+    <string name="accounts">Accounts</string>
+    <string name="add_account">Add account</string>
+    <string name="remove">Remove</string>
+    <string name="cancel">Cancel</string>
+    <string name="remove_title">Remove %1$s?</string>
+    <string name="remove_text">Its mail is removed from this phone. Nothing is deleted on the server.</string>
+
+    <string name="step">Step %1$d of 3</string>
+    <string name="add_title">Add an account</string>
+    <string name="add_text">Enter your address and the mail server will be found for you.</string>
+    <string name="email_address">Email address</string>
+    <string name="server">Server</string>
+    <string name="server_hint">mail.example.org</string>
+    <string name="enter_server">Enter the server myself</string>
+    <string name="continue_button">Continue</string>
+    <string name="server_found">Server found</string>
+    <string name="password_text">Your password is sent only to this server and is stored encrypted on this phone.</string>
+    <string name="secure_connection">Secure connection</string>
+    <string name="username">User name</string>
+    <string name="password">Password or app password</string>
+    <string name="show_password">Show</string>
+    <string name="hide_password">Hide</string>
+    <string name="sign_in">Sign in</string>
+    <string name="signed_in">Signed in</string>
+    <string name="choose_text">Choose how this account appears in your inbox.</string>
+    <string name="name">Name</string>
+    <string name="color">Color</string>
+    <string name="show_in_all">Show in All</string>
+    <string name="show_in_all_text">Include this mail in the combined list</string>
+    <string name="add_shared">Add %1$s</string>
+    <string name="add_shared_text">Shared mailbox you can open</string>
+    <string name="done">Done</string>
+    <string name="color_blue">Blue</string>
+    <string name="color_orange">Orange</string>
+    <string name="color_teal">Teal</string>
+    <string name="color_pink">Pink</string>
+
+    <string name="error_no_server">No JMAP mail server was found for this address. You can enter the server yourself.</string>
+    <string name="error_no_server_typed">No JMAP mail server answered there. Check the name and try again.</string>
+    <string name="error_auth">The user name or password was not accepted.</string>
+    <string name="error_insecure">This server has no encrypted connection, so your password would be readable on the way. Use an https address.</string>
+    <string name="error_offline">Could not reach the server. Check your connection and try again.</string>
+    <string name="error_other">Something went wrong: %1$s</string>
+    <string name="status_offline">Offline. Showing saved mail.</string>
+    <string name="status_auth">%1$s: sign-in was refused. Remove the account and add it again.</string>
+    <string name="status_other">%1$s could not be updated: %2$s</string>
+</resources>
