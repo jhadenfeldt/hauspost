@@ -1,0 +1,38 @@
+//! The mail engine shared by the Mac and Android apps.
+//!
+//! The apps read from local storage through [`Engine`], so every screen works offline.
+//! [`Engine::sync`] talks to the server and is meant to run on a background thread.
+
+mod backend;
+mod engine;
+mod jmap;
+mod store;
+
+pub use backend::{Backend, Change, Email, EmailUpdate, Mailbox, Outcome, Page, RemoteAccount, Role};
+pub use engine::{Engine, Undo};
+pub use jmap::{Credentials, JmapBackend, discover};
+pub use store::{Account, InboxRow, Section};
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("no mail server was found for {0}")]
+    ServerNotFound(String),
+    #[error("the user name or password was not accepted")]
+    AuthFailed,
+    #[error("this server would send your password without encryption: {0}")]
+    Insecure(String),
+    /// Worth trying again later: no connection, server busy, and so on.
+    #[error("the server could not be reached: {0}")]
+    Offline(String),
+    #[error("the server sent an unexpected answer: {0}")]
+    Protocol(String),
+    /// The server can no longer say what changed since our last sync.
+    #[error("the sync position is too old")]
+    CursorExpired,
+    #[error("storage: {0}")]
+    Storage(#[from] rusqlite::Error),
+    #[error("unknown account {0}")]
+    UnknownAccount(i64),
+}
+
+pub type Result<T> = std::result::Result<T, Error>;

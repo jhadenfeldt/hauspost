@@ -1,0 +1,107 @@
+//! What the engine needs from a mail server. JMAP is the first implementation;
+//! IMAP and others can be added behind the same trait.
+
+use crate::Result;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    Inbox,
+    Archive,
+    Drafts,
+    Sent,
+    Trash,
+    Junk,
+}
+
+impl Role {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Role::Inbox => "inbox",
+            Role::Archive => "archive",
+            Role::Drafts => "drafts",
+            Role::Sent => "sent",
+            Role::Trash => "trash",
+            Role::Junk => "junk",
+        }
+    }
+}
+
+/// An account one login can open. Shared mailboxes appear as extra, non-personal accounts.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RemoteAccount {
+    pub id: String,
+    pub name: String,
+    pub personal: bool,
+    pub read_only: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Mailbox {
+    pub id: String,
+    pub name: String,
+    pub parent: Option<String>,
+    /// Kept as text, because servers may use roles we have no use for.
+    pub role: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Email {
+    pub id: String,
+    pub thread: String,
+    pub mailboxes: Vec<String>,
+    pub from_name: String,
+    pub from_address: String,
+    pub subject: String,
+    pub preview: String,
+    /// Unix time in seconds.
+    pub received_at: i64,
+    pub seen: bool,
+    pub flagged: bool,
+    pub has_attachment: bool,
+}
+
+/// A page of a mailbox, newest first.
+pub struct Page {
+    /// Sync position from *before* the page was read, so mail arriving meanwhile is not missed.
+    pub cursor: String,
+    pub emails: Vec<Email>,
+}
+
+pub struct Change {
+    pub cursor: String,
+    pub changed: Vec<Email>,
+    pub removed: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EmailUpdate {
+    Seen(bool),
+    Flagged(bool),
+    /// The full set of mailboxes the message is in afterwards.
+    Mailboxes(Vec<String>),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Outcome {
+    Done,
+    /// The server refused for good; trying again will not help.
+    Rejected(String),
+    /// Try again at the next sync.
+    Later,
+}
+
+pub trait Backend: Send + Sync {
+    fn mailboxes(&self, account: &str) -> Result<Vec<Mailbox>>;
+    fn create_mailbox(&self, account: &str, name: &str, role: Role) -> Result<String>;
+    /// Messages received at or before `until`, newest first.
+    fn page(&self, account: &str, mailbox: &str, until: Option<i64>, limit: usize) -> Result<Page>;
+    /// Everything that changed since `cursor`, or `Error::CursorExpired`.
+    fn changes(&self, account: &str, cursor: &str) -> Result<Change>;
+    /// Messages that no longer exist are left out.
+    fn emails(&self, account: &str, ids: &[String]) -> Result<Vec<Email>>;
+    /// Applies updates in order and returns one outcome for each.
+    fn update(&self, account: &str, updates: &[(String, EmailUpdate)]) -> Result<Vec<Outcome>>;
+}

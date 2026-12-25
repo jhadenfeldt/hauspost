@@ -1,0 +1,376 @@
+use crate::backend::*;
+use crate::{Error, Result};
+use base64::Engine as _;
+use serde_json::{Map, Value, json};
+use std::time::Duration;
+use url::{Host, Url};
+
+const CORE: &str = "urn:ietf:params:jmap:core";
+const MAIL: &str = "urn:ietf:params:jmap:mail";
+const MAX_BODY: u64 = 50 * 1024 * 1024;
+const EMAIL_PROPERTIES: [&str; 9] = [
+    "id", "threadId", "mailboxIds", "keywords", "from", "subject", "preview", "receivedAt", "hasAttachment",
+];
+
+pub enum Credentials {
+    Basic { username: String, password: String },
+    Bearer(String),
+}
+
+impl Credentials {
+    fn header(&self) -> String {
+        match self {
+            Credentials::Basic { username, password } => {
+                let pair = base64::engine::general_purpose::STANDARD.encode(format!("{username}:{password}"));
+                format!("Basic {pair}")
+            }
+            Credentials::Bearer(token) => format!("Bearer {token}"),
+        }
+    }
+}
+
+fn agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .max_redirects(0) // followed by hand in `discover`, never with credentials
+        .max_redirects_will_error(false)
+        .timeout_global(Some(Duration::from_secs(60)))
+        .user_agent("Hauspost")
+        .build()
+        .into()
+}
+
+/// HTTPS everywhere, except to a server on this same machine (for development).
+fn require_secure(url: &Url) -> Result<()> {
+    let loopback = match url.host() {
+        Some(Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(Host::Ipv6(ip)) => ip.is_loopback(),
+        Some(Host::Domain(name)) => name == "localhost",
+        None => false,
+    };
+    match url.scheme() {
+        "https" => Ok(()),
+        "http" if loopback => Ok(()),
+        _ => Err(Error::Insecure(url.to_string())),
+    }
+}
+
+fn offline(e: ureq::Error) -> Error {
+    Error::Offline(e.to_string())
+}
+
+fn protocol(e: impl std::fmt::Display) -> Error {
+    Error::Protocol(e.to_string())
+}
+
+/// Finds the JMAP session address. Sends no credentials, so the app can show the
+/// server to the user before asking for a password.
+///
+/// `server` is what the user typed when finding it by email address did not work.
+pub fn discover(address: &str, server: Option<&str>) -> Result<Url> {
+    let candidates = match server.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(s) if s.contains("://") => vec![s.to_string()],
+        Some(s) => vec![format!("https://{s}")],
+        None => {
+            let domain = address.trim().rsplit_once('@').map(|(_, d)| d).filter(|d| !d.is_empty());
+            let domain = domain.ok_or_else(|| Error::ServerNotFound(address.to_string()))?;
+            vec![format!("https://{domain}"), format!("https://mail.{domain}")]
+        }
+    };
+    let agent = agent();
+    let mut failure = None;
+    for candidate in &candidates {
+        match probe(&agent, candidate) {
+            Ok(Some(url)) => return Ok(url),
+            Ok(None) => {}
+            Err(e) => failure = Some(e),
+        }
+    }
+    match failure {
+        // Being told "insecure" is useful. A failed connection to a guessed name is not.
+        Some(e @ Error::Insecure(_)) => Err(e),
+        Some(e) if server.is_some() => Err(e),
+        _ => Err(Error::ServerNotFound(address.to_string())),
+    }
+}
+
+fn probe(agent: &ureq::Agent, base: &str) -> Result<Option<Url>> {
+    let mut url = Url::parse(base).map_err(protocol)?;
+    if url.path() == "/" {
+        url.set_path("/.well-known/jmap");
+    }
+    for _ in 0..5 {
+        require_secure(&url)?;
+        let mut response = agent.get(url.as_str()).call().map_err(offline)?;
+        let status = response.status().as_u16();
+        if (300..400).contains(&status) {
+            let location = response.headers().get("location").and_then(|l| l.to_str().ok());
+            url = url.join(location.unwrap_or_default()).map_err(protocol)?;
+            continue;
+        }
+        let found = match status {
+            401 => true,
+            // An ordinary web site may answer 200 to any address, so look inside.
+            200 => response.body_mut().read_json::<Value>().is_ok_and(|v| v["capabilities"][CORE].is_object()),
+            _ => false,
+        };
+        return Ok(found.then_some(url));
+    }
+    Ok(None)
+}
+
+pub struct JmapBackend {
+    agent: ureq::Agent,
+    api: Url,
+    authorization: String,
+    accounts: Vec<RemoteAccount>,
+    max_calls: usize,
+    max_get: usize,
+}
+
+impl JmapBackend {
+    /// Signs in at the address found by [`discover`].
+    pub fn connect(session: &Url, credentials: &Credentials) -> Result<Self> {
+        require_secure(session)?;
+        let agent = agent();
+        let authorization = credentials.header();
+        let request = agent.get(session.as_str()).header("Authorization", &authorization);
+        let body = read(request.call().map_err(offline)?)?;
+
+        let accounts: Vec<_> = body["accounts"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(_, a)| a["accountCapabilities"][MAIL].is_object())
+            .map(|(id, a)| RemoteAccount {
+                id: id.clone(),
+                name: text(&a["name"]),
+                personal: a["isPersonal"].as_bool().unwrap_or(true),
+                read_only: a["isReadOnly"].as_bool().unwrap_or(false),
+            })
+            .collect();
+        // Stalwart answers 200 with no accounts when a request is not signed in.
+        if accounts.is_empty() {
+            return Err(Error::AuthFailed);
+        }
+        // The address may be relative.
+        let api = session.join(body["apiUrl"].as_str().unwrap_or_default()).map_err(protocol)?;
+        require_secure(&api)?;
+        let limit = |name: &str, most: usize| {
+            body["capabilities"][CORE][name].as_u64().map_or(most, |n| (n as usize).clamp(1, most))
+        };
+        Ok(Self {
+            max_calls: limit("maxCallsInRequest", 16),
+            max_get: limit("maxObjectsInGet", 200),
+            agent,
+            api,
+            authorization,
+            accounts,
+        })
+    }
+
+    pub fn accounts(&self) -> &[RemoteAccount] {
+        &self.accounts
+    }
+
+    /// Runs the calls in order and returns one `(name, arguments)` for each.
+    fn call(&self, calls: &[(&str, Value)]) -> Result<Vec<(String, Value)>> {
+        let calls: Vec<_> = calls.iter().enumerate().map(|(i, (n, a))| json!([n, a, i.to_string()])).collect();
+        let count = calls.len();
+        let body = json!({ "using": [CORE, MAIL], "methodCalls": calls });
+        let request = self.agent.post(self.api.as_str()).header("Authorization", &self.authorization);
+        let mut answer = read(request.send_json(&body).map_err(offline)?)?;
+        let responses: Vec<_> = answer["methodResponses"]
+            .as_array_mut()
+            .into_iter()
+            .flatten()
+            .map(|r| (text(&r[0]), r[1].take()))
+            .collect();
+        if responses.len() != count {
+            return Err(Error::Protocol(format!("{} answers to {count} calls", responses.len())));
+        }
+        Ok(responses)
+    }
+
+    /// One call whose failure is an error.
+    fn one(&self, name: &str, arguments: Value) -> Result<Value> {
+        let (got, value) = self.call(&[(name, arguments)])?.remove(0);
+        if got == "error" { Err(method_error(&value)) } else { Ok(value) }
+    }
+}
+
+fn read(mut response: ureq::http::Response<ureq::Body>) -> Result<Value> {
+    match response.status().as_u16() {
+        200 => {}
+        401 | 403 => return Err(Error::AuthFailed),
+        status @ (408 | 429 | 500..) => return Err(Error::Offline(format!("HTTP {status}"))),
+        status => return Err(Error::Protocol(format!("HTTP {status}"))),
+    }
+    // A cut-off transfer and bad JSON look alike here. Either way, trying again is right.
+    response.body_mut().with_config().limit(MAX_BODY).read_json().map_err(offline)
+}
+
+fn is_transient(kind: &str) -> bool {
+    matches!(kind, "serverUnavailable" | "serverFail" | "serverPartialFail" | "rateLimit" | "limit")
+}
+
+fn method_error(value: &Value) -> Error {
+    let kind = text(&value["type"]);
+    let detail = format!("{kind} {}", text(&value["description"]));
+    if is_transient(&kind) { Error::Offline(detail) } else { Error::Protocol(detail) }
+}
+
+fn text(value: &Value) -> String {
+    value.as_str().unwrap_or_default().to_string()
+}
+
+fn strings(value: &Value) -> impl Iterator<Item = String> {
+    value.as_array().into_iter().flatten().map(text)
+}
+
+fn parse_email(e: &Value) -> Result<Email> {
+    let received: jiff::Timestamp = text(&e["receivedAt"]).parse().map_err(protocol)?;
+    let from = &e["from"][0];
+    Ok(Email {
+        id: text(&e["id"]),
+        thread: text(&e["threadId"]),
+        mailboxes: e["mailboxIds"].as_object().into_iter().flatten().map(|(id, _)| id.clone()).collect(),
+        from_name: text(&from["name"]),
+        from_address: text(&from["email"]),
+        subject: text(&e["subject"]),
+        preview: text(&e["preview"]),
+        received_at: received.as_second(),
+        seen: e["keywords"]["$seen"] == true,
+        flagged: e["keywords"]["$flagged"] == true,
+        has_attachment: e["hasAttachment"] == true,
+    })
+}
+
+fn parse_emails(value: &Value) -> Result<Vec<Email>> {
+    value["list"].as_array().into_iter().flatten().map(parse_email).collect()
+}
+
+impl Backend for JmapBackend {
+    fn mailboxes(&self, account: &str) -> Result<Vec<Mailbox>> {
+        let got = self.one("Mailbox/get", json!({ "accountId": account, "ids": null }))?;
+        Ok(got["list"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|m| Mailbox {
+                id: text(&m["id"]),
+                name: text(&m["name"]),
+                parent: m["parentId"].as_str().map(Into::into),
+                role: m["role"].as_str().map(Into::into),
+            })
+            .collect())
+    }
+
+    fn create_mailbox(&self, account: &str, name: &str, role: Role) -> Result<String> {
+        let create = json!({ "m": { "name": name, "parentId": null, "role": role.as_str() } });
+        let got = self.one("Mailbox/set", json!({ "accountId": account, "create": create }))?;
+        match got["created"]["m"]["id"].as_str() {
+            Some(id) => Ok(id.to_string()),
+            None => Err(method_error(&got["notCreated"]["m"])),
+        }
+    }
+
+    fn page(&self, account: &str, mailbox: &str, until: Option<i64>, limit: usize) -> Result<Page> {
+        let mut filter = json!({ "inMailbox": mailbox });
+        if let Some(until) = until {
+            // JMAP's `before` leaves out the moment itself.
+            let before = jiff::Timestamp::from_second(until + 1).map_err(protocol)?;
+            filter["before"] = json!(before.to_string());
+        }
+        let limit = limit.min(self.max_get);
+        let answers = self.call(&[
+            // Reads the sync position before the list.
+            ("Email/get", json!({ "accountId": account, "ids": [] })),
+            ("Email/query", json!({
+                "accountId": account, "filter": filter, "limit": limit,
+                "sort": [{ "property": "receivedAt", "isAscending": false }],
+            })),
+            ("Email/get", json!({
+                "accountId": account, "properties": EMAIL_PROPERTIES,
+                "#ids": { "resultOf": "1", "name": "Email/query", "path": "/ids" },
+            })),
+        ])?;
+        if let Some((_, error)) = answers.iter().find(|(name, _)| name == "error") {
+            return Err(method_error(error));
+        }
+        Ok(Page { cursor: text(&answers[0].1["state"]), emails: parse_emails(&answers[2].1)? })
+    }
+
+    fn changes(&self, account: &str, cursor: &str) -> Result<Change> {
+        let mut cursor = cursor.to_string();
+        let (mut changed, mut removed) = (Vec::new(), Vec::new());
+        loop {
+            let arguments = json!({ "accountId": account, "sinceState": cursor, "maxChanges": 500 });
+            let (name, got) = self.call(&[("Email/changes", arguments)])?.remove(0);
+            if name == "error" {
+                return Err(match got["type"].as_str() {
+                    // Stalwart reports a position it does not know as `invalidArguments`.
+                    Some("cannotCalculateChanges" | "invalidArguments") => Error::CursorExpired,
+                    _ => method_error(&got),
+                });
+            }
+            changed.extend(strings(&got["created"]).chain(strings(&got["updated"])));
+            removed.extend(strings(&got["destroyed"]));
+            let next = text(&got["newState"]);
+            let more = got["hasMoreChanges"] == true;
+            if more && next == cursor {
+                return Err(Error::Protocol("the list of changes does not move forward".into()));
+            }
+            cursor = next;
+            if !more {
+                break;
+            }
+        }
+        changed.sort();
+        changed.dedup();
+        changed.retain(|id| !removed.contains(id));
+        Ok(Change { cursor, changed: self.emails(account, &changed)?, removed })
+    }
+
+    fn emails(&self, account: &str, ids: &[String]) -> Result<Vec<Email>> {
+        let mut emails = Vec::with_capacity(ids.len());
+        for ids in ids.chunks(self.max_get) {
+            let arguments = json!({ "accountId": account, "ids": ids, "properties": EMAIL_PROPERTIES });
+            emails.extend(parse_emails(&self.one("Email/get", arguments)?)?);
+        }
+        Ok(emails)
+    }
+
+    fn update(&self, account: &str, updates: &[(String, EmailUpdate)]) -> Result<Vec<Outcome>> {
+        let mut outcomes = Vec::with_capacity(updates.len());
+        for updates in updates.chunks(self.max_calls) {
+            let calls: Vec<_> = updates
+                .iter()
+                .map(|(id, update)| {
+                    let keyword = |on: bool| if on { json!(true) } else { Value::Null };
+                    let patch = match update {
+                        EmailUpdate::Seen(on) => json!({ "keywords/$seen": keyword(*on) }),
+                        EmailUpdate::Flagged(on) => json!({ "keywords/$flagged": keyword(*on) }),
+                        EmailUpdate::Mailboxes(to) => {
+                            let to: Map<_, _> = to.iter().map(|m| (m.clone(), json!(true))).collect();
+                            json!({ "mailboxIds": to })
+                        }
+                    };
+                    let mut update = Map::new();
+                    update.insert(id.clone(), patch);
+                    ("Email/set", json!({ "accountId": account, "update": update }))
+                })
+                .collect();
+            let answers = self.call(&calls)?;
+            outcomes.extend(updates.iter().zip(answers).map(|((id, _), (name, got))| {
+                let error = if name == "error" { &got } else { &got["notUpdated"][id] };
+                match error["type"].as_str() {
+                    None => Outcome::Done,
+                    Some(kind) if is_transient(kind) => Outcome::Later,
+                    Some(kind) => Outcome::Rejected(kind.to_string()),
+                }
+            }));
+        }
+        Ok(outcomes)
+    }
+}

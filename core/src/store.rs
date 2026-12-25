@@ -1,0 +1,371 @@
+//! Local storage. Holds the server's state with pending actions already applied,
+//! so the screens never wait for the network.
+
+use crate::backend::*;
+use crate::{Error, Result};
+use rusqlite::{Connection, OptionalExtension, Row, params};
+use std::path::Path;
+
+/// Stands for an archive mailbox that does not exist on the server yet.
+pub(crate) const NEW_ARCHIVE: &str = "hauspost:new-archive";
+
+const SCHEMA: &str = "
+CREATE TABLE account (
+    id INTEGER PRIMARY KEY,
+    session_url TEXT NOT NULL,
+    username TEXT NOT NULL,
+    remote_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    personal INTEGER NOT NULL,
+    in_unified INTEGER NOT NULL DEFAULT 1,
+    cursor TEXT,             -- sync position, null before the first sync
+    oldest INTEGER,          -- the inbox is complete back to this moment
+    complete INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (session_url, username, remote_id)
+);
+CREATE TABLE mailbox (
+    account INTEGER NOT NULL REFERENCES account ON DELETE CASCADE,
+    id TEXT NOT NULL, name TEXT NOT NULL, parent TEXT, role TEXT,
+    PRIMARY KEY (account, id)
+) WITHOUT ROWID;
+CREATE TABLE email (
+    account INTEGER NOT NULL REFERENCES account ON DELETE CASCADE,
+    id TEXT NOT NULL, thread TEXT NOT NULL,
+    from_name TEXT NOT NULL, from_address TEXT NOT NULL,
+    subject TEXT NOT NULL, preview TEXT NOT NULL,
+    received_at INTEGER NOT NULL,
+    seen INTEGER NOT NULL, flagged INTEGER NOT NULL, has_attachment INTEGER NOT NULL,
+    PRIMARY KEY (account, id)
+) WITHOUT ROWID;
+CREATE INDEX email_thread ON email (account, thread);
+CREATE TABLE email_mailbox (
+    account INTEGER NOT NULL, email TEXT NOT NULL, mailbox TEXT NOT NULL,
+    PRIMARY KEY (account, email, mailbox),
+    FOREIGN KEY (account, email) REFERENCES email ON DELETE CASCADE
+) WITHOUT ROWID;
+CREATE INDEX mailbox_email ON email_mailbox (account, mailbox);
+CREATE TABLE pending (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account INTEGER NOT NULL REFERENCES account ON DELETE CASCADE,
+    email TEXT NOT NULL,
+    action TEXT NOT NULL
+);
+PRAGMA user_version = 1;
+";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Account {
+    pub id: i64,
+    pub session_url: String,
+    pub username: String,
+    pub remote_id: String,
+    pub name: String,
+    /// False for a shared mailbox.
+    pub personal: bool,
+    /// Whether its mail appears in the All tab.
+    pub in_unified: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Section {
+    New,
+    Seen,
+}
+
+/// One conversation in the inbox, described by its newest message.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InboxRow {
+    pub account: i64,
+    pub thread: String,
+    pub from_name: String,
+    pub from_address: String,
+    pub subject: String,
+    pub preview: String,
+    pub received_at: i64,
+    pub flagged: bool,
+    pub has_attachment: bool,
+    /// How many messages of the conversation are in the inbox.
+    pub messages: u32,
+}
+
+pub(crate) struct SyncState {
+    pub cursor: Option<String>,
+    pub oldest: Option<i64>,
+    pub complete: bool,
+}
+
+pub(crate) struct Pending {
+    pub id: i64,
+    pub email: String,
+    pub update: EmailUpdate,
+}
+
+pub(crate) struct Store(Connection);
+
+impl Store {
+    pub fn open(path: &Path) -> Result<Self> {
+        Self::prepare(Connection::open(path)?)
+    }
+
+    pub fn in_memory() -> Result<Self> {
+        Self::prepare(Connection::open_in_memory()?)
+    }
+
+    fn prepare(mut db: Connection) -> Result<Self> {
+        db.pragma_update(None, "journal_mode", "WAL")?;
+        db.pragma_update(None, "foreign_keys", true)?;
+        if db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? == 0 {
+            let tx = db.transaction()?;
+            tx.execute_batch(SCHEMA)?;
+            tx.commit()?;
+        }
+        Ok(Self(db))
+    }
+
+    pub fn add_account(&self, session_url: &str, username: &str, a: &RemoteAccount) -> Result<i64> {
+        Ok(self.0.query_row(
+            "INSERT INTO account (session_url, username, remote_id, name, personal) VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT DO UPDATE SET personal = excluded.personal RETURNING id",
+            params![session_url, username, a.id, a.name, a.personal],
+            |r| r.get(0),
+        )?)
+    }
+
+    pub fn accounts(&self) -> Result<Vec<Account>> {
+        let mut q = self.0.prepare(
+            "SELECT id, session_url, username, remote_id, name, personal, in_unified FROM account ORDER BY id",
+        )?;
+        let rows = q.query_map([], |r| {
+            Ok(Account {
+                id: r.get(0)?,
+                session_url: r.get(1)?,
+                username: r.get(2)?,
+                remote_id: r.get(3)?,
+                name: r.get(4)?,
+                personal: r.get(5)?,
+                in_unified: r.get(6)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn update_account(&self, id: i64, name: &str, in_unified: bool) -> Result<()> {
+        self.0.execute("UPDATE account SET name = ?, in_unified = ? WHERE id = ?", params![name, in_unified, id])?;
+        Ok(())
+    }
+
+    pub fn remove_account(&self, id: i64) -> Result<()> {
+        self.0.execute("DELETE FROM account WHERE id = ?", [id])?;
+        Ok(())
+    }
+
+    pub fn sync_state(&self, account: i64) -> Result<SyncState> {
+        self.0
+            .query_row("SELECT cursor, oldest, complete FROM account WHERE id = ?", [account], |r| {
+                Ok(SyncState { cursor: r.get(0)?, oldest: r.get(1)?, complete: r.get(2)? })
+            })
+            .optional()?
+            .ok_or(Error::UnknownAccount(account))
+    }
+
+    pub fn set_mailboxes(&mut self, account: i64, mailboxes: &[Mailbox]) -> Result<()> {
+        let tx = self.0.transaction()?;
+        tx.execute("DELETE FROM mailbox WHERE account = ?", [account])?;
+        for m in mailboxes {
+            tx.execute(
+                "INSERT INTO mailbox (account, id, name, parent, role) VALUES (?, ?, ?, ?, ?)",
+                params![account, m.id, m.name, m.parent, m.role],
+            )?;
+        }
+        Ok(tx.commit()?)
+    }
+
+    pub fn mailbox(&self, account: i64, role: Role) -> Result<Option<String>> {
+        let sql = "SELECT id FROM mailbox WHERE account = ? AND role = ?";
+        Ok(self.0.query_row(sql, params![account, role.as_str()], |r| r.get(0)).optional()?)
+    }
+
+    /// Stores a page of the inbox. The first page replaces whatever was there.
+    pub fn save_page(&mut self, account: i64, page: &Page, first: bool, complete: bool) -> Result<()> {
+        let tx = self.0.transaction()?;
+        if first {
+            tx.execute("DELETE FROM email WHERE account = ?", [account])?;
+            tx.execute("UPDATE account SET cursor = ?, oldest = NULL WHERE id = ?", params![page.cursor, account])?;
+        }
+        save_emails(&tx, account, &page.emails)?;
+        let oldest = page.emails.iter().map(|e| e.received_at).min();
+        tx.execute(
+            "UPDATE account SET oldest = coalesce(?, oldest), complete = ? WHERE id = ?",
+            params![oldest, complete, account],
+        )?;
+        Ok(tx.commit()?)
+    }
+
+    pub fn save_change(&mut self, account: i64, change: &Change) -> Result<()> {
+        let tx = self.0.transaction()?;
+        for id in &change.removed {
+            tx.execute("DELETE FROM email WHERE account = ? AND id = ?", params![account, id])?;
+            tx.execute("DELETE FROM pending WHERE account = ? AND email = ?", params![account, id])?;
+        }
+        save_emails(&tx, account, &change.changed)?;
+        tx.execute("UPDATE account SET cursor = ? WHERE id = ?", params![change.cursor, account])?;
+        Ok(tx.commit()?)
+    }
+
+    pub fn save_emails(&mut self, account: i64, emails: &[Email]) -> Result<()> {
+        let tx = self.0.transaction()?;
+        save_emails(&tx, account, emails)?;
+        Ok(tx.commit()?)
+    }
+
+    pub fn remove_email(&self, account: i64, email: &str) -> Result<()> {
+        self.0.execute("DELETE FROM email WHERE account = ? AND id = ?", params![account, email])?;
+        Ok(())
+    }
+
+    /// Applies updates locally and queues them for the server.
+    pub fn enqueue(&mut self, account: i64, updates: &[(String, EmailUpdate)]) -> Result<()> {
+        let tx = self.0.transaction()?;
+        for (email, update) in updates {
+            apply(&tx, account, email, update)?;
+            let action = serde_json::to_string(update).expect("updates are plain data");
+            tx.execute("INSERT INTO pending (account, email, action) VALUES (?, ?, ?)", params![account, email, action])?;
+        }
+        Ok(tx.commit()?)
+    }
+
+    pub fn pending(&self, account: i64) -> Result<Vec<Pending>> {
+        pending(&self.0, account, None)
+    }
+
+    pub fn finish(&self, pending: i64) -> Result<()> {
+        self.0.execute("DELETE FROM pending WHERE id = ?", [pending])?;
+        Ok(())
+    }
+
+    /// Messages of a conversation that are in the inbox: id, seen, and mailboxes.
+    pub fn thread_in_inbox(&self, account: i64, thread: &str) -> Result<Vec<(String, bool, Vec<String>)>> {
+        let mut q = self.0.prepare_cached(
+            "SELECT e.id, e.seen FROM email e
+             JOIN email_mailbox em ON em.account = e.account AND em.email = e.id
+             JOIN mailbox m ON m.account = em.account AND m.id = em.mailbox AND m.role = 'inbox'
+             WHERE e.account = ? AND e.thread = ?",
+        )?;
+        let emails: Vec<(String, bool)> =
+            q.query_map(params![account, thread], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        let mut q = self.0.prepare_cached("SELECT mailbox FROM email_mailbox WHERE account = ? AND email = ?")?;
+        emails
+            .into_iter()
+            .map(|(id, seen)| {
+                let mailboxes = q.query_map(params![account, id], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+                Ok((id, seen, mailboxes))
+            })
+            .collect()
+    }
+
+    /// Conversations in one account's inbox, or in the unified inbox when `account` is `None`.
+    ///
+    /// While older mail is still loading, the unified inbox stops at the point every
+    /// account has reached. Otherwise gaps would fill in above mail already on screen.
+    pub fn inbox(&self, account: Option<i64>, section: Section, offset: u32, limit: u32) -> Result<Vec<InboxRow>> {
+        let mut q = self.0.prepare_cached(&format!(
+            "{THREADS} SELECT account, thread, from_name, from_address, subject, preview, received_at,
+                    any_flagged, any_attachment, messages
+             FROM threads WHERE position = 1 AND all_seen = ?2
+             ORDER BY received_at DESC, account, id LIMIT ?3 OFFSET ?4"
+        ))?;
+        let row = |r: &Row| {
+            Ok(InboxRow {
+                account: r.get(0)?,
+                thread: r.get(1)?,
+                from_name: r.get(2)?,
+                from_address: r.get(3)?,
+                subject: r.get(4)?,
+                preview: r.get(5)?,
+                received_at: r.get(6)?,
+                flagged: r.get(7)?,
+                has_attachment: r.get(8)?,
+                messages: r.get(9)?,
+            })
+        };
+        let rows = q.query_map(params![account, section == Section::Seen, limit, offset], row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn new_count(&self, account: Option<i64>) -> Result<u32> {
+        let sql = format!("{THREADS} SELECT count(*) FROM threads WHERE position = 1 AND all_seen = 0");
+        Ok(self.0.prepare_cached(&sql)?.query_row([account], |r| r.get(0))?)
+    }
+}
+
+const THREADS: &str = "
+WITH shown AS (
+    SELECT id, oldest, complete FROM account WHERE CASE WHEN ?1 IS NULL THEN in_unified ELSE id = ?1 END
+), threads AS (
+    SELECT e.*,
+        row_number() OVER (PARTITION BY e.account, e.thread ORDER BY e.received_at DESC, e.id) AS position,
+        min(e.seen) OVER t AS all_seen,
+        max(e.flagged) OVER t AS any_flagged,
+        max(e.has_attachment) OVER t AS any_attachment,
+        count(*) OVER t AS messages
+    FROM shown s
+    JOIN mailbox m ON m.account = s.id AND m.role = 'inbox'
+    JOIN email_mailbox em ON em.account = m.account AND em.mailbox = m.id
+    JOIN email e ON e.account = em.account AND e.id = em.email
+    WHERE e.received_at >= coalesce((SELECT max(oldest) FROM shown WHERE NOT complete), e.received_at)
+    WINDOW t AS (PARTITION BY e.account, e.thread)
+)";
+
+fn pending(db: &Connection, account: i64, email: Option<&str>) -> Result<Vec<Pending>> {
+    let mut q = db.prepare_cached(
+        "SELECT id, email, action FROM pending WHERE account = ?1 AND (?2 IS NULL OR email = ?2) ORDER BY id",
+    )?;
+    let rows = q.query_map(params![account, email], |r| {
+        let action: String = r.get(2)?;
+        let update = serde_json::from_str(&action)
+            .map_err(|e| rusqlite::Error::FromSqlConversionFailure(2, rusqlite::types::Type::Text, Box::new(e)))?;
+        Ok(Pending { id: r.get(0)?, email: r.get(1)?, update })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Stores what the server says, then puts actions it has not seen yet back on top.
+fn save_emails(db: &Connection, account: i64, emails: &[Email]) -> Result<()> {
+    let mut insert = db.prepare_cached(
+        "INSERT OR REPLACE INTO email (account, id, thread, from_name, from_address, subject, preview,
+            received_at, seen, flagged, has_attachment) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )?;
+    for e in emails {
+        insert.execute(params![
+            account, e.id, e.thread, e.from_name, e.from_address, e.subject, e.preview,
+            e.received_at, e.seen, e.flagged, e.has_attachment
+        ])?;
+        set_mailboxes_of(db, account, &e.id, &e.mailboxes)?;
+        for p in pending(db, account, Some(&e.id))? {
+            apply(db, account, &e.id, &p.update)?;
+        }
+    }
+    Ok(())
+}
+
+fn set_mailboxes_of(db: &Connection, account: i64, email: &str, mailboxes: &[String]) -> Result<()> {
+    db.prepare_cached("DELETE FROM email_mailbox WHERE account = ? AND email = ?")?.execute(params![account, email])?;
+    let mut insert = db.prepare_cached("INSERT OR IGNORE INTO email_mailbox (account, email, mailbox) VALUES (?, ?, ?)")?;
+    for mailbox in mailboxes {
+        insert.execute(params![account, email, mailbox])?;
+    }
+    Ok(())
+}
+
+fn apply(db: &Connection, account: i64, email: &str, update: &EmailUpdate) -> Result<()> {
+    match update {
+        EmailUpdate::Seen(on) => {
+            db.execute("UPDATE email SET seen = ? WHERE account = ? AND id = ?", params![on, account, email])?;
+        }
+        EmailUpdate::Flagged(on) => {
+            db.execute("UPDATE email SET flagged = ? WHERE account = ? AND id = ?", params![on, account, email])?;
+        }
+        EmailUpdate::Mailboxes(to) => set_mailboxes_of(db, account, email, to)?,
+    }
+    Ok(())
+}
