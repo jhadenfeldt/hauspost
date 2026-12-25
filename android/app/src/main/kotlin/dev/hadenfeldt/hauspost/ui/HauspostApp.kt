@@ -45,6 +45,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -76,6 +77,7 @@ fun HauspostApp(model: MailViewModel) {
             val open = state.open
             val composing = model.composing
             val spam = state.spam
+            val group = state.group
             when {
                 !state.ready -> Unit
                 adding != null || state.accounts.isEmpty() -> {
@@ -107,6 +109,7 @@ fun HauspostApp(model: MailViewModel) {
                         onNotSpam = { model.markNotSpam(open.account, open.thread) },
                         onArchive = { model.archive(open.account, open.thread) },
                         onDelete = { model.delete(open.account, open.thread) },
+                        onSort = model::sortSender,
                     )
                 }
                 spam != null -> {
@@ -132,6 +135,13 @@ fun HauspostApp(model: MailViewModel) {
                 state.showDrafts -> {
                     BackHandler { model.showDrafts(false) }
                     DraftsScreen(state, onBack = { model.showDrafts(false) }, model::openDraft)
+                }
+                group != null -> {
+                    BackHandler { model.showGroup(null) }
+                    GroupScreen(
+                        state, group, onBack = { model.showGroup(null) }, model::open, model::swipe,
+                        onAllSeen = model::markGroupSeen, onArchiveAll = model::archiveGroup,
+                    )
                 }
                 else -> {
                     AskOnce()
@@ -169,7 +179,7 @@ private fun Notifications(state: UiState, model: MailViewModel) {
     @SuppressLint("BatteryLife") // the user has chosen a connection that stays open
     fun unrestrict() = context.startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, "package:${context.packageName}".toUri()))
     NotificationsScreen(
-        state.delivery ?: return, state.accounts, allowed, unrestricted,
+        state.delivery ?: return, state.accounts, allowed, unrestricted, state.onlyPrimary,
         onBack = { model.showNotifications(false) },
         onChoose = {
             model.choose(it)
@@ -179,6 +189,7 @@ private fun Notifications(state: UiState, model: MailViewModel) {
             context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
         },
         onUnrestrict = ::unrestrict,
+        onOnlyPrimary = model::notifyOnlyPrimary,
         onAccount = {
             context.startActivity(
                 Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
@@ -214,7 +225,7 @@ private fun Home(state: UiState, model: MailViewModel) {
             state,
             onMenu = { scope.launch { drawer.open() } },
             onTab = model::showTab, onRefresh = model::refresh, onMore = model::loadMoreSeen,
-            onOpen = model::open, onSwipe = model::swipe, onAllSeen = model::markAllSeen,
+            onOpen = model::open, onSwipe = model::swipe, onAllSeen = model::markAllSeen, onGroup = model::showGroup,
             onCompose = model::compose, onDrafts = { model.showDrafts(true) },
         )
     }
@@ -293,7 +304,7 @@ fun ToastBar(toast: Toast, onUndo: () -> Unit, onGone: () -> Unit, modifier: Mod
         verticalAlignment = Alignment.CenterVertically,
     ) {
         val text = when (toast) {
-            is Toast.Moved -> stringResource(
+            is Toast.Moved -> if (toast.conversations > 1) pluralStringResource(R.plurals.archived_many, toast.conversations, toast.conversations) else stringResource(
                 when (toast.how) {
                     Move.Archived -> R.string.archived
                     Move.Deleted -> R.string.deleted

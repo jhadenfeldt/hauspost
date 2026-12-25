@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -20,6 +21,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -27,6 +29,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -42,7 +45,9 @@ import androidx.compose.ui.unit.sp
 import dev.hadenfeldt.hauspost.OpenConversation
 import dev.hadenfeldt.hauspost.R
 import uniffi.hauspost.Account
+import uniffi.hauspost.Category
 import uniffi.hauspost.Message
+import uniffi.hauspost.Sorting
 
 @Composable
 fun ConversationScreen(
@@ -50,6 +55,8 @@ fun ConversationScreen(
     /** Null when no account can send. */
     onReply: ((all: Boolean) -> Unit)?,
     onSpam: () -> Unit, onNotSpam: () -> Unit, onArchive: () -> Unit, onDelete: () -> Unit,
+    /** Where to put mail from this sender. Null leaves it to the app. */
+    onSort: (Category?) -> Unit,
 ) {
     Column(Modifier.fillMaxSize().systemBarsPadding()) {
         Row(Modifier.padding(horizontal = 6.dp, vertical = 8.dp)) {
@@ -68,14 +75,36 @@ fun ConversationScreen(
         if (open.spam || open.messages.any { it.possibleSpam }) SpamNotice(open.spam, onNotSpam)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 28.dp)) {
             Text(
-                open.subject.ifEmpty { stringResource(R.string.no_subject) }, Modifier.padding(bottom = 18.dp).semantics { heading() },
+                open.subject.ifEmpty { stringResource(R.string.no_subject) }, Modifier.padding(bottom = if (open.sorting == null) 18.dp else 0.dp).semantics { heading() },
                 fontSize = 22.sp, lineHeight = 28.sp, fontWeight = Strong,
             )
+            open.sorting?.let { SortingLine(it, onSort) }
             open.messages.forEachIndexed { i, message ->
                 HorizontalDivider(color = LocalPalette.current.line)
                 var expanded by rememberSaveable(message.id) { mutableStateOf(false) }
                 if (i == open.messages.lastIndex || expanded) MessageView(message, account, open.loading) else Collapsed(message, account) { expanded = true }
             }
+        }
+    }
+}
+
+/** Shows the group of the conversation, and changes it for the sender. */
+@Composable
+private fun SortingLine(sorting: Sorting, onSort: (Category?) -> Unit) {
+    var choosing by remember { mutableStateOf(false) }
+    val faint = LocalPalette.current.faint
+    Row(
+        Modifier.clickable(onClickLabel = stringResource(R.string.change), role = Role.Button) { choosing = true }.heightIn(min = 48.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(stringResource(sorting.category.title), color = faint)
+        Glyph(Icons.Down, null, Modifier.size(16.dp), faint)
+    }
+    if (choosing) {
+        val choices = Category.entries.map { it to stringResource(it.title) } + (null to stringResource(R.string.sort_automatically))
+        ChooseOne(stringResource(R.string.always_put_in), sorting.sender, choices, sorting.rule, onClose = { choosing = false }) {
+            choosing = false
+            onSort(it)
         }
     }
 }

@@ -73,26 +73,30 @@ fun SettingsScreen(
         accounts.forEach { account -> SettingRow(account.name, account.username, account) { onAccount(account) } }
     }
     choosing?.let { right ->
-        ChooseSwipe(right, if (right) swipes.right else swipes.left, onClose = { choosing = null }) {
+        val title = stringResource(if (right) R.string.swipe_right else R.string.swipe_left)
+        val choices = Swipe.entries.map { it to stringResource(it.title) }
+        ChooseOne(title, null, choices, if (right) swipes.right else swipes.left, onClose = { choosing = null }) {
             choosing = null
             onSwipes(if (right) swipes.copy(right = it) else swipes.copy(left = it))
         }
     }
 }
 
+/** A dialog to choose one of several values. A tap chooses and closes it. */
 @Composable
-private fun ChooseSwipe(right: Boolean, chosen: Swipe, onClose: () -> Unit, onChoose: (Swipe) -> Unit) = AlertDialog(
+internal fun <T> ChooseOne(title: String, text: String?, choices: List<Pair<T, String>>, chosen: T, onClose: () -> Unit, onChoose: (T) -> Unit) = AlertDialog(
     onDismissRequest = onClose,
-    title = { Text(stringResource(if (right) R.string.swipe_right else R.string.swipe_left)) },
+    title = { Text(title) },
     text = {
         Column(Modifier.selectableGroup().verticalScroll(rememberScrollState())) {
-            Swipe.entries.forEach { swipe ->
+            text?.let { Text(it, Modifier.padding(bottom = 8.dp)) }
+            choices.forEach { (value, label) ->
                 Row(
-                    Modifier.fillMaxWidth().selectable(swipe == chosen, role = Role.RadioButton) { onChoose(swipe) }.heightIn(min = 48.dp),
+                    Modifier.fillMaxWidth().selectable(value == chosen, role = Role.RadioButton) { onChoose(value) }.heightIn(min = 48.dp),
                     horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    RadioButton(swipe == chosen, null)
-                    Text(stringResource(swipe.title), color = LocalPalette.current.ink)
+                    RadioButton(value == chosen, null)
+                    Text(label, color = LocalPalette.current.ink)
                 }
             }
         }
@@ -125,6 +129,7 @@ fun AccountScreen(account: Account, onBack: () -> Unit, onSave: (Account) -> Uni
             Field(R.string.name, edited.name, { edited = edited.copy(name = it) }, KeyboardOptions(imeAction = ImeAction.Done))
             ColorChoice(edited.color.toInt()) { edited = edited.copy(color = it.toUByte()) }
             SwitchRow(stringResource(R.string.show_in_all), stringResource(R.string.show_in_all_text), edited.inUnified) { edited = edited.copy(inUnified = it) }
+            SwitchRow(stringResource(R.string.sort_inbox), stringResource(R.string.sort_inbox_text), edited.sorting) { edited = edited.copy(sorting = it) }
             Button(save, Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled = edited.name.isNotBlank(), shape = RoundedCornerShape(8.dp)) {
                 Text(stringResource(R.string.save), fontWeight = FontWeight.SemiBold)
             }

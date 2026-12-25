@@ -7,8 +7,19 @@
     <string name="section_new">New</string>
     <string name="section_seen">Seen</string>
     <string name="nothing_new">Nothing new</string>
+    <string name="nothing_new_in_primary">Nothing new in Primary</string>
     <string name="empty_inbox">No mail here</string>
     <string name="mark_all_read">Mark all read</string>
+    <string name="primary">Primary</string>
+    <string name="updates">Updates</string>
+    <string name="promotions">Promotions</string>
+    <string name="archive_all">Archive all</string>
+    <plurals name="archived_many">
+        <item quantity="one">%1$d conversation archived</item>
+        <item quantity="other">%1$d conversations archived</item>
+    </plurals>
+    <string name="always_put_in">Always put this sender in</string>
+    <string name="sort_automatically">Decide automatically</string>
     <string name="yesterday">Yesterday</string>
     <string name="menu">Menu</string>
     <string name="back">Back</string>
@@ -100,6 +111,8 @@
     <string name="color">Color</string>
     <string name="show_in_all">Show in All</string>
     <string name="show_in_all_text">Include this mail in the combined list</string>
+    <string name="sort_inbox">Sort new mail</string>
+    <string name="sort_inbox_text">Keeps receipts, notices and newsletters apart, under Updates and Promotions</string>
     <string name="add_shared">Add %1$s</string>
     <string name="add_shared_text">Shared mailbox you can open</string>
     <string name="done">Done</string>
@@ -142,6 +155,8 @@
     <string name="regularly_text">Uses the least battery. Android may wait longer while the phone is not in use.</string>
     <string name="never">Off</string>
     <string name="never_text">New mail appears when you open the app.</string>
+    <string name="only_primary">Only for Primary</string>
+    <string name="only_primary_text">No notifications for mail in Updates and Promotions</string>
     <string name="sound_by_account">Sound and appearance</string>
     <string name="change">Change</string>
     <string name="allow">Allow</string>

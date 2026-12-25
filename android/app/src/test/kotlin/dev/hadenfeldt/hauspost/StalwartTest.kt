@@ -18,6 +18,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import uniffi.hauspost.Category
 import uniffi.hauspost.Mail
 import uniffi.hauspost.MailException
 import uniffi.hauspost.Secrets
@@ -64,7 +65,7 @@ class StalwartTest {
         assumeTrue(server.isNotEmpty())
         val boxes = org.json.JSONObject(jmap("""["Mailbox/get",{"accountId":"${account()}"},"0"]""")).getJSONArray("methodResponses").getJSONArray(0).getJSONObject(1).getJSONArray("list")
         val inbox = (0..<boxes.length()).map(boxes::getJSONObject).first { it.optString("role") == "inbox" }.getString("id")
-        jmap("""["Email/query",{"accountId":"${account()}"},"0"],["Email/set",{"accountId":"${account()}","#destroy":{"resultOf":"0","name":"Email/query","path":"/ids"}},"1"]""")
+        deleteAllMail()
         jmap("""["Email/set",{"accountId":"${account()}","create":{"m":{"mailboxIds":{"$inbox":true},"subject":"Grüße","from":[{"email":"nora@example.net"}],"bodyStructure":{"type":"text/plain","partId":"1"},"bodyValues":{"1":{"value":"Schöne Feiertage"}}}}},"0"]""")
 
         val secrets = Memory()
@@ -219,9 +220,85 @@ class StalwartTest {
         assertEquals(1, model.state.value.adding!!.step)
     }
 
-    private fun receive(subject: String) {
+    /** [headers] are more JMAP properties of the message, each with a comma at the end. */
+    private fun receive(subject: String, from: String = "nora@example.net", headers: String = "") {
         val now = java.time.Instant.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS)
-        jmap("""["Email/set",{"accountId":"${account()}","create":{"m":{"mailboxIds":{"${inbox()}":true},"subject":"$subject","receivedAt":"$now","from":[{"name":"Nora","email":"nora@example.net"}],"bodyStructure":{"type":"text/plain","partId":"1"},"bodyValues":{"1":{"value":"Text of $subject"}}}}},"0"]""")
+        jmap("""["Email/set",{"accountId":"${account()}","create":{"m":{"mailboxIds":{"${inbox()}":true},"subject":"$subject","receivedAt":"$now",$headers"from":[{"name":"Nora","email":"$from"}],"bodyStructure":{"type":"text/plain","partId":"1"},"bodyValues":{"1":{"value":"Text of $subject"}}}}},"0"]""")
+    }
+
+    private val automatic = """"header:Auto-Submitted:asText":"auto-generated","""
+    private val advertising = """"header:List-Unsubscribe:asRaw":" <https://example.net/u>","""
+
+    @Test fun sortsTheInbox() {
+        assumeTrue(server.isNotEmpty())
+        deleteAllMail()
+        receive("Hello")
+        receive("Parcel", "parcel@example.net", automatic)
+        receive("Statement", "bank@example.net", automatic)
+        receive("Spring", "garden@example.net", advertising)
+        val database = folder.root.resolve("mail.db").path
+        val secrets = Memory()
+        val mail = Mail.open(database, secrets)
+        val bob = mail.addAccount(signIn(findServer("", server), "bob@example.org", "hauspost-bob-pw"), account(), "Work", 1u, true)
+        while (mail.sync(bob)) Unit
+        // From here on without a server, because all of this must work offline.
+        val password = secrets.saved.toMap()
+        secrets.saved.clear()
+        val model = MailViewModel(ApplicationProvider.getApplicationContext(), Dispatchers.IO) { Mail.open(database, secrets) }
+        fun subjects(rows: List<uniffi.hauspost.InboxRow>) = rows.map { it.subject }.toSet()
+
+        val start = model.until("sorted") { it.ready }
+        assertEquals(setOf("Hello"), subjects(start.new))
+        assertEquals(mapOf(Category.UPDATES to 2, Category.PROMOTIONS to 1), start.groups)
+        assertEquals(mapOf(null to 1, bob to 1), start.counts)
+
+        // Archive a group, and bring it back.
+        model.showGroup(Category.UPDATES)
+        assertEquals(setOf("Parcel", "Statement"), subjects(model.until("group") { it.grouped.size == 2 }.grouped))
+        model.archiveGroup()
+        val toast = model.until("archived") { it.group == null && it.toast != null && Category.UPDATES !in it.groups }.toast as Toast.Moved
+        assertEquals(2, toast.conversations)
+        model.undo(toast)
+        model.until("back") { it.groups[Category.UPDATES] == 2 }
+
+        // Always put a sender in Primary, and leave it to the app again.
+        model.showGroup(Category.PROMOTIONS)
+        val spring = model.until("promotions") { it.grouped.size == 1 }.grouped.single()
+        model.open(spring)
+        assertEquals(Category.PROMOTIONS, model.until("open") { it.open?.sorting != null }.open!!.sorting!!.category)
+        model.sortSender(Category.PRIMARY)
+        model.until("chosen") { it.open?.sorting?.rule == Category.PRIMARY && it.open.sorting.category == Category.PRIMARY }
+        model.closeConversation()
+        model.markSeen(spring, seen = false)
+        model.until("in New") { subjects(it.new) == setOf("Hello", "Spring") && it.groups.keys == setOf(Category.UPDATES) && it.group == Category.PROMOTIONS && it.grouped.isEmpty() }
+        model.open(spring)
+        model.until("open again") { it.open?.sorting?.sender == "garden@example.net" }
+        model.sortSender(null)
+        model.until("automatic") { it.open?.sorting?.rule == null && it.open?.sorting?.category == Category.PROMOTIONS }
+        model.closeConversation()
+
+        // Read a group at once. Seen has everything.
+        model.showGroup(Category.UPDATES)
+        model.until("group again") { it.grouped.size == 2 }
+        model.markGroupSeen()
+        model.until("all read") { it.groups.isEmpty() && subjects(it.seen) == setOf("Parcel", "Statement", "Spring") }
+
+        // Off for this account.
+        model.markSeen(spring, seen = false)
+        model.until("unread") { it.groups == mapOf(Category.PROMOTIONS to 1) }
+        val account = model.state.value.accounts.single()
+        model.saveAccount(account.copy(sorting = false))
+        model.until("not sorted") { subjects(it.new) == setOf("Hello", "Spring") && it.groups.isEmpty() && it.counts[bob] == 2 }
+
+        // With a connection again, the server hears of it.
+        secrets.saved += password
+        model.refresh()
+        model.until("synced") { !it.refreshing && it.problems.isEmpty() }
+        assertEquals(2, org.json.JSONObject(jmap("""["Email/query",{"accountId":"${account()}","filter":{"notKeyword":"${'$'}seen"}},"0"]""")).getJSONArray("methodResponses").getJSONArray(0).getJSONObject(1).getJSONArray("ids").length())
+    }
+
+    private fun deleteAllMail() {
+        jmap("""["Email/query",{"accountId":"${account()}"},"0"],["Email/set",{"accountId":"${account()}","#destroy":{"resultOf":"0","name":"Email/query","path":"/ids"}},"1"]""")
     }
 
     private fun inbox(): String {
@@ -231,6 +308,7 @@ class StalwartTest {
 
     @Test fun notifiesOfNewMail() {
         assumeTrue(server.isNotEmpty())
+        deleteAllMail()
         val context = ApplicationProvider.getApplicationContext<Application>()
         val manager = context.getSystemService(NotificationManager::class.java)
         val mail = Mail.open(folder.root.resolve("mail.db").path, Memory())
@@ -272,6 +350,19 @@ class StalwartTest {
         notifier.archive(account, thread)
         assertEquals(setOf("Two"), shown().keys)
         while (mail.sync(bob)) Unit
+        notifier.update()
+        assertEquals(setOf("Two"), shown().keys)
+
+        // Mail of the other groups stays quiet, unless the user wants to hear of it.
+        receive("Parcel", "parcel@example.net", automatic)
+        receive("Spring", "garden@example.net", advertising)
+        until("arrived in their groups") { mail.newCountIn(bob, Category.UPDATES) == 1u && mail.newCountIn(bob, Category.PROMOTIONS) == 1u }
+        Thread.sleep(300)
+        assertEquals(setOf("Two"), shown().keys)
+        Delivery.setOnlyPrimary(context, false)
+        receive("Statement", "bank@example.net", automatic)
+        until("statement") { "Statement" in shown().keys }
+        Delivery.setOnlyPrimary(context, true)
         notifier.update()
         assertEquals(setOf("Two"), shown().keys)
 

@@ -69,6 +69,7 @@ import dev.hadenfeldt.hauspost.UiState
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import uniffi.hauspost.Account
+import uniffi.hauspost.Category
 import uniffi.hauspost.InboxRow
 import uniffi.hauspost.MailException
 import kotlin.math.roundToInt
@@ -84,6 +85,7 @@ fun InboxScreen(
     /** Also says whether the conversation has been read. */
     onSwipe: (InboxRow, Swipe, Boolean) -> Unit,
     onAllSeen: () -> Unit,
+    onGroup: (Category) -> Unit,
     onCompose: () -> Unit,
     onDrafts: () -> Unit,
 ) {
@@ -111,16 +113,17 @@ fun InboxScreen(
                         item("nothing") {
                             Row(Modifier.heightIn(min = 52.dp).padding(horizontal = 16.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
                                 Glyph(Icons.Check, null, tint = palette.faint)
-                                Text(stringResource(if (state.seen.isEmpty()) R.string.empty_inbox else R.string.nothing_new), color = palette.faint)
+                                val nothing = when {
+                                    state.groups.isNotEmpty() -> R.string.nothing_new_in_primary
+                                    state.seen.isEmpty() -> R.string.empty_inbox
+                                    else -> R.string.nothing_new
+                                }
+                                Text(stringResource(nothing), color = palette.faint)
                             }
                         }
                     } else {
                         item("new") {
-                            Section(stringResource(R.string.section_new)) {
-                                TextButton(onAllSeen) {
-                                    Text(stringResource(R.string.mark_all_read), color = palette.accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                                }
-                            }
+                            Section(stringResource(R.string.section_new)) { SmallButton(R.string.mark_all_read, onAllSeen) }
                         }
                         items(state.new, key = { "n${it.account} ${it.thread}" }) { row ->
                             val account = accounts[row.account] ?: return@items
@@ -129,6 +132,7 @@ fun InboxScreen(
                             }
                         }
                     }
+                    items(state.groups.entries.toList(), key = { it.key.name }) { (group, count) -> GroupLine(group, count) { onGroup(group) } }
                     if (state.seen.isNotEmpty()) {
                         item("seen") { Section(stringResource(R.string.section_seen)) }
                         items(state.seen, key = { "s${it.account} ${it.thread}" }) { row ->
@@ -150,6 +154,59 @@ fun InboxScreen(
             ) { Glyph(Icons.Pen, stringResource(R.string.new_message), Modifier.size(24.dp), palette.onAccent) }
         }
     }
+}
+
+val Category.title
+    get() = when (this) {
+        Category.PRIMARY -> R.string.primary
+        Category.UPDATES -> R.string.updates
+        Category.PROMOTIONS -> R.string.promotions
+    }
+
+/** Says that there is new mail in another group. */
+@Composable
+private fun GroupLine(group: Category, count: Int, onOpen: () -> Unit) = Row(
+    Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onOpen).heightIn(min = 48.dp).padding(horizontal = 16.dp),
+    horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
+) {
+    val faint = LocalPalette.current.faint
+    Text(stringResource(group.title), fontWeight = FontWeight.SemiBold)
+    Text("$count", Modifier.weight(1f), faint)
+    Glyph(Icons.Forward, null, Modifier.size(16.dp), faint)
+}
+
+/** What is new in Updates or Promotions, of the tab the inbox is on. */
+@Composable
+fun GroupScreen(
+    state: UiState, group: Category, onBack: () -> Unit,
+    onOpen: (InboxRow) -> Unit, onSwipe: (InboxRow, Swipe, Boolean) -> Unit, onAllSeen: () -> Unit, onArchiveAll: () -> Unit,
+) {
+    val accounts = state.accounts.associateBy { it.id }
+    Column(Modifier.fillMaxSize().systemBarsPadding()) {
+        TopBar(group.title, onBack)
+        Problem(state)
+        if (state.grouped.isEmpty()) {
+            Text(stringResource(R.string.nothing_new), Modifier.padding(16.dp), LocalPalette.current.faint)
+        } else {
+            Section(stringResource(R.string.section_new)) {
+                SmallButton(R.string.mark_all_read, onAllSeen)
+                SmallButton(R.string.archive_all, onArchiveAll)
+            }
+        }
+        LazyColumn(contentPadding = PaddingValues(bottom = 72.dp)) { // room for the message about what was done
+            items(state.grouped, key = { "${it.account} ${it.thread}" }) { row ->
+                val account = accounts[row.account] ?: return@items
+                Swipeable(state.swipes, seen = false, onSwipe = { onSwipe(row, it, false) }, Modifier.animateItem()) {
+                    NewRow(row, account, showAccount = state.tab == null && accounts.size > 1) { onOpen(row) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SmallButton(text: Int, onClick: () -> Unit) = TextButton(onClick) {
+    Text(stringResource(text), color = LocalPalette.current.accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
 }
 
 @Composable

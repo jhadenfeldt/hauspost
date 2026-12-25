@@ -22,6 +22,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import uniffi.hauspost.Account
+import uniffi.hauspost.Category
 import uniffi.hauspost.Draft
 import uniffi.hauspost.FoundAccount
 import uniffi.hauspost.InboxRow
@@ -31,6 +32,7 @@ import uniffi.hauspost.Message
 import uniffi.hauspost.QuoteIntro
 import uniffi.hauspost.Sender
 import uniffi.hauspost.SignIn
+import uniffi.hauspost.Sorting
 import uniffi.hauspost.Undo
 import uniffi.hauspost.findServer
 import uniffi.hauspost.signIn
@@ -43,8 +45,15 @@ data class UiState(
     val accounts: List<Account> = emptyList(),
     /** The chosen tab. Null is All. */
     val tab: Long? = null,
+    /** How much is new in Primary, for each tab. */
     val counts: Map<Long?, Int> = emptyMap(),
+    /** What is new in Primary. */
     val new: List<InboxRow> = emptyList(),
+    /** How much is new in the other groups of the chosen tab. Those without new mail are not in it. */
+    val groups: Map<Category, Int> = emptyMap(),
+    /** The group whose list is open, and what is new in it. */
+    val group: Category? = null,
+    val grouped: List<InboxRow> = emptyList(),
     val seen: List<InboxRow> = emptyList(),
     val refreshing: Boolean = false,
     val problems: Map<Long, MailException> = emptyMap(),
@@ -57,6 +66,7 @@ data class UiState(
     val spam: List<InboxRow>? = null,
     /** What is chosen on the Notifications screen, while that is open. */
     val delivery: Delivery? = null,
+    val onlyPrimary: Boolean = true,
     val swipes: Swipes = Swipes(),
     val showSettings: Boolean = false,
     /** The account whose page is open. */
@@ -73,10 +83,12 @@ data class OpenConversation(
     val spam: Boolean = false,
     val messages: List<Message> = emptyList(),
     val loading: Boolean = true,
+    /** Null when there is nothing to choose, as for spam. */
+    val sorting: Sorting? = null,
 )
 
 sealed interface Toast {
-    data class Moved(val how: Move, val undo: Undo) : Toast
+    data class Moved(val how: Move, val undo: Undo, val conversations: Int = 1) : Toast
     data class Sending(val draft: Long, val account: String) : Toast
     class AlreadySent : Toast
 }
@@ -166,6 +178,7 @@ class MailViewModel(
         val tab = _state.value.tab
         val limit = seenLimit
         val open = _state.value.open
+        val group = _state.value.group
         val read = withContext(io) {
             val accounts = mail.accounts()
             val shown = tab.takeIf { id -> accounts.any { it.id == id } }
@@ -174,13 +187,20 @@ class MailViewModel(
                 tab = shown,
                 counts = (accounts.map { it.id } + null).associateWith { mail.newCount(it).toInt() },
                 new = mail.inbox(shown, false, 0u, 1000u),
+                groups = listOf(Category.UPDATES, Category.PROMOTIONS).associateWith { mail.newCountIn(shown, it).toInt() }.filterValues { it > 0 },
+                grouped = group?.let { mail.newIn(shown, it) }.orEmpty(),
                 seen = mail.inbox(shown, true, 0u, limit.toUInt()),
                 senders = mail.senders(),
                 drafts = mail.drafts(),
                 spam = if (_state.value.spam != null) mail.spam() else null,
-            ) to open?.let { mail.conversation(it.account, it.thread, it.spam) }
+            ) to open?.let {
+                it.copy(
+                    messages = mail.conversation(it.account, it.thread, it.spam),
+                    sorting = if (it.spam) null else mail.sorting(it.account, it.thread),
+                )
+            }
         }
-        val (inbox, messages) = read
+        val (inbox, conversation) = read
         _state.update { now ->
             // The user may have moved on while this was reading.
             val current = now.open?.takeIf { it.account == open?.account && it.thread == open.thread }
@@ -193,8 +213,10 @@ class MailViewModel(
                 spam = if (now.spam != null) inbox.spam ?: now.spam else null,
                 tab = if (now.tab == tab) inbox.tab else now.tab,
                 new = if (now.tab == tab) inbox.new else now.new,
+                groups = if (now.tab == tab) inbox.groups else now.groups,
+                grouped = if (now.tab == tab && now.group == group) inbox.grouped else now.grouped,
                 seen = if (now.tab == tab) inbox.seen else now.seen,
-                open = if (current != null && messages != null) current.copy(messages = messages) else now.open,
+                open = if (current != null && conversation != null) current.copy(messages = conversation.messages, sorting = conversation.sorting) else now.open,
             )
         }
     }
@@ -279,6 +301,36 @@ class MailViewModel(
         act(tab) { mail.markAllSeen(tab) }
     }
 
+    fun showGroup(group: Category?) {
+        _state.update { it.copy(group = group, grouped = emptyList()) }
+        if (group != null) viewModelScope.launch { reload() }
+    }
+
+    /** Only what is on screen, and not what arrived a moment ago. */
+    fun markGroupSeen() {
+        val rows = _state.value.grouped
+        showGroup(null)
+        act(null) { rows.forEach { mail.markSeen(it.account, it.thread, true) } }
+    }
+
+    fun archiveGroup() {
+        val rows = _state.value.grouped
+        showGroup(null)
+        act(null) {
+            val undo = mail.archiveAll(rows)
+            _state.update { it.copy(toast = Toast.Moved(Move.Archived, undo, rows.size)) }
+        }
+    }
+
+    /** Always puts mail from the sender of the open conversation in one group, or no longer. */
+    fun sortSender(category: Category?) {
+        val sender = _state.value.open?.sorting?.sender ?: return
+        viewModelScope.launch {
+            withContext(io) { mail.sortSender(sender, category) }
+            reload()
+        }
+    }
+
     fun archive(account: Long, thread: String) = remove(account, Move.Archived) { mail.archive(account, thread) }
 
     fun delete(account: Long, thread: String) = remove(account, Move.Deleted) { mail.delete(account, thread) }
@@ -343,7 +395,10 @@ class MailViewModel(
     fun saveAccount(account: Account) {
         editAccount(null)
         viewModelScope.launch {
-            withContext(io) { mail.updateAccount(account.id, account.name, account.color, account.inUnified) }
+            withContext(io) { 
+                mail.updateAccount(account.id, account.name, account.color, account.inUnified)
+                mail.setSorting(account.id, account.sorting)
+            }
             reload()
             arrangeDelivery() // Android shows the name too
         }
@@ -356,7 +411,14 @@ class MailViewModel(
         viewModelScope.launch { reload() }
     }
 
-    fun showNotifications(show: Boolean) = _state.update { it.copy(delivery = if (show) Delivery.of(getApplication()) else null) }
+    fun showNotifications(show: Boolean) = _state.update {
+        it.copy(delivery = if (show) Delivery.of(getApplication()) else null, onlyPrimary = Delivery.onlyPrimary(getApplication()))
+    }
+
+    fun notifyOnlyPrimary(on: Boolean) {
+        Delivery.setOnlyPrimary(getApplication(), on)
+        _state.update { it.copy(onlyPrimary = on) }
+    }
 
     fun choose(delivery: Delivery) {
         Delivery.choose(getApplication(), delivery)
@@ -372,7 +434,7 @@ class MailViewModel(
                 if (mail.accounts().any { it.id == account }) mail.conversation(account, thread, false).lastOrNull() else null
             } ?: return@launch
             stopAdding()
-            _state.update { it.copy(spam = null, showDrafts = false, delivery = null, showSettings = false, editing = null) }
+            _state.update { it.copy(spam = null, group = null, showDrafts = false, delivery = null, showSettings = false, editing = null) }
             open(account, thread, newest.subject)
         }
     }
