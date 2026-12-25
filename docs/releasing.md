@@ -15,7 +15,7 @@ On an Android phone, install [Termux](https://f-droid.org/packages/com.termux/),
 
 ```sh
 termux-setup-storage
-pkg update && pkg install gh git openssl
+pkg update && pkg install gh git openssl-tool
 gh auth login
 gh repo clone jhadenfeldt/hauspost
 bash hauspost/android/create-signing-key.sh
