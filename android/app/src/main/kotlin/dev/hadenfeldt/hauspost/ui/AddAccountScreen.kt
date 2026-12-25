@@ -1,4 +1,4 @@
-package io.github.jhadenfeldt.hauspost.ui
+package dev.hadenfeldt.hauspost.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -49,8 +49,8 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
-import io.github.jhadenfeldt.hauspost.AddAccount
-import io.github.jhadenfeldt.hauspost.R
+import dev.hadenfeldt.hauspost.AddAccount
+import dev.hadenfeldt.hauspost.R
 import uniffi.hauspost.MailException
 
 @Composable

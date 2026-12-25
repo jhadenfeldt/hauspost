@@ -1,4 +1,4 @@
-package io.github.jhadenfeldt.hauspost.ui
+package dev.hadenfeldt.hauspost.ui
 
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.size

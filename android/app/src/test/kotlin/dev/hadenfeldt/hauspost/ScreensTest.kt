@@ -1,4 +1,4 @@
-package io.github.jhadenfeldt.hauspost
+package dev.hadenfeldt.hauspost
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -15,13 +15,13 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
 import com.github.takahirom.roborazzi.captureRoboImage
-import io.github.jhadenfeldt.hauspost.ui.AddAccountScreen
-import io.github.jhadenfeldt.hauspost.ui.ConversationScreen
-import io.github.jhadenfeldt.hauspost.ui.Drawer
-import io.github.jhadenfeldt.hauspost.ui.HauspostTheme
-import io.github.jhadenfeldt.hauspost.ui.InboxScreen
-import io.github.jhadenfeldt.hauspost.ui.LocalPalette
-import io.github.jhadenfeldt.hauspost.ui.ToastBar
+import dev.hadenfeldt.hauspost.ui.AddAccountScreen
+import dev.hadenfeldt.hauspost.ui.ConversationScreen
+import dev.hadenfeldt.hauspost.ui.Drawer
+import dev.hadenfeldt.hauspost.ui.HauspostTheme
+import dev.hadenfeldt.hauspost.ui.InboxScreen
+import dev.hadenfeldt.hauspost.ui.LocalPalette
+import dev.hadenfeldt.hauspost.ui.ToastBar
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -147,9 +147,9 @@ class ScreensTest {
     }
 
     @Test fun designedMailIsLockedDown() {
-        val page = io.github.jhadenfeldt.hauspost.ui.htmlPage("<img src='https://t.example/x.gif'>", images = false, dark = false)
+        val page = dev.hadenfeldt.hauspost.ui.htmlPage("<img src='https://t.example/x.gif'>", images = false, dark = false)
         assertTrue(page.indexOf("img-src data:;") in 0..<page.indexOf("t.example"))
-        assertTrue(io.github.jhadenfeldt.hauspost.ui.isDesigned("<TABLE width=1>"))
-        assertFalse(io.github.jhadenfeldt.hauspost.ui.isDesigned("<div dir=ltr>Hi<br></div>"))
+        assertTrue(dev.hadenfeldt.hauspost.ui.isDesigned("<TABLE width=1>"))
+        assertFalse(dev.hadenfeldt.hauspost.ui.isDesigned("<div dir=ltr>Hi<br></div>"))
     }
 }

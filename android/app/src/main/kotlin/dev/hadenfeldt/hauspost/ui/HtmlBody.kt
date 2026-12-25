@@ -1,4 +1,4 @@
-package io.github.jhadenfeldt.hauspost.ui
+package dev.hadenfeldt.hauspost.ui
 
 import android.annotation.SuppressLint
 import android.content.ActivityNotFoundException
@@ -24,7 +24,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import io.github.jhadenfeldt.hauspost.R
+import dev.hadenfeldt.hauspost.R
 
 private val REMOTE = Regex("(src|background)\\s*=\\s*[\"']?https?:|url\\(\\s*[\"']?https?:", RegexOption.IGNORE_CASE)
 

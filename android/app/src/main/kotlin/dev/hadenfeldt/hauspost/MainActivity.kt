@@ -1,4 +1,4 @@
-package io.github.jhadenfeldt.hauspost
+package dev.hadenfeldt.hauspost
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -8,7 +8,7 @@ import androidx.activity.viewModels
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
-import io.github.jhadenfeldt.hauspost.ui.HauspostApp
+import dev.hadenfeldt.hauspost.ui.HauspostApp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.time.Duration.Companion.minutes

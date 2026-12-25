@@ -1,4 +1,4 @@
-package io.github.jhadenfeldt.hauspost.ui
+package dev.hadenfeldt.hauspost.ui
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
@@ -55,8 +55,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import io.github.jhadenfeldt.hauspost.R
-import io.github.jhadenfeldt.hauspost.UiState
+import dev.hadenfeldt.hauspost.R
+import dev.hadenfeldt.hauspost.UiState
 import kotlinx.coroutines.launch
 import uniffi.hauspost.Account
 import uniffi.hauspost.InboxRow

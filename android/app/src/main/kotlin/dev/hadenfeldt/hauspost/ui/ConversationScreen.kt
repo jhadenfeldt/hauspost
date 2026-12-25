@@ -1,4 +1,4 @@
-package io.github.jhadenfeldt.hauspost.ui
+package dev.hadenfeldt.hauspost.ui
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -37,8 +37,8 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import io.github.jhadenfeldt.hauspost.OpenConversation
-import io.github.jhadenfeldt.hauspost.R
+import dev.hadenfeldt.hauspost.OpenConversation
+import dev.hadenfeldt.hauspost.R
 import uniffi.hauspost.Account
 import uniffi.hauspost.Message
 

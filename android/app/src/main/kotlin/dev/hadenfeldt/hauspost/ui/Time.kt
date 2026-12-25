@@ -1,8 +1,8 @@
-package io.github.jhadenfeldt.hauspost.ui
+package dev.hadenfeldt.hauspost.ui
 
 import android.content.Context
 import android.text.format.DateFormat
-import io.github.jhadenfeldt.hauspost.R
+import dev.hadenfeldt.hauspost.R
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId

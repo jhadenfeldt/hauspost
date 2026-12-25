@@ -1,4 +1,4 @@
-package io.github.jhadenfeldt.hauspost
+package dev.hadenfeldt.hauspost
 
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel

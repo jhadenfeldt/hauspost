@@ -1,4 +1,4 @@
-package io.github.jhadenfeldt.hauspost
+package dev.hadenfeldt.hauspost
 
 import android.content.Context
 import android.security.keystore.KeyGenParameterSpec

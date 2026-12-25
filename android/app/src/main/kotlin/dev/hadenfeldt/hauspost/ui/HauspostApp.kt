@@ -1,4 +1,4 @@
-package io.github.jhadenfeldt.hauspost.ui
+package dev.hadenfeldt.hauspost.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -48,10 +48,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import io.github.jhadenfeldt.hauspost.MailViewModel
-import io.github.jhadenfeldt.hauspost.R
-import io.github.jhadenfeldt.hauspost.Toast
-import io.github.jhadenfeldt.hauspost.UiState
+import dev.hadenfeldt.hauspost.MailViewModel
+import dev.hadenfeldt.hauspost.R
+import dev.hadenfeldt.hauspost.Toast
+import dev.hadenfeldt.hauspost.UiState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import uniffi.hauspost.Account

@@ -11,7 +11,7 @@ val versionParts = appVersion.split(".").map { it.toIntOrNull() ?: error("Versio
 require(versionParts.size == 3 && versionParts.drop(1).all { it < 1000 }) { "Version must look like 1.2.3, not $appVersion" }
 
 android {
-    namespace = "io.github.jhadenfeldt.hauspost"
+    namespace = "dev.hadenfeldt.hauspost"
     compileSdk {
         version = release(37) { minorApiLevel = 2 }
     }
@@ -19,7 +19,7 @@ android {
 
     defaultConfig {
         // Permanent. Phones treat an app with another ID as a different app.
-        applicationId = "io.github.jhadenfeldt.hauspost"
+        applicationId = "dev.hadenfeldt.hauspost"
         minSdk = 29
         targetSdk = 37
         versionName = appVersion
