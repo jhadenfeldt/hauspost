@@ -80,10 +80,11 @@ pub fn find_server(address: &str, server: Option<&str>) -> Result<Url> {
         let (address, domain) = (address.to_string(), domain.clone());
         move || published(&address, &domain)
     });
-    match discover(address, None) {
-        Err(Error::ServerNotFound(_)) => {}
-        other => return other,
-    }
+    // Many web sites send any address on to a page without encryption. That says nothing about IMAP.
+    let without_jmap = match discover(address, None) {
+        Ok(url) => return Ok(url),
+        Err(e) => e,
+    };
     if let Some(url) = published.join().ok().flatten() {
         return Ok(url);
     }
@@ -101,7 +102,7 @@ pub fn find_server(address: &str, server: Option<&str>) -> Result<Url> {
     }
     let own = exchangers.first().unwrap_or(&domain);
     let hosts = |name: &str| [format!("{name}.{domain}"), format!("mail.{domain}"), domain.clone(), own.clone()];
-    guess(&hosts("imap"), &hosts("smtp"), None).ok_or_else(|| Error::ServerNotFound(address.to_string()))
+    guess(&hosts("imap"), &hosts("smtp"), None).ok_or(without_jmap)
 }
 
 /// Finds the server for an account from another mail app, which used these servers.

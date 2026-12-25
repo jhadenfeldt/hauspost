@@ -52,6 +52,47 @@ pub struct Account {
     /// A position in the palette of the app.
     pub color: u8,
     pub in_unified: bool,
+    /// Whether Updates and Promotions are kept apart.
+    #[uniffi(default = true)]
+    pub sorting: bool,
+}
+
+/// A group of the inbox.
+#[derive(Clone, Copy, uniffi::Enum)]
+pub enum Category {
+    Primary,
+    Updates,
+    Promotions,
+}
+
+impl From<core::Category> for Category {
+    fn from(c: core::Category) -> Self {
+        match c {
+            core::Category::Primary => Category::Primary,
+            core::Category::Updates => Category::Updates,
+            core::Category::Promotions => Category::Promotions,
+        }
+    }
+}
+
+impl From<Category> for core::Category {
+    fn from(c: Category) -> Self {
+        match c {
+            Category::Primary => core::Category::Primary,
+            Category::Updates => core::Category::Updates,
+            Category::Promotions => core::Category::Promotions,
+        }
+    }
+}
+
+/// The group of an open conversation.
+#[derive(uniffi::Record)]
+pub struct Sorting {
+    pub category: Category,
+    /// The address whose mail the user can put elsewhere.
+    pub sender: String,
+    /// Where they have put it. Null when that is left to the app.
+    pub rule: Option<Category>,
 }
 
 /// An account found while signing in, which the user can choose to add.
@@ -215,6 +256,7 @@ pub struct Notice {
     pub messages: u32,
     /// Something arrived since `notices` was last called.
     pub alert: bool,
+    pub category: Category,
 }
 
 /// An open connection on which the server reports changes.
@@ -380,6 +422,22 @@ impl Mail {
         Ok(self.engine.update_account(id, &name, color, in_unified)?)
     }
 
+    /// Whether Updates and Promotions are kept apart from the other new mail of an account.
+    pub fn set_sorting(&self, account: i64, on: bool) -> Result<()> {
+        Ok(self.engine.set_sorting(account, on)?)
+    }
+
+    /// Always puts mail from an address in one group. Null leaves it to the app again.
+    pub fn sort_sender(&self, address: String, category: Option<Category>) -> Result<()> {
+        Ok(self.engine.sort_sender(&address, category.map(Into::into))?)
+    }
+
+    /// Null when the account is not sorted, or when there is nobody but the user in the conversation.
+    pub fn sorting(&self, account: i64, thread: String) -> Result<Option<Sorting>> {
+        let sorting = |s: core::Sorting| Sorting { category: s.category.into(), sender: s.sender, rule: s.rule.map(Into::into) };
+        Ok(self.engine.sorting(account, &thread)?.map(sorting))
+    }
+
     /// Removes an account from this device, and its password once no account needs it.
     pub fn remove_account(&self, id: i64) -> Result<()> {
         let accounts = self.engine.accounts()?;
@@ -402,18 +460,35 @@ impl Mail {
             personal: a.personal,
             color: a.color,
             in_unified: a.in_unified,
+            sorting: a.sorting,
         };
         Ok(self.engine.accounts()?.into_iter().map(account).collect())
     }
 
-    /// Conversations of one account, or of the unified inbox when `account` is null.
+    /// Conversations of one account, or of the unified inbox when `account` is null. New ones are
+    /// those in Primary; for the other groups there is `new_in`.
     pub fn inbox(&self, account: Option<i64>, seen: bool, offset: u32, limit: u32) -> Result<Vec<InboxRow>> {
         let section = if seen { core::Section::Seen } else { core::Section::New };
         Ok(self.engine.inbox(account, section, offset, limit)?.into_iter().map(Into::into).collect())
     }
 
+    /// Everything new in one group.
+    pub fn new_in(&self, account: Option<i64>, category: Category) -> Result<Vec<InboxRow>> {
+        let section = match category {
+            Category::Primary => core::Section::New,
+            Category::Updates => core::Section::Updates,
+            Category::Promotions => core::Section::Promotions,
+        };
+        Ok(self.engine.inbox(account, section, 0, u32::MAX)?.into_iter().map(Into::into).collect())
+    }
+
+    /// How many conversations are new in Primary.
     pub fn new_count(&self, account: Option<i64>) -> Result<u32> {
         Ok(self.engine.new_count(account)?)
+    }
+
+    pub fn new_count_in(&self, account: Option<i64>, category: Category) -> Result<u32> {
+        Ok(self.engine.new_count_in(account, category.into())?)
     }
 
     /// What is stored of a conversation, oldest message first. Works offline.
@@ -469,6 +544,12 @@ impl Mail {
         Ok(Arc::new(Undo(self.engine.archive(account, &thread)?)))
     }
 
+    /// Archives several conversations, which one undo brings back.
+    pub fn archive_all(&self, rows: Vec<InboxRow>) -> Result<Arc<Undo>> {
+        let conversations: Vec<_> = rows.into_iter().map(|r| (r.account, r.thread)).collect();
+        Ok(Arc::new(Undo(self.engine.archive_all(&conversations)?)))
+    }
+
     pub fn delete(&self, account: i64, thread: String) -> Result<Arc<Undo>> {
         Ok(Arc::new(Undo(self.engine.delete(account, &thread)?)))
     }
@@ -493,7 +574,7 @@ impl Mail {
         self.with_backend(account, |backend| self.engine.load_spam(account, backend))
     }
 
-    /// New mail to notify the user of. Take down notifications for anything that is not in it.
+    /// New mail of every group. Take down notifications for anything that is not in it.
     pub fn notices(&self) -> Result<Vec<Notice>> {
         let notice = |n: core::Notice| Notice {
             account: n.account,
@@ -505,6 +586,7 @@ impl Mail {
             possible_spam: n.possible_spam,
             messages: n.messages,
             alert: n.alert,
+            category: n.category.into(),
         };
         Ok(self.engine.notices()?.into_iter().map(notice).collect())
     }

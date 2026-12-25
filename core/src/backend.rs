@@ -47,6 +47,18 @@ pub struct Mailbox {
     pub role: Option<String>,
 }
 
+/// A group of the inbox. The most important one comes first.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Category {
+    #[default]
+    Primary,
+    /// Receipts, deliveries, automatic notices, mailing lists and social networks.
+    Updates,
+    /// Newsletters and advertising.
+    Promotions,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Email {
     pub id: String,
@@ -63,6 +75,8 @@ pub struct Email {
     pub has_attachment: bool,
     /// The server left it in place, but its spam filter was not sure.
     pub possible_spam: bool,
+    /// What the message itself says. What the user chose and whom they write to comes on top.
+    pub category: Category,
 }
 
 /// What a message says. Either form can be missing.
@@ -82,6 +96,14 @@ pub struct Envelope {
     pub cc: Vec<Address>,
     pub message_id: Vec<String>,
     pub references: Vec<String>,
+}
+
+/// A message the user has sent.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Written {
+    pub thread: String,
+    /// The addresses of everyone it went to.
+    pub to: Vec<String>,
 }
 
 /// An address the account may send from.
@@ -166,6 +188,11 @@ pub trait Backend: Send + Sync {
     fn conversation(&self, account: &str, thread: &str, known: &[String]) -> Result<Vec<(Email, Body)>>;
     /// Messages that no longer exist are left out.
     fn emails(&self, account: &str, ids: &[String]) -> Result<Vec<Email>>;
+    /// The newest messages in the `sent` mailbox, `limit` at most. Mail from the people they went to is
+    /// never sorted out of the inbox. A backend that cannot tell leaves this as it is.
+    fn written(&self, _account: &str, _sent: &str, _limit: u32) -> Result<Vec<Written>> {
+        Ok(Vec::new())
+    }
     /// Applies updates in order and returns one outcome for each.
     fn update(&self, account: &str, updates: &[(String, EmailUpdate)]) -> Result<Vec<Outcome>>;
     /// Empty when the account cannot send.

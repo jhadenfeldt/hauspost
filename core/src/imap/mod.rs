@@ -11,6 +11,7 @@ mod wire;
 pub use find::{Place, find_imported, find_server, with_login};
 
 use crate::backend::*;
+use crate::category::{Hints, categorize};
 use crate::jmap::possible_spam;
 use crate::{Error, Result};
 use mail_parser::MessageParser;
@@ -26,7 +27,15 @@ use wire::{Connection, Item, get, numbers, quote, sets};
 const MANY: usize = 2000;
 /// Most of a message's text that is downloaded, in bytes.
 const MOST_TEXT: usize = 1_000_000;
-const LIST_HEADERS: &str = "BODY.PEEK[HEADER.FIELDS (FROM SUBJECT MESSAGE-ID REFERENCES IN-REPLY-TO X-SPAM-STATUS X-SPAM-SCORE)]";
+const LIST_HEADERS: &str = "BODY.PEEK[HEADER.FIELDS (FROM SUBJECT MESSAGE-ID REFERENCES IN-REPLY-TO X-SPAM-STATUS X-SPAM-SCORE \
+    LIST-UNSUBSCRIBE LIST-ID LIST-POST PRECEDENCE AUTO-SUBMITTED FEEDBACK-ID)]";
+const SENT_HEADERS: &str = "BODY.PEEK[HEADER.FIELDS (TO CC BCC MESSAGE-ID REFERENCES IN-REPLY-TO)]";
+/// How to search for Google's own groups. Its other tabs, Social and Forums, are Updates here too.
+const GOOGLE_GROUPS: [(&str, Category); 3] = [
+    ("category:primary", Category::Primary),
+    ("{category:updates category:social category:forums}", Category::Updates),
+    ("category:promotions", Category::Promotions),
+];
 const REPLY_HEADERS: &str = "BODY.PEEK[HEADER.FIELDS (REPLY-TO TO CC MESSAGE-ID REFERENCES)]";
 /// Starts the thread of a message that has no Message-ID, and so cannot have answers.
 const ALONE: &str = "alone:";
@@ -300,6 +309,9 @@ impl Session {
             for (_, email, parts) in &mut found {
                 email.has_attachment = parts.iter().any(|p| p.attached);
             }
+            for (group, uids) in self.google_groups(folder, uids)? {
+                found.iter_mut().filter(|(uid, ..)| uids.contains(uid)).for_each(|(_, email, _)| email.category = group);
+            }
             if preview {
                 // Most messages have their text in the same place, so a few commands are enough.
                 let mut places: BTreeMap<(String, bool), Vec<u32>> = BTreeMap::new();
@@ -324,6 +336,32 @@ impl Session {
         Ok(read)
     }
 
+    /// Which tab Google puts these messages in. Those it does not say anything about are missing.
+    fn google_groups(&mut self, folder: &str, uids: &[u32]) -> Result<Vec<(Category, Vec<u32>)>> {
+        let mut groups = Vec::new();
+        if !self.gmail || uids.is_empty() {
+            return Ok(groups);
+        }
+        let set = sets(uids).join(",");
+        for (search, group) in GOOGLE_GROUPS {
+            match self.search(folder, &format!("UID {set} X-GM-RAW \"{search}\"")) {
+                Ok(uids) => groups.push((group, uids)),
+                Err(Error::Protocol(_)) => {} // the headers have to do
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(groups)
+    }
+
+    fn thread(&self, items: &[Item], message: &mail_parser::Message) -> Option<String> {
+        if self.gmail {
+            return get(items, "X-GM-THRID").and_then(Item::number).map(|n| n.to_string());
+        }
+        let first = |list: Option<mail_parser::TextList>| list.and_then(|l| l.first()).filter(|id| !id.is_empty()).map(str::to_string);
+        let start = first(message.references()).or_else(|| first(message.in_reply_to()));
+        start.or_else(|| message.message_id().filter(|id| !id.is_empty()).map(Into::into))
+    }
+
     fn email(&self, folder: &str, validity: u32, uid: u32, items: &[Item]) -> Option<Email> {
         let flags = get(items, "FLAGS")?.list();
         let flag = |name: &str| flags.iter().any(|f| f.is(name));
@@ -334,19 +372,12 @@ impl Session {
         let number = |name| get(items, name).and_then(Item::number).unwrap_or(0);
         let id = Id { uid, validity, gmail: if self.gmail { number("X-GM-MSGID") } else { 0 }, folder: folder.into() }.to_string();
         let from = message.from().and_then(|f| f.first());
-        let first = |list: Option<mail_parser::TextList>| list.and_then(|l| l.first()).filter(|id| !id.is_empty()).map(str::to_string);
-        let thread = if self.gmail {
-            number("X-GM-THRID").to_string()
-        } else {
-            let start = first(message.references()).or_else(|| first(message.in_reply_to()));
-            start.or_else(|| message.message_id().filter(|id| !id.is_empty()).map(Into::into)).unwrap_or_else(|| format!("{ALONE}{id}"))
-        };
         // The first header is the one our server added. Any others came with the message.
-        let header = |name: &str| {
-            message.headers().all(name).next().map(|h| String::from_utf8_lossy(h.raw_value()).into_owned()).unwrap_or_default()
-        };
+        let header = |name: &str| message.headers().all(name).next().map(|h| String::from_utf8_lossy(h.raw_value()).into_owned());
+        let lists = ["List-Unsubscribe", "List-Id", "List-Post", "Precedence", "Auto-Submitted", "Feedback-ID"].map(header);
+        let [list_unsubscribe, list_id, list_post, precedence, auto_submitted, feedback_id] = lists.each_ref().map(|h| h.as_deref());
         Some(Email {
-            thread,
+            thread: self.thread(items, &message).unwrap_or_else(|| format!("{ALONE}{id}")),
             mailboxes: self.mailboxes_of(folder, items),
             from_name: from.as_ref().and_then(|f| f.name()).unwrap_or_default().into(),
             from_address: from.as_ref().and_then(|f| f.address()).unwrap_or_default().into(),
@@ -360,8 +391,13 @@ impl Session {
                 _ if self.gmail => false, // it has no such header, so one that is there is not to be trusted
                 (_, true) => false,
                 (true, _) => true,
-                _ => possible_spam(&header("X-Spam-Status"), &header("X-Spam-Score")),
+                _ => possible_spam(&header("X-Spam-Status").unwrap_or_default(), &header("X-Spam-Score").unwrap_or_default()),
             },
+            category: categorize(&Hints {
+                from: from.as_ref().and_then(|f| f.address()).unwrap_or_default(),
+                subject: message.subject().unwrap_or_default(),
+                list_unsubscribe, list_id, list_post, precedence, auto_submitted, feedback_id,
+            }),
             id,
         })
     }
@@ -782,6 +818,28 @@ impl Backend for ImapBackend {
                 }
             }
             Ok(emails)
+        })
+    }
+
+    fn written(&self, _: &str, sent: &str, limit: u32) -> Result<Vec<Written>> {
+        self.with(|s| {
+            let count = s.select(sent)?.count;
+            let gmail = if s.gmail { "X-GM-THRID " } else { "" };
+            let (mut written, mut last) = (Vec::new(), count);
+            while last > count.saturating_sub(limit) {
+                let first = last.saturating_sub(199).max(count.saturating_sub(limit) + 1);
+                let answer = s.connection.run(&format!("FETCH {first}:{last} ({gmail}{SENT_HEADERS})"))?;
+                for items in answer.fetched().map(Item::list) {
+                    let Some(message) = section(items, "HEADER").and_then(|h| MessageParser::default().parse_headers(h)) else { continue };
+                    written.push(Written {
+                        // Nobody can answer a message without an id, so its conversation does not matter.
+                        thread: s.thread(items, &message).unwrap_or_default(),
+                        to: [message.to(), message.cc(), message.bcc()].into_iter().flat_map(mime::addresses).map(|a| a.email).collect(),
+                    });
+                }
+                last = first - 1;
+            }
+            Ok(written)
         })
     }
 

@@ -12,6 +12,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.getSystemService
 import kotlinx.coroutines.launch
 import uniffi.hauspost.Account
+import uniffi.hauspost.Category
 import uniffi.hauspost.Mail
 import uniffi.hauspost.MailException
 import uniffi.hauspost.Notice
@@ -27,7 +28,8 @@ class Notifier(private val context: Context, private val mail: Mail) {
         if (visible || Delivery.of(context) == Delivery.Off) mail.clearNotices()
         val accounts = mail.accounts()
         channels(accounts)
-        val notices = mail.notices()
+        val onlyPrimary = Delivery.onlyPrimary(context)
+        val notices = mail.notices().filter { !onlyPrimary || it.category == Category.PRIMARY }
         val shown = manager.activeNotifications.mapNotNull { it.tag }.toSet()
         val wanted = mutableSetOf<String>()
         for ((id, all) in notices.groupBy { it.account }) {

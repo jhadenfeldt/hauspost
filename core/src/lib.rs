@@ -4,17 +4,18 @@
 //! [`Engine::sync`] talks to the server and is meant to run on a background thread.
 
 mod backend;
+mod category;
 mod engine;
 mod imap;
 mod jmap;
 mod store;
 mod text;
 
-pub use backend::{Backend, Body, Change, Email, EmailUpdate, Envelope, Identity, Known, Listen, Mailbox, Outcome, Outgoing, Page, RemoteAccount, Role, Server};
+pub use backend::{Backend, Body, Category, Change, Email, EmailUpdate, Envelope, Identity, Known, Listen, Mailbox, Outcome, Outgoing, Page, RemoteAccount, Role, Server, Written};
 pub use engine::{Engine, Undo};
 pub use imap::{ImapBackend, Place, find_imported, find_server, with_login};
 pub use jmap::{Credentials, JmapBackend, discover};
-pub use store::{Account, Draft, DraftState, InboxRow, Message, Notice, Section, Sender};
+pub use store::{Account, Draft, DraftState, InboxRow, Message, Notice, Section, Sender, Sorting};
 pub use text::{Address, parse_addresses};
 
 #[derive(Debug, thiserror::Error)]

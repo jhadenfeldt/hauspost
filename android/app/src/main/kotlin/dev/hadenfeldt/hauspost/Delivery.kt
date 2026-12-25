@@ -36,12 +36,18 @@ enum class Delivery {
     companion object {
         private const val CHOICE = "delivery"
         private const val ASKED = "asked"
+        private const val ONLY_PRIMARY = "only_primary"
 
         private fun settings(context: Context) = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
         fun of(context: Context) = settings(context).getString(CHOICE, null).let { name -> entries.find { it.name == name } } ?: Regular
 
         fun choose(context: Context, delivery: Delivery) = settings(context).edit { putString(CHOICE, delivery.name) }
+
+        /** Whether mail in Updates and Promotions arrives without a notification. */
+        fun onlyPrimary(context: Context) = settings(context).getBoolean(ONLY_PRIMARY, true)
+
+        fun setOnlyPrimary(context: Context, on: Boolean) = settings(context).edit { putBoolean(ONLY_PRIMARY, on) }
 
         /** Starts or stops the background work, as chosen. Doing it again does no harm. */
         fun arrange(context: Context) {

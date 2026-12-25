@@ -1,5 +1,5 @@
 use crate::backend::*;
-use crate::store::{Account, Draft, DraftState, InboxRow, Message, NEW_ARCHIVE, Notice, Section, Sender, Source, Store};
+use crate::store::{Account, Draft, DraftState, InboxRow, Message, NEW_ARCHIVE, Notice, Section, Sender, Sorting, Source, Store};
 use crate::text::{Address, html_to_text, join, parse_addresses, reply_subject, with_quote};
 use crate::{Error, Result};
 use std::collections::HashMap;
@@ -12,8 +12,13 @@ const PAGE: usize = 100;
 /// Puts messages back where they were. Returned by archive and delete.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Undo {
-    account: i64,
-    updates: Vec<(String, EmailUpdate)>,
+    updates: Vec<(i64, Vec<(String, EmailUpdate)>)>,
+}
+
+impl Undo {
+    fn is_empty(&self) -> bool {
+        self.updates.iter().all(|(_, updates)| updates.is_empty())
+    }
 }
 
 pub struct Engine {
@@ -69,6 +74,21 @@ impl Engine {
         self.store().update_account(id, name, color, in_unified)
     }
 
+    /// Whether Updates and Promotions are kept apart from the other new mail of an account.
+    pub fn set_sorting(&self, account: i64, on: bool) -> Result<()> {
+        self.store().set_sorting(account, on)
+    }
+
+    /// Always puts mail from an address in one group, also what is here already. `None` ends that.
+    pub fn sort_sender(&self, address: &str, category: Option<Category>) -> Result<()> {
+        self.store().set_rule(address, category)
+    }
+
+    /// The group a conversation in the inbox is in. `None` when its account is not sorted.
+    pub fn sorting(&self, account: i64, thread: &str) -> Result<Option<Sorting>> {
+        self.store().sorting(account, thread)
+    }
+
     /// Removes the account from this device. Nothing changes on the server.
     pub fn remove_account(&self, id: i64) -> Result<()> {
         self.store().remove_account(id)
@@ -78,12 +98,16 @@ impl Engine {
         self.store().inbox(account, section, offset, limit)
     }
 
-    /// The number on an account's tab, or on the All tab for `None`.
+    /// The number on an account's tab, or on the All tab for `None`. Counts Primary mail only.
     pub fn new_count(&self, account: Option<i64>) -> Result<u32> {
-        self.store().new_count(account)
+        self.new_count_in(account, Category::Primary)
     }
 
-    /// New mail to notify the user of. Mail read or moved in the meantime is not in it, so whatever
+    pub fn new_count_in(&self, account: Option<i64>, category: Category) -> Result<u32> {
+        self.store().new_count(account, category)
+    }
+
+    /// New mail to notify the user of, in every group. Mail read or moved in the meantime is not in it, so whatever
     /// is missing here should also disappear from the screen.
     pub fn notices(&self) -> Result<Vec<Notice>> {
         self.store().notices()
@@ -168,13 +192,22 @@ impl Engine {
         })
     }
 
+    /// Archives several conversations, which one undo brings back.
+    pub fn archive_all(&self, conversations: &[(i64, String)]) -> Result<Undo> {
+        let mut all = Undo { updates: Vec::new() };
+        for (account, thread) in conversations {
+            all.updates.extend(self.archive(*account, thread)?.updates);
+        }
+        Ok(all)
+    }
+
     pub fn delete(&self, account: i64, thread: &str) -> Result<Undo> {
         let trash = |store: &Store, _| match store.mailbox(account, Role::Trash)? {
             Some(trash) => Ok(EmailUpdate::Mailboxes(vec![trash])),
             None => Err(Error::Protocol("this account has no mailbox for deleted mail".into())),
         };
         let undo = self.move_thread(Role::Inbox, account, thread, trash)?;
-        if undo.updates.is_empty() { self.move_thread(Role::Junk, account, thread, trash) } else { Ok(undo) }
+        if undo.is_empty() { self.move_thread(Role::Junk, account, thread, trash) } else { Ok(undo) }
     }
 
     /// Moves a conversation from the inbox to Junk. The server's filter learns from it.
@@ -192,7 +225,7 @@ impl Engine {
             None => Err(Error::Protocol("this account has no inbox".into())),
         };
         let undo = self.move_thread(Role::Junk, account, thread, inbox)?;
-        if !undo.updates.is_empty() {
+        if !undo.is_empty() {
             return Ok(undo);
         }
         self.move_thread(Role::Inbox, account, thread, |_, to| Ok(EmailUpdate::Spam { spam: false, to }))
@@ -217,13 +250,15 @@ impl Engine {
             updates.push((id, update));
         }
         store.enqueue(account, &updates)?;
-        Ok(Undo { account, updates: undo })
+        Ok(Undo { updates: vec![(account, undo)] })
     }
 
     pub fn undo(&self, undo: &Undo) -> Result<()> {
         let mut store = self.store();
-        let updates: Vec<_> = undo.updates.iter().map(|(id, u)| (self.id_now(undo.account, id), u.clone())).collect();
-        store.enqueue(undo.account, &updates)
+        undo.updates.iter().try_for_each(|(account, updates)| {
+            let updates: Vec<_> = updates.iter().map(|(id, u)| (self.id_now(*account, id), u.clone())).collect();
+            store.enqueue(*account, &updates)
+        })
     }
 
     fn id_now(&self, account: i64, id: &str) -> String {
@@ -510,12 +545,33 @@ impl Engine {
             }
         }
         let first = state.cursor.is_none();
-        if !first && state.complete {
-            return Ok(false);
+        let mailbox = |role: Role| mailboxes.iter().find(|m| m.role.as_deref() == Some(role.as_str()));
+        let mut more = false;
+        if first || !state.complete {
+            let inbox = mailbox(Role::Inbox).ok_or_else(|| Error::Protocol("this account has no inbox".into()))?;
+            more = self.load_page(account, &remote, &inbox.id, if first { None } else { state.oldest }, first, backend)?;
         }
-        let inbox = mailboxes.iter().find(|m| m.role.as_deref() == Some(Role::Inbox.as_str()));
-        let inbox = inbox.ok_or_else(|| Error::Protocol("this account has no inbox".into()))?;
-        self.load_page(account, &remote, &inbox.id, if first { None } else { state.oldest }, first, backend)
+        more |= self.sort_older(account, &remote, backend)?;
+        let sent_to_read = self.store().sync_state(account)?.sent_to_read;
+        if let Some(sent) = mailbox(Role::Sent).filter(|_| sent_to_read > 0) {
+            let written = match backend.written(&remote, &sent.id, sent_to_read) {
+                Err(Error::Protocol(_)) => Vec::new(), // sorting only gets a little worse
+                other => other?,
+            };
+            self.store().save_written(account, &written)?;
+        }
+        Ok(more)
+    }
+
+    /// Asks again about mail stored before there were groups. Until then it counts as Primary.
+    /// Returns true while there is more of it.
+    fn sort_older(&self, account: i64, remote: &str, backend: &dyn Backend) -> Result<bool> {
+        let unsorted = self.store().unsorted(account, 5 * PAGE)?;
+        if !unsorted.is_empty() {
+            let emails = backend.emails(remote, &unsorted)?;
+            self.store().save_sorted(account, &unsorted, &emails)?;
+        }
+        Ok(unsorted.len() == 5 * PAGE)
     }
 
     fn load_page(

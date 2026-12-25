@@ -10,6 +10,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -26,6 +27,7 @@ import dev.hadenfeldt.hauspost.ui.ComposeScreen
 import dev.hadenfeldt.hauspost.ui.ConversationScreen
 import dev.hadenfeldt.hauspost.ui.DraftsScreen
 import dev.hadenfeldt.hauspost.ui.Drawer
+import dev.hadenfeldt.hauspost.ui.GroupScreen
 import dev.hadenfeldt.hauspost.ui.HauspostTheme
 import dev.hadenfeldt.hauspost.ui.InboxScreen
 import dev.hadenfeldt.hauspost.ui.LocalPalette
@@ -44,6 +46,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import uniffi.hauspost.Account
+import uniffi.hauspost.Category
 import uniffi.hauspost.Draft
 import uniffi.hauspost.FoundAccount
 import uniffi.hauspost.InboxRow
@@ -51,6 +54,7 @@ import uniffi.hauspost.MailException
 import uniffi.hauspost.Message
 import uniffi.hauspost.NoHandle
 import uniffi.hauspost.Sender
+import uniffi.hauspost.Sorting
 import uniffi.hauspost.Undo
 import java.time.LocalDate
 import java.time.LocalTime
@@ -111,11 +115,78 @@ class ScreensTest {
 
     @Composable
     private fun Inbox(state: UiState, onOpen: (InboxRow) -> Unit = {}, onSwipe: (InboxRow, Swipe, Boolean) -> Unit = { _, _, _ -> }, onCompose: () -> Unit = {}) =
-        InboxScreen(state, {}, {}, {}, {}, onOpen, onSwipe, {}, onCompose, {})
+        InboxScreen(state, {}, {}, {}, {}, onOpen, onSwipe, {}, {}, onCompose, {})
 
     @Test fun inboxDark() = show("inbox-dark") { Inbox(inbox) }
 
     @Test fun inboxLight() = show("inbox-light", dark = false) { Inbox(inbox) }
+
+    private val updates = listOf(
+        row(home, "Parcel Post", "Your parcel arrives today", "Between 13:00 and 15:00. You can still choose another day.", at("09:30")),
+        row(studio, "Northlight Bank", "Your statement for November", "It is ready in your online mailbox.", at("07:12")),
+        row(home, "Allotment list", "[garden] Water is off from Monday", "Please empty the pipes in the shed before the first frost.", at("18:03", 1), n = 3),
+    )
+    private val sorted = inbox.copy(groups = mapOf(Category.UPDATES to 3, Category.PROMOTIONS to 12), group = Category.UPDATES, grouped = updates)
+
+    @Test fun groupsDark() = show("groups-dark") { Inbox(sorted) }
+
+    @Test fun groupsLight() = show("groups-light", dark = false) { Inbox(sorted) }
+
+    @Test fun onlyGroupsNew() = show("groups-nothing-in-primary") { Inbox(sorted.copy(new = emptyList(), seen = emptyList(), counts = emptyMap())) }
+
+    @Composable
+    private fun Group(did: (String) -> Unit = {}) = GroupScreen(
+        sorted, Category.UPDATES, {}, { did("open ${it.sender}") }, { row, swipe, seen -> did("$swipe ${row.sender} $seen") }, { did("read") }, { did("archive") },
+    )
+
+    @Test fun groupDark() = show("group-updates-dark") { Group() }
+
+    @Test fun groupLight() = show("group-updates-light", dark = false) {
+        Group()
+        Box(Modifier.fillMaxSize()) { ToastBar(Toast.Moved(Move.Archived, Undo(NoHandle), 12), {}, {}, Modifier.align(Alignment.BottomCenter)) }
+    }
+
+    @Test
+    @Config(qualifiers = "w390dp-h844dp-xhdpi", fontScale = 1.6f)
+    fun groupWithLargeText() = show("group-updates-large-text") { Group() }
+
+    @Test fun groupActions() {
+        val did = mutableListOf<String>()
+        compose.setContent { HauspostTheme { Group { did += it } } }
+        compose.onNodeWithText("Parcel", substring = true).performTouchInput { swipeRight() }
+        compose.onNodeWithText("Northlight", substring = true).performClick()
+        compose.onNodeWithText("Mark all read").performClick()
+        compose.onNodeWithText("Archive all").performClick()
+        compose.waitForIdle()
+        assertEquals(listOf("Archive Parcel Post false", "open Northlight Bank", "read", "archive"), did)
+    }
+
+    @Test fun groupLinesOpenTheGroup() {
+        var opened: Category? = null
+        compose.setContent { HauspostTheme { InboxScreen(sorted, {}, {}, {}, {}, {}, { _, _, _ -> }, {}, { opened = it }, {}, {}) } }
+        compose.onNodeWithText("Promotions").performClick()
+        assertEquals(Category.PROMOTIONS, opened)
+    }
+
+    private val parcel = conversation.copy(
+        subject = "Your parcel arrives today", sorting = Sorting(Category.UPDATES, "service@parcel.example", null),
+        messages = listOf(conversation.messages.last().copy(sender = "Parcel Post", address = "service@parcel.example", text = "Between 13:00 and 15:00.", toOthers = false)),
+    )
+
+    @Test fun sortedConversation() = show("conversation-sorted-dark") { ConversationScreen(parcel, home, {}, {}, {}, {}, {}, {}, {}) }
+
+    @Test fun sortedConversationLight() = show("conversation-sorted-light", dark = false) { ConversationScreen(parcel, home, {}, {}, {}, {}, {}, {}, {}) }
+
+    @Test fun choosingAGroupForASender() {
+        val chosen = mutableListOf<Category?>()
+        compose.setContent { HauspostTheme(true) { ConversationScreen(parcel, home, {}, {}, {}, {}, {}, {}, { chosen += it }) } }
+        compose.onNodeWithText("Updates").performClick()
+        compose.onNode(isDialog()).captureRoboImage("build/screens/sorting-choice-dark.png")
+        compose.onNodeWithText("Primary").performClick()
+        compose.onNodeWithText("Updates").performClick()
+        compose.onNodeWithText("Decide automatically").performClick()
+        assertEquals(listOf(Category.PRIMARY, null), chosen)
+    }
 
     @Test fun nothingNew() = show("nothing-new") {
         val toast = Toast.Moved(Move.Archived, Undo(NoHandle))
@@ -127,9 +198,9 @@ class ScreensTest {
     @Config(qualifiers = "w390dp-h844dp-xhdpi", fontScale = 1.6f)
     fun inboxWithLargeText() = show("inbox-large-text") { Inbox(inbox) }
 
-    @Test fun conversationDark() = show("conversation-dark") { ConversationScreen(conversation, home, {}, {}, {}, {}, {}, {}) }
+    @Test fun conversationDark() = show("conversation-dark") { ConversationScreen(conversation, home, {}, {}, {}, {}, {}, {}, {}) }
 
-    @Test fun conversationLight() = show("conversation-light", dark = false) { ConversationScreen(conversation, home, {}, {}, {}, {}, {}, {}) }
+    @Test fun conversationLight() = show("conversation-light", dark = false) { ConversationScreen(conversation, home, {}, {}, {}, {}, {}, {}, {}) }
 
     @Test fun drawer() = show("drawer") { Drawer(inbox.accounts, null, 3, 2, {}, {}, {}, {}, {}, {}) }
 
@@ -191,11 +262,11 @@ class ScreensTest {
     }
 
     @Test fun notifications() = show("notifications") {
-        NotificationsScreen(Delivery.Regular, inbox.accounts, true, false, {}, {}, {}, {}, {})
+        NotificationsScreen(Delivery.Regular, inbox.accounts, true, false, true, {}, {}, {}, {}, {}, {})
     }
 
     @Test fun notificationsRestricted() = show("notifications-restricted", dark = false) {
-        NotificationsScreen(Delivery.Instant, inbox.accounts, true, false, {}, {}, {}, {}, {})
+        NotificationsScreen(Delivery.Instant, inbox.accounts, true, false, true, {}, {}, {}, {}, {}, {})
     }
 
     private val prize = row(studio, "Prize Office", "You have been selected", "Claim your reward before midnight today.", at("08:10"), spam = true)
@@ -205,10 +276,10 @@ class ScreensTest {
     }
 
     @Test fun possibleSpamOpen() = show("conversation-possible-spam", dark = false) {
-        ConversationScreen(conversation.copy(messages = conversation.messages.map { it.copy(possibleSpam = true) }), home, {}, {}, {}, {}, {}, {})
+        ConversationScreen(conversation.copy(messages = conversation.messages.map { it.copy(possibleSpam = true) }), home, {}, {}, {}, {}, {}, {}, {})
     }
 
-    @Test fun spamOpen() = show("conversation-spam") { ConversationScreen(conversation.copy(spam = true), home, {}, null, {}, {}, {}, {}) }
+    @Test fun spamOpen() = show("conversation-spam") { ConversationScreen(conversation.copy(spam = true), home, {}, null, {}, {}, {}, {}, {}) }
 
     @Test fun spam() = show("spam") { SpamScreen(inbox, listOf(prize) + seen, {}, {}) }
 
@@ -311,8 +382,9 @@ class ScreensTest {
         compose.setContent { HauspostTheme { AccountScreen(studio, {}, { saved = it }, {}) } }
         compose.onNodeWithText("Name").performTextReplacement("  Büro ")
         compose.onNodeWithText("Show in All").performClick()
+        compose.onNodeWithText("Sort new mail").performClick()
         compose.onNodeWithText("Save").performClick()
-        assertEquals(studio.copy(name = "Büro", inUnified = !studio.inUnified), saved)
+        assertEquals(studio.copy(name = "Büro", inUnified = !studio.inUnified, sorting = false), saved)
     }
 
     @Test fun swipesAndTapsDoWhatTheySay() {

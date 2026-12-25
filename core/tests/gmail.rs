@@ -125,6 +125,8 @@ impl Gmail {
                     }
                     let uids: Vec<_> = s.mail.iter().filter(|m| shows(m, &folder)).filter(|m| match (words[2], *words.get(3).unwrap_or(&"")) {
                         ("X-GM-RAW", _) => { assert_eq!(what, "X-GM-RAW \"in:inbox\""); shows(m, "INBOX") }
+                        // The tab a message is in, written into it by the test.
+                        ("UID", set) if words.len() > 4 => in_set(m.uid, set) && m.raw.lines().find_map(|l| l.strip_prefix("Tab: ")).is_some_and(|tab| what.contains(&format!("category:{tab}"))),
                         ("X-GM-MSGID", id) => m.msgid.to_string() == id,
                         ("X-GM-THRID", id) => m.thrid.to_string() == id,
                         ("UID", set) => in_set(m.uid, set),
@@ -309,6 +311,30 @@ fn archives_deletes_and_brings_back() {
     // No mail was marked for deletion, or stored a second time.
     assert_eq!(gmail.state().mail.len(), 5);
     assert!(!gmail.state().commands.iter().any(|c| c.contains("EXPUNGE") || c.starts_with("CREATE") || c.starts_with("APPEND")));
+}
+
+#[test]
+fn takes_over_the_tabs() {
+    let gmail = Gmail::start();
+    let shop = "List-Unsubscribe: <https://shop.example/u>\r\n";
+    for (n, (subject, more)) in [
+        ("person", "Tab: primary\r\n".into()),
+        ("offer", "Tab: promotions\r\n".into()), // nothing else would tell
+        ("network", "Tab: social\r\n".into()),
+        ("list", format!("Tab: primary\r\n{shop}")),
+        ("newsletter", shop.to_string()), // Google says nothing, so the headers decide
+    ].into_iter().enumerate() {
+        gmail.receive(ALL, &["\\Inbox"], 100 + n as u64, n as u32, raw(subject, &more).replace("nora@", &format!("{subject}@")));
+    }
+    gmail.receive(ALL, &["\\Inbox"], 200, 9, raw("late offer", "Tab: promotions\r\n").replace("nora@", "friend@"));
+    let (engine, a, server) = start(&gmail);
+    let group = |section| engine.inbox(None, section, 0, 9).unwrap().into_iter().map(|r| r.subject).collect::<Vec<_>>();
+    assert_eq!(group(Section::New), ["list", "person"]);
+    assert_eq!((group(Section::Updates), group(Section::Promotions)), (vec!["network".into()], vec!["late offer".into(), "newsletter".into(), "offer".into()]));
+    // Whoever the user writes to counts as a person.
+    gmail.receive(ALL, &["\\Sent"], 300, 10, "From: me@gmail.com\r\nTo: x@example.net\r\nCc: Friend <friend@example.net>\r\nSubject: hi\r\n\r\nx\r\n".into());
+    engine.sync(a, &server).unwrap();
+    assert_eq!(group(Section::New), ["late offer", "list", "person"]);
 }
 
 #[test]

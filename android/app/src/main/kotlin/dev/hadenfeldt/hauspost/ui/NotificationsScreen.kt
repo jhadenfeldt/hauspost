@@ -3,6 +3,7 @@ package dev.hadenfeldt.hauspost.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -37,10 +38,12 @@ fun NotificationsScreen(
     allowed: Boolean,
     /** Android lets the app keep its connection while the phone sleeps. */
     unrestricted: Boolean,
+    onlyPrimary: Boolean,
     onBack: () -> Unit,
     onChoose: (Delivery) -> Unit,
     onAllow: () -> Unit,
     onUnrestrict: () -> Unit,
+    onOnlyPrimary: (Boolean) -> Unit,
     onAccount: (Account) -> Unit,
 ) = Column(Modifier.fillMaxSize().systemBarsPadding()) {
     val palette = LocalPalette.current
@@ -58,6 +61,11 @@ fun NotificationsScreen(
             Choice(R.string.never, R.string.never_text, delivery == Delivery.Off) { onChoose(Delivery.Off) }
         }
         if (delivery != Delivery.Off) {
+            if (accounts.any { it.sorting }) {
+                Box(Modifier.padding(horizontal = 16.dp)) {
+                    SwitchRow(stringResource(R.string.only_primary), stringResource(R.string.only_primary_text), onlyPrimary, onOnlyPrimary)
+                }
+            }
             Heading(R.string.sound_by_account)
             accounts.forEach { account ->
                 Row(
