@@ -1,0 +1,364 @@
+//! Gmail's own ways, on a stand-in for its servers. It answers as described in
+//! https://developers.google.com/workspace/gmail/imap/imap-extensions
+
+use hauspost_core::*;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use url::Url;
+
+const ALL: &str = "[Gmail]/Alle Nachrichten";
+const SENT: &str = "[Gmail]/Gesendet";
+const SPAM: &str = "[Gmail]/Spam";
+const TRASH: &str = "[Gmail]/Papierkorb";
+const PASSWORD: &str = "abcdefghijklmnop";
+
+#[derive(Clone, Debug)]
+struct Mail {
+    folder: &'static str, // All Mail, Spam or Trash
+    uid: u32,
+    msgid: u64,
+    thrid: u64,
+    labels: Vec<String>,
+    seen: bool,
+    minute: u32,
+    raw: String,
+}
+
+struct State {
+    mail: Vec<Mail>,
+    next_uid: u32,
+    commands: Vec<String>,
+    /// How many searches for a moved message fail before it can be found.
+    slow: u32,
+    refuse_smtp_login: bool,
+    /// Accepts this many more messages and drops the connection without saying so.
+    drop_after_data: u32,
+}
+
+#[derive(Clone)]
+struct Gmail(Arc<Mutex<State>>, Url);
+
+fn raw(subject: &str, more: &str) -> String {
+    format!("From: Nora <nora@example.net>\r\nTo: me@gmail.com\r\nSubject: {subject}\r\nMessage-ID: <{subject}@example.net>\r\n{more}\r\nText of {subject}\r\n")
+}
+
+impl Gmail {
+    fn start() -> Self {
+        let imap = TcpListener::bind("127.0.0.1:0").unwrap();
+        let smtp = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = |l: &TcpListener| l.local_addr().unwrap().port();
+        let url = format!("imap://127.0.0.1:{}/?smtp=smtp%3A%2F%2F127.0.0.1%3A{}", port(&imap), port(&smtp));
+        let state = State { mail: vec![], next_uid: 10, commands: vec![], slow: 0, refuse_smtp_login: false, drop_after_data: 0 };
+        let me = Gmail(Arc::new(Mutex::new(state)), Url::parse(&url).unwrap());
+        for (listener, serve) in [(imap, Self::imap as fn(&Self, TcpStream) -> std::io::Result<()>), (smtp, Self::smtp)] {
+            let me = me.clone();
+            std::thread::spawn(move || for stream in listener.incoming() {
+                let me = me.clone();
+                std::thread::spawn(move || serve(&me, stream.unwrap()));
+            });
+        }
+        me
+    }
+    fn state(&self) -> std::sync::MutexGuard<'_, State> {
+        self.0.lock().unwrap()
+    }
+    fn receive(&self, folder: &'static str, labels: &[&str], thrid: u64, minute: u32, raw: String) {
+        let mut s = self.state();
+        let uid = s.next_uid;
+        s.next_uid += 1;
+        let labels = labels.iter().map(|l| l.to_string()).collect();
+        s.mail.push(Mail { folder, uid, msgid: 1_800_000_000_000_000_000 + u64::from(uid), thrid, labels, seen: false, minute, raw });
+    }
+    fn find(&self, subject: &str) -> Mail {
+        self.state().mail.iter().find(|m| m.raw.contains(&format!("Subject: {subject}\r"))).unwrap().clone()
+    }
+
+    fn imap(&self, stream: TcpStream) -> std::io::Result<()> {
+        let mut out = stream.try_clone()?;
+        let mut lines = BufReader::new(stream);
+        let mut folder = String::new();
+        write!(out, "* OK Gimap ready for requests from 127.0.0.1\r\n")?;
+        loop {
+            let mut line = String::new();
+            if lines.read_line(&mut line)? == 0 {
+                return Ok(());
+            }
+            let (tag, command) = line.trim_end().split_once(' ').unwrap();
+            let mut s = self.state();
+            s.commands.push(command.into());
+            let words: Vec<&str> = command.split(' ').collect();
+            // "[Gmail]/Spam" is the same mail everywhere, and the inbox is All Mail with a label.
+            let shows = |m: &Mail, folder: &str| match folder {
+                "INBOX" => m.folder == ALL && m.labels.iter().any(|l| l == "\\Inbox"),
+                SENT => m.folder == ALL && m.labels.iter().any(|l| l == "\\Sent"),
+                _ => m.folder == folder,
+            };
+            match (words[0], *words.get(1).unwrap_or(&"")) {
+                ("CAPABILITY", _) => write!(out, "* CAPABILITY IMAP4rev1 UNSELECT IDLE NAMESPACE QUOTA ID XLIST CHILDREN X-GM-EXT-1 XYZZY SASL-IR AUTH=XOAUTH2 AUTH=PLAIN AUTH=PLAIN-CLIENTTOKEN AUTH=OAUTHBEARER\r\n{tag} OK Thats all she wrote!\r\n")?,
+                ("AUTHENTICATE", _) => {
+                    use base64::Engine as _;
+                    let login = base64::engine::general_purpose::STANDARD.encode(format!("\0me@gmail.com\0{PASSWORD}"));
+                    if words[2] != login {
+                        write!(out, "* NO [WEBALERT https://accounts.google.com/x] Web login required.\r\n{tag} NO [ALERT] Application-specific password required: https://support.google.com/accounts/answer/185833 (Failure)\r\n")?;
+                        continue;
+                    }
+                    write!(out, "* CAPABILITY IMAP4rev1 UNSELECT IDLE NAMESPACE QUOTA ID XLIST CHILDREN X-GM-EXT-1 UIDPLUS COMPRESS=DEFLATE ENABLE MOVE CONDSTORE ESEARCH UTF8=ACCEPT LIST-EXTENDED LIST-STATUS LITERAL- SPECIAL-USE APPENDLIMIT=35651584\r\n{tag} OK me@gmail.com authenticated (Success)\r\n")?;
+                }
+                ("NOOP", _) => write!(out, "{tag} OK Success\r\n")?,
+                ("LIST", _) => write!(out, "* LIST (\\HasNoChildren) \"/\" \"INBOX\"\r\n* LIST (\\HasNoChildren) \"/\" \"Reisen & Meer\"\r\n* LIST (\\HasChildren \\Noselect) \"/\" \"[Gmail]\"\r\n\
+                    * LIST (\\All \\HasNoChildren) \"/\" \"{ALL}\"\r\n* LIST (\\Drafts \\HasNoChildren) \"/\" \"[Gmail]/Entw&APw-rfe\"\r\n* LIST (\\HasNoChildren \\Sent) \"/\" \"{SENT}\"\r\n\
+                    * LIST (\\HasNoChildren \\Junk) \"/\" \"{SPAM}\"\r\n* LIST (\\Flagged \\HasNoChildren) \"/\" \"[Gmail]/Markiert\"\r\n* LIST (\\HasNoChildren \\Trash) \"/\" \"{TRASH}\"\r\n{tag} OK Success\r\n")?,
+                ("SELECT", _) => {
+                    folder = command.split('"').nth(1).unwrap().into();
+                    let count = s.mail.iter().filter(|m| shows(m, &folder)).count();
+                    write!(out, "* FLAGS (\\Answered \\Flagged \\Draft \\Deleted \\Seen)\r\n* OK [PERMANENTFLAGS (\\Answered \\Flagged \\Draft \\Deleted \\Seen \\*)] Flags permitted.\r\n\
+                        * OK [UIDVALIDITY 11] UIDs valid.\r\n* {count} EXISTS\r\n* 0 RECENT\r\n* OK [UIDNEXT {}] Predicted next UID.\r\n* OK [HIGHESTMODSEQ {}]\r\n{tag} OK [READ-WRITE] {folder} selected. (Success)\r\n", s.next_uid, s.commands.len())?;
+                }
+                ("UID", "SEARCH") => {
+                    let what = words[2..].join(" ");
+                    if what.starts_with("X-GM-MSGID") && s.slow > 0 {
+                        s.slow -= 1;
+                        write!(out, "* SEARCH\r\n{tag} OK SEARCH completed (Success)\r\n")?;
+                        continue;
+                    }
+                    let uids: Vec<_> = s.mail.iter().filter(|m| shows(m, &folder)).filter(|m| match (words[2], *words.get(3).unwrap_or(&"")) {
+                        ("X-GM-RAW", _) => { assert_eq!(what, "X-GM-RAW \"in:inbox\""); shows(m, "INBOX") }
+                        ("X-GM-MSGID", id) => m.msgid.to_string() == id,
+                        ("X-GM-THRID", id) => m.thrid.to_string() == id,
+                        ("UID", set) => in_set(m.uid, set),
+                        ("UNDELETED", _) => true,
+                        _ => panic!("{what}"),
+                    }).map(|m| format!(" {}", m.uid)).collect();
+                    write!(out, "* SEARCH{}\r\n{tag} OK SEARCH completed (Success)\r\n", uids.concat())?;
+                }
+                ("UID" | "FETCH", _) if command.contains("FETCH ") => {
+                    let set = words[if words[0] == "UID" { 2 } else { 1 }];
+                    let here: Vec<_> = s.mail.iter().filter(|m| shows(m, &folder)).collect();
+                    for (n, m) in here.iter().enumerate().filter(|(n, m)| if words[0] == "UID" { in_set(m.uid, set) } else { n + 1 == here.len() || (set != "*" && in_set(*n as u32 + 1, set)) }) {
+                        let labels: Vec<_> = m.labels.iter().filter(|l| !shows(m, "INBOX") || folder != "INBOX" || *l != "\\Inbox")
+                            .map(|l| if l.contains(['\\', ' ']) { format!("\"{}\"", l.replace('\\', "\\\\")) } else { l.clone() }).collect();
+                        let (head, text) = m.raw.split_once("\r\n\r\n").unwrap();
+                        let mut answer = format!("* {} FETCH (X-GM-THRID {} X-GM-MSGID {} X-GM-LABELS ({}) UID {} INTERNALDATE \"01-Jan-2026 10:{:02}:00 +0000\" FLAGS ({})",
+                            n + 1, m.thrid, m.msgid, labels.join(" "), m.uid, m.minute, if m.seen { "\\Seen" } else { "" });
+                        if command.contains("BODYSTRUCTURE") {
+                            answer += &format!(" BODYSTRUCTURE (\"TEXT\" \"PLAIN\" (\"CHARSET\" \"UTF-8\") NIL NIL \"7BIT\" {} 1 NIL NIL NIL)", text.len());
+                        }
+                        if let Some(at) = command.find("BODY.PEEK[HEADER.FIELDS (") {
+                            let name = &command[at + 10..at + command[at..].find(']').unwrap()];
+                            answer += &format!(" BODY[{name}] {{{}}}\r\n{head}\r\n\r\n", head.len() + 4);
+                        }
+                        if command.contains("BODY.PEEK[1]<0.") {
+                            answer += &format!(" BODY[1]<0> {{{}}}\r\n{text}", text.len());
+                        }
+                        write!(out, "{answer})\r\n")?;
+                    }
+                    write!(out, "{tag} OK Success\r\n")?;
+                }
+                ("UID", "STORE") => {
+                    let set = words[2].to_string();
+                    for m in s.mail.iter_mut().filter(|m| shows(m, &folder) && in_set(m.uid, &set)) {
+                        match words[3..].join(" ").as_str() {
+                            "+FLAGS.SILENT (\\Seen)" => m.seen = true,
+                            "-FLAGS.SILENT (\\Seen)" => m.seen = false,
+                            "+FLAGS.SILENT (\\Answered)" => m.labels.push("answered".into()), // easy to look for
+                            "+X-GM-LABELS (\\Inbox)" => m.labels.push("\\Inbox".into()),
+                            "-X-GM-LABELS (\\Inbox)" => m.labels.retain(|l| l != "\\Inbox"),
+                            other => panic!("{other}"),
+                        }
+                    }
+                    write!(out, "{tag} OK Success\r\n")?;
+                }
+                ("UID", "MOVE") => {
+                    let set = words[2].to_string();
+                    let to = command.split('"').nth(1).unwrap();
+                    let State { mail, next_uid, .. } = &mut *s;
+                    let (mut old, mut new) = (vec![], vec![]);
+                    for m in mail.iter_mut().filter(|m| shows(m, &folder) && in_set(m.uid, &set)) {
+                        old.push(m.uid.to_string());
+                        new.push(next_uid.to_string());
+                        m.folder = [TRASH, SPAM].into_iter().find(|f| *f == to).unwrap_or(ALL);
+                        m.labels.retain(|l| l != "\\Inbox");
+                        if to == "INBOX" {
+                            m.labels.push("\\Inbox".into());
+                        }
+                        // The number in the inbox is another one than in All Mail.
+                        m.uid = *next_uid + u32::from(to == "INBOX");
+                        *next_uid += 2;
+                    }
+                    write!(out, "* OK [COPYUID 11 {} {}]\r\n{tag} OK (Success)\r\n", old.join(","), new.join(","))?;
+                }
+                _ => panic!("{command}"),
+            }
+        }
+    }
+
+    fn smtp(&self, stream: TcpStream) -> std::io::Result<()> {
+        let mut out = stream.try_clone()?;
+        let mut lines = BufReader::new(stream);
+        write!(out, "220 smtp.gmail.com ESMTP - gsmtp\r\n")?;
+        loop {
+            let mut line = String::new();
+            if lines.read_line(&mut line)? == 0 {
+                return Ok(());
+            }
+            let answer = match line.split(' ').next().unwrap().trim_end() {
+                "EHLO" => "250-smtp.gmail.com at your service\r\n250-SIZE 35882577\r\n250-8BITMIME\r\n250-AUTH LOGIN PLAIN XOAUTH2\r\n250 SMTPUTF8",
+                "AUTH" if self.state().refuse_smtp_login => "535-5.7.8 Username and Password not accepted.\r\n535 5.7.8 https://support.google.com/mail/?p=BadCredentials - gsmtp",
+                "AUTH" => "235 2.7.0 Accepted",
+                "DATA" => {
+                    write!(out, "354 Go ahead\r\n")?;
+                    let mut raw = Vec::new();
+                    while !raw.ends_with(b"\r\n.\r\n") {
+                        let mut byte = [0];
+                        lines.read_exact(&mut byte)?;
+                        raw.push(byte[0]);
+                    }
+                    raw.truncate(raw.len() - 3);
+                    self.receive(ALL, &["\\Sent"], 500, 50, String::from_utf8(raw).unwrap());
+                    let mut s = self.state();
+                    if s.drop_after_data > 0 {
+                        s.drop_after_data -= 1;
+                        return Ok(());
+                    }
+                    "250 2.0.0 OK - gsmtp"
+                }
+                "QUIT" => "221 closing",
+                _ => "250 2.1.0 OK",
+            };
+            write!(out, "{answer}\r\n")?;
+        }
+    }
+}
+
+fn in_set(uid: u32, set: &str) -> bool {
+    set.split(',').any(|run| {
+        let (first, last) = run.split_once(':').unwrap_or((run, run));
+        uid >= first.parse().unwrap() && uid <= last.parse().unwrap_or(u32::MAX)
+    })
+}
+
+fn start(gmail: &Gmail) -> (Engine, i64, ImapBackend) {
+    let server = ImapBackend::connect(&gmail.1, "me@gmail.com", PASSWORD).unwrap();
+    let engine = Engine::in_memory().unwrap();
+    let account = engine.add_account(gmail.1.as_str(), "me@gmail.com", &server.accounts()[0]).unwrap();
+    while engine.sync(account, &server).unwrap() {}
+    (engine, account, server)
+}
+
+fn subjects(engine: &Engine) -> Vec<String> {
+    engine.inbox(None, Section::New, 0, 99).unwrap().into_iter().map(|r| r.subject).collect()
+}
+
+fn thread(engine: &Engine, subject: &str) -> String {
+    let rows = engine.inbox(None, Section::New, 0, 99).unwrap().into_iter().chain(engine.spam(None).unwrap());
+    rows.into_iter().find(|r| r.subject == subject).unwrap().thread
+}
+
+#[test]
+fn a_normal_password_is_refused_and_sending_is_checked_too() {
+    let gmail = Gmail::start();
+    let sign_in = |password: &str| ImapBackend::connect(&gmail.1, "me@gmail.com", password);
+    assert!(matches!(sign_in("secret").err(), Some(Error::AuthFailed)));
+    assert_eq!(find_server("me@example.org", Some(gmail.1.as_str())).unwrap(), gmail.1); // typed in full
+    let server = sign_in(PASSWORD).unwrap();
+    server.check_sending().unwrap();
+    gmail.state().refuse_smtp_login = true;
+    assert!(matches!(server.check_sending(), Err(Error::AuthFailed)));
+}
+
+#[test]
+fn archives_deletes_and_brings_back() {
+    let gmail = Gmail::start();
+    for (n, subject) in ["one", "two", "three"].into_iter().enumerate() {
+        gmail.receive(ALL, &["\\Inbox", "\\Important", "Reisen & Meer"], 100 + n as u64, n as u32, raw(subject, ""));
+    }
+    gmail.receive(ALL, &["\\Important"], 103, 9, raw("archived before", ""));
+    gmail.receive(SPAM, &[], 104, 9, raw("junk", "X-Spam-Status: Yes\r\n"));
+    let (engine, a, server) = start(&gmail);
+    assert_eq!(subjects(&engine), ["three", "two", "one"]);
+    engine.load_spam(a, &server).unwrap();
+    assert_eq!(engine.spam(None).unwrap()[0].subject, "junk");
+
+    let archived = engine.archive(a, &thread(&engine, "one")).unwrap();
+    let deleted = engine.delete(a, &thread(&engine, "two")).unwrap();
+    let spam = engine.mark_spam(a, &thread(&engine, "three")).unwrap();
+    gmail.state().slow = 2; // the new place takes a moment
+    engine.sync(a, &server).unwrap();
+    assert!(!engine.has_unsent_actions(a).unwrap() && subjects(&engine).is_empty());
+    let place = |subject: &str| { let m = gmail.find(subject); (m.folder, m.labels) };
+    let labels = |l: &[&str]| l.iter().map(|l| l.to_string()).collect::<Vec<_>>();
+    assert_eq!(place("one"), (ALL, labels(&["\\Important", "Reisen & Meer"])));
+    assert_eq!((place("two").0, place("three").0), (TRASH, SPAM));
+    assert_eq!(engine.spam(None).unwrap().len(), 2);
+
+    for undo in [&archived, &deleted, &spam] {
+        engine.undo(undo).unwrap();
+    }
+    engine.mark_not_spam(a, &thread(&engine, "junk")).unwrap();
+    for _ in 0..2 {
+        engine.sync(a, &server).unwrap();
+        assert_eq!(subjects(&engine), ["junk", "three", "two", "one"]);
+        assert!(engine.spam(None).unwrap().is_empty());
+        assert!(!engine.has_unsent_actions(a).unwrap());
+    }
+    for subject in ["one", "two", "three", "junk"] {
+        assert!(place(subject).0 == ALL && place(subject).1.contains(&"\\Inbox".to_string()), "{subject}");
+    }
+    // No mail was marked for deletion, or stored a second time.
+    assert_eq!(gmail.state().mail.len(), 5);
+    assert!(!gmail.state().commands.iter().any(|c| c.contains("EXPUNGE") || c.starts_with("CREATE") || c.starts_with("APPEND")));
+}
+
+#[test]
+fn follows_what_happens_elsewhere() {
+    let gmail = Gmail::start();
+    for (n, subject) in ["one", "two", "three", "four"].into_iter().enumerate() {
+        gmail.receive(ALL, &["\\Inbox"], 100 + n as u64, n as u32, raw(subject, ""));
+    }
+    let (engine, a, server) = start(&gmail);
+    gmail.receive(ALL, &["\\Inbox"], 100, 20, raw("answer", ""));
+    gmail.receive(ALL, &[], 200, 21, raw("skips the inbox", ""));
+    {
+        let mut s = gmail.state();
+        s.mail[1].labels.clear(); // archived
+        s.mail[2].folder = TRASH;
+        s.mail[2].uid = 99;
+        s.mail[3].seen = true;
+    }
+    engine.sync(a, &server).unwrap();
+    let rows = engine.inbox(None, Section::New, 0, 9).unwrap();
+    assert_eq!(rows.iter().map(|r| (r.subject.as_str(), r.messages, r.preview.as_str())).collect::<Vec<_>>(), [("answer", 2, "Text of answer")]);
+    assert_eq!(engine.inbox(None, Section::Seen, 0, 9).unwrap()[0].subject, "four");
+    assert_eq!(engine.notices().unwrap().len(), 1);
+    // Back into the inbox, and the conversation is complete.
+    gmail.state().mail[1].labels = vec!["\\Inbox".into()];
+    engine.sync(a, &server).unwrap();
+    assert_eq!(subjects(&engine), ["answer", "two"]);
+    engine.load_conversation(a, &rows[0].thread, &server).unwrap();
+    let messages = engine.conversation(a, &rows[0].thread).unwrap();
+    assert_eq!(messages.iter().map(|m| m.body.clone().unwrap().text.unwrap()).collect::<Vec<_>>(), ["Text of one\r\n", "Text of answer\r\n"]);
+}
+
+#[test]
+fn sends_once_and_leaves_the_copy_to_gmail() {
+    let gmail = Gmail::start();
+    gmail.receive(ALL, &["\\Inbox"], 500, 1, raw("question", ""));
+    gmail.receive(ALL, &["\\Sent"], 501, 2, "From: \"M. E.\" <me@gmail.com>\r\nSubject: old\r\n\r\nx\r\n".into());
+    let (engine, a, server) = start(&gmail);
+    engine.load_conversation(a, "500", &server).unwrap();
+    let mut reply = engine.reply(a, "500", false, |who, _| format!("{who}:")).unwrap();
+    reply.body = "Yes".into();
+    gmail.state().drop_after_data = 1;
+    engine.send_later(&reply, Duration::ZERO).unwrap();
+    assert!(matches!(engine.send_waiting(a, &server), Err(Error::Offline(_))));
+    assert_eq!(engine.drafts().unwrap().len(), 1);
+    engine.send_waiting(a, &server).unwrap();
+    assert!(engine.drafts().unwrap().is_empty());
+    let sent: Vec<_> = gmail.state().mail.iter().filter(|m| m.raw.contains("Yes")).cloned().collect();
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].raw.contains("From: \"M. E.\" <me@gmail.com>") && sent[0].raw.contains("In-Reply-To: <question@example.net>"), "{}", sent[0].raw);
+    engine.sync(a, &server).unwrap();
+    assert_eq!(engine.conversation(a, "500").unwrap().len(), 2);
+}

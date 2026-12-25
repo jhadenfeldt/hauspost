@@ -250,22 +250,62 @@ impl SignIn {
     }
 }
 
+/// A mail server in the settings of another app.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct ImportedServer {
+    pub host: String,
+    pub port: Option<u16>,
+    pub starttls: bool,
+    pub username: String,
+}
+
 /// Finds the mail server for an address, or checks the server the user typed.
 #[uniffi::export]
 pub fn find_server(address: String, server: Option<String>) -> Result<String> {
-    Ok(core::discover(&address, server.as_deref())?.to_string())
+    Ok(core::find_server(&address, server.as_deref())?.to_string())
 }
 
+/// Finds the mail server for an account of another app, which used `incoming` and `outgoing`.
 #[uniffi::export]
-pub fn sign_in(server: String, username: String, password: String) -> Result<Arc<SignIn>> {
-    let backend = connect(&server, &username, &password)?;
-    Ok(Arc::new(SignIn { server, username, password, backend }))
+pub fn find_imported(address: String, incoming: ImportedServer, outgoing: Option<ImportedServer>) -> Result<String> {
+    let place = |s: ImportedServer| core::Place {
+        login: Some(s.username).filter(|u| !u.is_empty() && !u.eq_ignore_ascii_case(&address)),
+        host: s.host,
+        port: s.port,
+        starttls: s.starttls,
+    };
+    Ok(core::find_imported(&address, &place(incoming), outgoing.map(place).as_ref())?.to_string())
 }
 
-fn connect(server: &str, username: &str, password: &str) -> Result<Arc<dyn core::Server>> {
-    let url = url::Url::parse(server).map_err(|e| MailError::Other { detail: e.to_string() })?;
+/// Signs in, and makes sure that sending works too.
+#[uniffi::export]
+pub fn sign_in(address: String, server: String, username: String, password: String) -> Result<Arc<SignIn>> {
+    let mut url = parse(&server)?;
+    let mut username = username;
+    // With IMAP, only the user knows the address. So that is the name, and the login goes along.
+    if is_imap(&url) {
+        url = core::with_login(&url, &address, &username);
+        username = address;
+    }
+    let backend = connect(&url, &username, &password)?;
+    backend.check_sending()?;
+    Ok(Arc::new(SignIn { server: url.to_string(), username, password, backend }))
+}
+
+fn parse(server: &str) -> Result<url::Url> {
+    url::Url::parse(server).map_err(|e| MailError::Other { detail: e.to_string() })
+}
+
+fn is_imap(server: &url::Url) -> bool {
+    server.scheme().starts_with("imap")
+}
+
+fn connect(server: &url::Url, username: &str, password: &str) -> Result<Arc<dyn core::Server>> {
+    if is_imap(server) {
+        return Ok(Arc::new(core::ImapBackend::connect(server, username, password)?));
+    }
     let login = core::Credentials::Basic { username: username.into(), password: password.into() };
-    Ok(Arc::new(core::JmapBackend::connect(&url, &login)?))
+    Ok(Arc::new(core::JmapBackend::connect(server, &login)?))
 }
 
 fn key(server: &str, username: &str) -> String {
@@ -289,7 +329,7 @@ impl Mail {
             return Ok(open.clone());
         }
         let password = self.secrets.load(key.clone()).ok_or(MailError::AuthFailed)?;
-        let backend = connect(&account.session_url, &account.username, &password)?;
+        let backend = connect(&parse(&account.session_url)?, &account.username, &password)?;
         self.connections().insert(key, backend.clone());
         Ok(backend)
     }

@@ -3,6 +3,8 @@
 #   dev/stalwart.sh up     start from scratch and provision test accounts
 #   dev/stalwart.sh down   remove it
 # Accounts (password "hauspost-<name>-pw"): alice, bob, carol @example.org
+# IMAP is at 8993 and SMTP at 8465 (TLS), and at 8143 and 8587 (STARTTLS), with a self-signed
+# certificate for localhost. With another HAUSPOST_STALWART_PORT, these move along with it.
 # Shared mailbox: team@example.org, with alice as a member.
 set -euo pipefail
 
@@ -30,6 +32,9 @@ wait_up() {
   done
   echo "Stalwart did not start; see: docker logs $NAME" >&2; exit 1
 }
+listener() {
+  check "[\"x:NetworkListener/set\",{\"create\":{\"l\":{\"name\":\"$1\",\"protocol\":\"$2\",\"bind\":{\"[::]:$3\":true},\"useTls\":true,\"implicitTls\":false}}},\"0\"]" >/dev/null
+}
 user() {
   check "[\"x:Account/set\",{\"create\":{\"u\":{\"@type\":\"User\",\"name\":\"$1\",\"domainId\":\"$DOMAIN\",\"description\":\"$2\",\"credentials\":{\"0\":{\"@type\":\"Password\",\"secret\":\"hauspost-$1-pw\"}},\"memberGroupIds\":$3}}},\"0\"]" >/dev/null
 }
@@ -39,10 +44,16 @@ case "${1:-up}" in
   up)
     docker rm -fv "$NAME" >/dev/null 2>&1 || true
     docker run -d --name "$NAME" -p "127.0.0.1:$PORT:8080" \
+      -p "127.0.0.1:$((PORT + 913)):993" -p "127.0.0.1:$((PORT + 385)):465" \
+      -p "127.0.0.1:$((PORT + 63)):143" -p "127.0.0.1:$((PORT + 507)):587" \
       -e STALWART_RECOVERY_ADMIN="$ADMIN" -e STALWART_PUBLIC_URL="$BASE" "$IMAGE" >/dev/null
     wait_up
     check '["x:Bootstrap/set",{"update":{"singleton":{"defaultHostname":"mail.example.org","defaultDomain":"example.org","requestTlsCertificate":false,"generateDkimKeys":false,"tracer":{"@type":"Stdout","ansi":false,"multiline":false,"enable":true,"level":"info","lossy":false,"events":{},"eventsPolicy":"exclude"}}}},"0"]' >/dev/null
     docker restart "$NAME" >/dev/null
+    wait_up
+    listener imap imap 143
+    listener submission smtp 587
+    docker restart "$NAME" >/dev/null # to open them
     wait_up
     DOMAIN=$(check '["x:Domain/get",{"properties":["id","name"]},"0"]' | sed -E 's/.*"id":"([^"]+)".*/\1/')
     TEAM=$(check "[\"x:Account/set\",{\"create\":{\"g\":{\"@type\":\"Group\",\"name\":\"team\",\"domainId\":\"$DOMAIN\",\"description\":\"Team\"}}},\"0\"]" | sed -E 's/.*"id":"([^"]+)".*/\1/')
