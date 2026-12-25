@@ -63,6 +63,7 @@ PRAGMA user_version = 1;
 
 /// Steps from each released version to the next. Never change one that has been released.
 const MIGRATIONS: [&str; 1] = ["
+ALTER TABLE email ADD COLUMN possible_spam INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE body ADD COLUMN envelope TEXT; -- null for messages downloaded before this version
 CREATE TABLE identity (
     account INTEGER NOT NULL REFERENCES account ON DELETE CASCADE,
@@ -121,6 +122,7 @@ pub struct InboxRow {
     pub has_attachment: bool,
     /// How many messages of the conversation are in the inbox.
     pub messages: u32,
+    pub possible_spam: bool,
 }
 
 /// One message of an open conversation.
@@ -134,6 +136,7 @@ pub struct Message {
     pub received_at: i64,
     pub seen: bool,
     pub flagged: bool,
+    pub possible_spam: bool,
     /// `None` until it has been downloaded.
     pub body: Option<Body>,
 }
@@ -343,18 +346,19 @@ impl Store {
         Ok(tx.commit()?)
     }
 
-    /// Oldest first. Leaves out drafts and deleted messages.
-    pub fn conversation(&self, account: i64, thread: &str) -> Result<Vec<Message>> {
+    /// Oldest first. Leaves out drafts and deleted messages. Spam is only shown on its own.
+    pub fn conversation(&self, account: i64, thread: &str, spam: bool) -> Result<Vec<Message>> {
         let mut q = self.0.prepare_cached(
             "SELECT e.id, e.from_name, e.from_address, e.subject, e.preview, e.received_at, e.seen, e.flagged,
-                    b.email IS NOT NULL, b.text, b.html, b.envelope
+                    b.email IS NOT NULL, b.text, b.html, b.envelope, e.possible_spam
              FROM email e LEFT JOIN body b ON b.account = e.account AND b.email = e.id
-             WHERE e.account = ? AND e.thread = ? AND NOT EXISTS (
+             WHERE e.account = ?1 AND e.thread = ?2 AND ?3 = EXISTS (
                  SELECT 1 FROM email_mailbox em JOIN mailbox m ON m.account = em.account AND m.id = em.mailbox
-                 WHERE em.account = e.account AND em.email = e.id AND m.role IN ('trash', 'junk', 'drafts'))
+                 WHERE em.account = e.account AND em.email = e.id
+                     AND (m.role = 'junk' OR (NOT ?3 AND m.role IN ('trash', 'drafts'))))
              ORDER BY e.received_at, e.id",
         )?;
-        let rows = q.query_map(params![account, thread], |r| {
+        let rows = q.query_map(params![account, thread, spam], |r| {
             let body = if r.get(8)? { Some(Body { text: r.get(9)?, html: r.get(10)?, envelope: from_json(r, 11)?.unwrap_or_default() }) } else { None };
             Ok(Message {
                 id: r.get(0)?,
@@ -365,6 +369,7 @@ impl Store {
                 received_at: r.get(5)?,
                 seen: r.get(6)?,
                 flagged: r.get(7)?,
+                possible_spam: r.get(12)?,
                 body,
             })
         })?;
@@ -395,16 +400,16 @@ impl Store {
         Ok(())
     }
 
-    /// Messages of a conversation that are in the inbox: id, seen, and mailboxes.
-    pub fn thread_in_inbox(&self, account: i64, thread: &str) -> Result<Vec<(String, bool, Vec<String>)>> {
+    /// Messages of a conversation that are in one mailbox: id, seen, and all their mailboxes.
+    pub fn thread_in(&self, role: Role, account: i64, thread: &str) -> Result<Vec<(String, bool, Vec<String>)>> {
         let mut q = self.0.prepare_cached(
             "SELECT e.id, e.seen FROM email e
              JOIN email_mailbox em ON em.account = e.account AND em.email = e.id
-             JOIN mailbox m ON m.account = em.account AND m.id = em.mailbox AND m.role = 'inbox'
+             JOIN mailbox m ON m.account = em.account AND m.id = em.mailbox AND m.role = ?
              WHERE e.account = ? AND e.thread = ?",
         )?;
         let emails: Vec<(String, bool)> =
-            q.query_map(params![account, thread], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+            q.query_map(params![role.as_str(), account, thread], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
         let mut q = self.0.prepare_cached("SELECT mailbox FROM email_mailbox WHERE account = ? AND email = ?")?;
         emails
             .into_iter()
@@ -420,12 +425,23 @@ impl Store {
     /// While older mail is still loading, the unified inbox stops at the point every
     /// account has reached. Otherwise gaps would fill in above mail already on screen.
     pub fn inbox(&self, account: Option<i64>, section: Section, offset: u32, limit: u32) -> Result<Vec<InboxRow>> {
-        let mut q = self.0.prepare_cached(&format!(
-            "{THREADS} SELECT account, thread, from_name, from_address, subject, preview, received_at,
-                    any_flagged, any_attachment, messages
-             FROM threads WHERE position = 1 AND all_seen = ?2
-             ORDER BY received_at DESC, account, id LIMIT ?3 OFFSET ?4"
-        ))?;
+        self.rows(
+            &format!("{THREADS} SELECT {ROW} FROM threads WHERE position = 1 AND all_seen = ?2
+             ORDER BY received_at DESC, account, id LIMIT ?3 OFFSET ?4"),
+            params![account, section == Section::Seen, limit, offset],
+        )
+    }
+
+    /// Conversations in Junk, of one account or of all of them.
+    pub fn spam(&self, account: Option<i64>, limit: u32) -> Result<Vec<InboxRow>> {
+        self.rows(
+            &format!("WITH {SPAM} SELECT {ROW} FROM threads WHERE position = 1 ORDER BY received_at DESC, account, id LIMIT ?2"),
+            params![account, limit],
+        )
+    }
+
+    fn rows(&self, sql: &str, params: impl rusqlite::Params) -> Result<Vec<InboxRow>> {
+        let mut q = self.0.prepare_cached(sql)?;
         let row = |r: &Row| {
             Ok(InboxRow {
                 account: r.get(0)?,
@@ -438,9 +454,10 @@ impl Store {
                 flagged: r.get(7)?,
                 has_attachment: r.get(8)?,
                 messages: r.get(9)?,
+                possible_spam: r.get(10)?,
             })
         };
-        let rows = q.query_map(params![account, section == Section::Seen, limit, offset], row)?;
+        let rows = q.query_map(params, row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -562,12 +579,30 @@ WITH shown AS (
         min(e.seen) OVER t AS all_seen,
         max(e.flagged) OVER t AS any_flagged,
         max(e.has_attachment) OVER t AS any_attachment,
+        max(e.possible_spam) OVER t AS any_possible_spam,
         count(*) OVER t AS messages
     FROM shown s
     JOIN mailbox m ON m.account = s.id AND m.role = 'inbox'
     JOIN email_mailbox em ON em.account = m.account AND em.mailbox = m.id
     JOIN email e ON e.account = em.account AND e.id = em.email
     WHERE e.received_at >= coalesce((SELECT max(oldest) FROM shown WHERE NOT complete), e.received_at)
+    WINDOW t AS (PARTITION BY e.account, e.thread)
+)";
+
+const ROW: &str = "account, thread, from_name, from_address, subject, preview, received_at,
+    any_flagged, any_attachment, messages, any_possible_spam";
+
+const SPAM: &str = "threads AS (
+    SELECT e.*,
+        row_number() OVER (PARTITION BY e.account, e.thread ORDER BY e.received_at DESC, e.id) AS position,
+        max(e.flagged) OVER t AS any_flagged,
+        max(e.has_attachment) OVER t AS any_attachment,
+        1 AS any_possible_spam,
+        count(*) OVER t AS messages
+    FROM mailbox m
+    JOIN email_mailbox em ON em.account = m.account AND em.mailbox = m.id
+    JOIN email e ON e.account = em.account AND e.id = em.email
+    WHERE m.role = 'junk' AND (?1 IS NULL OR m.account = ?1)
     WINDOW t AS (PARTITION BY e.account, e.thread)
 )";
 
@@ -596,13 +631,14 @@ fn pending(db: &Connection, account: i64, email: Option<&str>) -> Result<Vec<Pen
 fn save_emails(db: &Connection, account: i64, emails: &[Email]) -> Result<()> {
     let mut insert = db.prepare_cached(
         "INSERT INTO email (account, id, thread, from_name, from_address, subject, preview,
-            received_at, seen, flagged, has_attachment) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT DO UPDATE SET thread = excluded.thread, seen = excluded.seen, flagged = excluded.flagged",
+            received_at, seen, flagged, has_attachment, possible_spam) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT DO UPDATE SET thread = excluded.thread, seen = excluded.seen, flagged = excluded.flagged,
+             possible_spam = excluded.possible_spam",
     )?;
     for e in emails {
         insert.execute(params![
             account, e.id, e.thread, e.from_name, e.from_address, e.subject, e.preview,
-            e.received_at, e.seen, e.flagged, e.has_attachment
+            e.received_at, e.seen, e.flagged, e.has_attachment, e.possible_spam
         ])?;
         set_mailboxes_of(db, account, &e.id, &e.mailboxes)?;
         for p in pending(db, account, Some(&e.id))? {
@@ -630,6 +666,10 @@ fn apply(db: &Connection, account: i64, email: &str, update: &EmailUpdate) -> Re
             db.execute("UPDATE email SET flagged = ? WHERE account = ? AND id = ?", params![on, account, email])?;
         }
         EmailUpdate::Mailboxes(to) => set_mailboxes_of(db, account, email, to)?,
+        EmailUpdate::Spam { spam, to } => {
+            db.execute("UPDATE email SET possible_spam = ? WHERE account = ? AND id = ?", params![spam, account, email])?;
+            set_mailboxes_of(db, account, email, to)?;
+        }
     }
     Ok(())
 }

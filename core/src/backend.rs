@@ -61,6 +61,8 @@ pub struct Email {
     pub seen: bool,
     pub flagged: bool,
     pub has_attachment: bool,
+    /// The server left it in place, but its spam filter was not sure.
+    pub possible_spam: bool,
 }
 
 /// What a message says. Either form can be missing.
@@ -128,6 +130,8 @@ pub enum EmailUpdate {
     Flagged(bool),
     /// The full set of mailboxes the message is in afterwards.
     Mailboxes(Vec<String>),
+    /// Says whether it is spam, from which the server learns, and moves it to these mailboxes.
+    Spam { spam: bool, to: Vec<String> },
 }
 
 #[derive(Debug, Clone, PartialEq)]

@@ -1,5 +1,6 @@
 package dev.hadenfeldt.hauspost.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -15,6 +16,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -47,19 +49,23 @@ fun ConversationScreen(
     open: OpenConversation, account: Account, onBack: () -> Unit,
     /** Null when no account can send. */
     onReply: ((all: Boolean) -> Unit)?,
-    onArchive: () -> Unit, onDelete: () -> Unit,
+    onSpam: () -> Unit, onNotSpam: () -> Unit, onArchive: () -> Unit, onDelete: () -> Unit,
 ) {
     Column(Modifier.fillMaxSize().systemBarsPadding()) {
         Row(Modifier.padding(horizontal = 6.dp, vertical = 8.dp)) {
             IconButton(Icons.Back, stringResource(R.string.back), onBack)
             Spacer(Modifier.weight(1f))
-            IconButton(Icons.Archive, stringResource(R.string.archive), onArchive)
+            if (!open.spam) {
+                IconButton(Icons.Spam, stringResource(R.string.mark_spam), onSpam)
+                IconButton(Icons.Archive, stringResource(R.string.archive), onArchive)
+            }
             IconButton(Icons.Delete, stringResource(R.string.delete), onDelete)
             if (onReply != null && open.messages.isNotEmpty()) {
                 if (open.messages.last().toOthers) IconButton(Icons.ReplyAll, stringResource(R.string.reply_all)) { onReply(true) }
                 IconButton(Icons.Reply, stringResource(R.string.reply)) { onReply(false) }
             }
         }
+        if (open.spam || open.messages.any { it.possibleSpam }) SpamNotice(open.spam, onNotSpam)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 28.dp)) {
             Text(
                 open.subject.ifEmpty { stringResource(R.string.no_subject) }, Modifier.padding(bottom = 18.dp).semantics { heading() },
@@ -71,6 +77,20 @@ fun ConversationScreen(
                 if (i == open.messages.lastIndex || expanded) MessageView(message, account, open.loading) else Collapsed(message, account) { expanded = true }
             }
         }
+    }
+}
+
+/** Says so in words, because a color alone is easy to miss. */
+@Composable
+private fun SpamNotice(isSpam: Boolean, onNotSpam: () -> Unit) {
+    val palette = LocalPalette.current
+    Row(
+        Modifier.fillMaxWidth().background(palette.button).heightIn(min = 52.dp).padding(start = 20.dp, end = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Glyph(Icons.Spam, null)
+        Text(stringResource(if (isSpam) R.string.is_spam_text else R.string.possible_spam_text), Modifier.weight(1f).padding(vertical = 8.dp))
+        TextButton(onNotSpam) { Text(stringResource(R.string.not_spam), color = palette.accent, fontWeight = FontWeight.SemiBold) }
     }
 }
 

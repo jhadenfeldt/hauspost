@@ -51,6 +51,8 @@ data class UiState(
     val senders: List<Sender> = emptyList(),
     val drafts: List<Draft> = emptyList(),
     val showDrafts: Boolean = false,
+    /** What is in Junk, while that screen is open. */
+    val spam: List<InboxRow>? = null,
     val adding: AddAccount? = null,
     val toast: Toast? = null,
 )
@@ -59,15 +61,19 @@ data class OpenConversation(
     val account: Long,
     val thread: String,
     val subject: String,
+    /** Opened from the Spam screen. */
+    val spam: Boolean = false,
     val messages: List<Message> = emptyList(),
     val loading: Boolean = true,
 )
 
 sealed interface Toast {
-    data class Moved(val archived: Boolean, val undo: Undo) : Toast
+    data class Moved(val how: Move, val undo: Undo) : Toast
     data class Sending(val draft: Long, val account: String) : Toast
     class AlreadySent : Toast
 }
+
+enum class Move { Archived, Deleted, Spam, NotSpam }
 
 /** The message on the compose screen. */
 data class Composing(
@@ -143,7 +149,8 @@ class MailViewModel(
                 seen = mail.inbox(shown, true, 0u, limit.toUInt()),
                 senders = mail.senders(),
                 drafts = mail.drafts(),
-            ) to open?.let { mail.conversation(it.account, it.thread) }
+                spam = if (_state.value.spam != null) mail.spam() else null,
+            ) to open?.let { mail.conversation(it.account, it.thread, it.spam) }
         }
         val (inbox, messages) = read
         _state.update { now ->
@@ -155,6 +162,7 @@ class MailViewModel(
                 counts = inbox.counts,
                 senders = inbox.senders,
                 drafts = inbox.drafts,
+                spam = if (now.spam != null) inbox.spam ?: now.spam else null,
                 tab = if (now.tab == tab) inbox.tab else now.tab,
                 new = if (now.tab == tab) inbox.new else now.new,
                 seen = if (now.tab == tab) inbox.seen else now.seen,
@@ -235,15 +243,21 @@ class MailViewModel(
         act(tab) { mail.markAllSeen(tab) }
     }
 
-    fun archive(account: Long, thread: String) = remove(account, archived = true) { mail.archive(account, thread) }
+    fun archive(account: Long, thread: String) = remove(account, Move.Archived) { mail.archive(account, thread) }
 
-    fun delete(account: Long, thread: String) = remove(account, archived = false) { mail.delete(account, thread) }
+    fun delete(account: Long, thread: String) = remove(account, Move.Deleted) { mail.delete(account, thread) }
 
-    private fun remove(account: Long, archived: Boolean, change: () -> Undo) {
-        _state.update { it.copy(open = null) }
+    fun markSpam(account: Long, thread: String) = remove(account, Move.Spam) { mail.markSpam(account, thread) }
+
+    /** The conversation goes to the inbox. When it is there already, it stays open. */
+    fun markNotSpam(account: Long, thread: String) =
+        remove(account, Move.NotSpam, close = _state.value.open?.spam == true) { mail.markNotSpam(account, thread) }
+
+    private fun remove(account: Long, how: Move, close: Boolean = true, change: () -> Undo) {
+        if (close) _state.update { it.copy(open = null) }
         act(account) {
             val undo = change()
-            _state.update { it.copy(toast = Toast.Moved(archived, undo)) }
+            _state.update { it.copy(toast = Toast.Moved(how, undo)) }
         }
     }
 
@@ -258,11 +272,33 @@ class MailViewModel(
 
     fun dismiss(toast: Toast) = _state.update { if (it.toast === toast) it.copy(toast = null) else it }
 
+    // ---- Spam ----
+
+    fun showSpam() {
+        _state.update { it.copy(spam = emptyList()) }
+        viewModelScope.launch {
+            reload()
+            withContext(io) { mail.accounts() }.map { account ->
+                launch {
+                    try {
+                        withContext(io) { mail.loadSpam(account.id) }
+                    } catch (e: MailException) {
+                        _state.update { it.copy(problems = it.problems + (account.id to e)) }
+                    }
+                }
+            }.joinAll()
+            reload()
+        }
+    }
+
+    fun closeSpam() = _state.update { it.copy(spam = null) }
+
     // ---- Conversation ----
 
     fun open(row: InboxRow) {
-        _state.update { it.copy(open = OpenConversation(row.account, row.thread, row.subject), toast = null) }
-        act(row.account) { mail.markSeen(row.account, row.thread, true) }
+        val spam = _state.value.spam != null
+        _state.update { it.copy(open = OpenConversation(row.account, row.thread, row.subject, spam), toast = null) }
+        if (!spam) act(row.account) { mail.markSeen(row.account, row.thread, true) }
         viewModelScope.launch {
             reload()
             try {

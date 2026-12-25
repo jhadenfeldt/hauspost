@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.hadenfeldt.hauspost.MailViewModel
+import dev.hadenfeldt.hauspost.Move
 import dev.hadenfeldt.hauspost.R
 import dev.hadenfeldt.hauspost.Toast
 import dev.hadenfeldt.hauspost.UiState
@@ -64,6 +65,7 @@ fun HauspostApp(model: MailViewModel) {
             val adding = state.adding
             val open = state.open
             val composing = model.composing
+            val spam = state.spam
             when {
                 !state.ready -> Unit
                 adding != null || state.accounts.isEmpty() -> {
@@ -85,10 +87,16 @@ fun HauspostApp(model: MailViewModel) {
                     BackHandler(onBack = model::closeConversation)
                     ConversationScreen(
                         open, state.accounts.first { it.id == open.account }, model::closeConversation,
-                        onReply = model::reply.takeIf { state.senders.isNotEmpty() },
+                        onReply = model::reply.takeIf { state.senders.isNotEmpty() && !open.spam },
+                        onSpam = { model.markSpam(open.account, open.thread) },
+                        onNotSpam = { model.markNotSpam(open.account, open.thread) },
                         onArchive = { model.archive(open.account, open.thread) },
                         onDelete = { model.delete(open.account, open.thread) },
                     )
+                }
+                spam != null -> {
+                    BackHandler(onBack = model::closeSpam)
+                    SpamScreen(state, spam, onBack = model::closeSpam, model::open)
                 }
                 state.showDrafts -> {
                     BackHandler { model.showDrafts(false) }
@@ -117,6 +125,7 @@ private fun Home(state: UiState, model: MailViewModel) {
                 state.accounts, state.counts[null] ?: 0, state.drafts.size,
                 onInbox = { scope.launch { drawer.close() } },
                 onDrafts = { scope.launch { drawer.close() }; model.showDrafts(true) },
+                onSpam = { scope.launch { drawer.close() }; model.showSpam() },
                 onAdd = { scope.launch { drawer.close() }; model.startAdding() },
                 onRemove = model::removeAccount,
             )
@@ -136,7 +145,7 @@ private fun Home(state: UiState, model: MailViewModel) {
 @Composable
 fun Drawer(
     accounts: List<Account>, newCount: Int, draftCount: Int,
-    onInbox: () -> Unit, onDrafts: () -> Unit, onAdd: () -> Unit, onRemove: (Long) -> Unit,
+    onInbox: () -> Unit, onDrafts: () -> Unit, onSpam: () -> Unit, onAdd: () -> Unit, onRemove: (Long) -> Unit,
 ) {
     val palette = LocalPalette.current
     var removing by remember { mutableStateOf<Account?>(null) }
@@ -154,6 +163,10 @@ fun Drawer(
                 Glyph(Icons.Draft, null)
                 Text(stringResource(R.string.drafts), Modifier.weight(1f))
                 if (draftCount > 0) Text("$draftCount", color = palette.faint)
+            }
+            DrawerRow(Modifier.clickable(onClick = onSpam)) {
+                Glyph(Icons.Spam, null)
+                Text(stringResource(R.string.spam), Modifier.weight(1f))
             }
             Text(
                 stringResource(R.string.accounts), Modifier.padding(start = 10.dp, top = 18.dp, bottom = 6.dp),
@@ -208,7 +221,14 @@ fun ToastBar(toast: Toast, onUndo: () -> Unit, onGone: () -> Unit, modifier: Mod
         verticalAlignment = Alignment.CenterVertically,
     ) {
         val text = when (toast) {
-            is Toast.Moved -> stringResource(if (toast.archived) R.string.archived else R.string.deleted)
+            is Toast.Moved -> stringResource(
+                when (toast.how) {
+                    Move.Archived -> R.string.archived
+                    Move.Deleted -> R.string.deleted
+                    Move.Spam -> R.string.marked_spam
+                    Move.NotSpam -> R.string.marked_not_spam
+                },
+            )
             is Toast.Sending -> stringResource(R.string.sending_from, toast.account)
             is Toast.AlreadySent -> stringResource(R.string.already_sent)
         }

@@ -118,6 +118,17 @@ class StalwartTest {
         model.markSeen(answer)
         model.until("one read conversation") { it.new.isEmpty() && it.seen.size == 1 }
 
+        // Spam, and back.
+        model.markSpam(row.account, row.thread)
+        model.until("spam") { it.seen.isEmpty() && (it.toast as? Toast.Moved)?.how == Move.Spam }
+        model.showSpam()
+        val caught = model.until("in Spam") { it.spam?.size == 1 }.spam!!.single()
+        model.open(caught)
+        model.until("spam open") { it.open?.spam == true && it.open.messages.isNotEmpty() }
+        model.markNotSpam(caught.account, caught.thread)
+        model.dismiss(model.until("not spam") { it.spam?.isEmpty() == true && it.seen.size == 1 && it.open == null && it.toast != null }.toast!!)
+        model.closeSpam()
+
         model.archive(row.account, row.thread)
         val toast = model.until("archived") { it.toast != null && it.seen.isEmpty() && it.open == null }.toast!!
         model.undo(toast)

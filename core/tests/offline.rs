@@ -33,6 +33,7 @@ fn mail(n: i64, seen: bool) -> Email {
         seen,
         flagged: false,
         has_attachment: false,
+        possible_spam: false,
     }
 }
 
@@ -52,7 +53,7 @@ impl Backend for Fake {
     fn mailboxes(&self, _: &str) -> Result<Vec<Mailbox>> {
         self.check()?;
         let m = |id: &str, role: &str| Mailbox { id: id.into(), name: role.into(), parent: None, role: Some(role.into()) };
-        Ok(vec![m("in", "inbox"), m("bin", "trash")])
+        Ok(vec![m("in", "inbox"), m("bin", "trash"), m("junk", "junk")])
     }
     fn create_mailbox(&self, _: &str, _: &str, _: Role) -> Result<String> {
         if self.no_new_mailboxes { Err(Error::Protocol("forbidden".into())) } else { Ok("arch".into()) }
@@ -92,6 +93,7 @@ impl Backend for Fake {
                 EmailUpdate::Flagged(on) => e.flagged = *on,
                 EmailUpdate::Mailboxes(to) if to.iter().any(|m| m.contains(':')) => return Outcome::Rejected("invalid".into()),
                 EmailUpdate::Mailboxes(to) => e.mailboxes = to.clone(),
+                EmailUpdate::Spam { spam, to } => { e.mailboxes = to.clone(); e.possible_spam = *spam }
             }
             Outcome::Done
         }).collect())
@@ -453,4 +455,39 @@ fn an_update_keeps_accounts_and_mail() {
     for end in ["", "-wal", "-shm"] {
         let _ = std::fs::remove_file(format!("{}{end}", path.display()));
     }
+}
+
+#[test]
+fn spam_leaves_the_inbox_and_can_come_back() {
+    let engine = Engine::in_memory().unwrap();
+    let junk = Email { mailboxes: vec!["junk".into()], ..mail(9, false) };
+    let suspicious = Email { possible_spam: true, ..mail(2, false) };
+    let server = Fake::with(vec![mail(1, false), suspicious, junk]);
+    let a = add(&engine, "a");
+    sync_all(&engine, a, &server);
+    let spam = || engine.spam(None).unwrap().into_iter().map(|r| r.thread).collect::<Vec<_>>();
+    let suspected = || engine.inbox(None, Section::New, 0, 9).unwrap().into_iter().map(|r| r.possible_spam).collect::<Vec<_>>();
+    assert_eq!(suspected(), [true, false]);
+    assert!(spam().is_empty());
+    engine.load_spam(a, &server).unwrap();
+    assert_eq!(spam(), ["t9"]);
+    assert_eq!(threads(&engine, None, Section::New), ["t2", "t1"]);
+
+    let undo = engine.mark_spam(a, "t1").unwrap();
+    assert_eq!((spam(), threads(&engine, None, Section::New)), (vec!["t9".to_string(), "t1".into()], vec!["t2".into()]));
+    assert!(engine.conversation(a, "t1").unwrap().is_empty());
+    assert_eq!(engine.spam_conversation(a, "t1").unwrap().len(), 1);
+    engine.undo(&undo).unwrap();
+    assert_eq!((spam().len(), suspected()), (1, vec![true, false]));
+
+    engine.mark_not_spam(a, "t2").unwrap(); // stays where it is
+    engine.mark_not_spam(a, "t9").unwrap();
+    engine.sync(a, &server).unwrap();
+    assert_eq!((spam().len(), suspected()), (0, vec![false, false, false]));
+    assert_eq!(server.get("e9").mailboxes, ["in"]);
+
+    engine.mark_spam(a, "t9").unwrap();
+    engine.delete(a, "t9").unwrap();
+    engine.sync(a, &server).unwrap();
+    assert_eq!(server.get("e9").mailboxes, ["bin"]);
 }

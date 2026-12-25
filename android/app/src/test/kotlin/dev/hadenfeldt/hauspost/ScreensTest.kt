@@ -28,6 +28,7 @@ import dev.hadenfeldt.hauspost.ui.Drawer
 import dev.hadenfeldt.hauspost.ui.HauspostTheme
 import dev.hadenfeldt.hauspost.ui.InboxScreen
 import dev.hadenfeldt.hauspost.ui.LocalPalette
+import dev.hadenfeldt.hauspost.ui.SpamScreen
 import dev.hadenfeldt.hauspost.ui.ToastBar
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -65,8 +66,8 @@ class ScreensTest {
     private fun at(time: String, daysAgo: Long = 0) =
         LocalDate.now().minusDays(daysAgo).atTime(LocalTime.parse(time)).atZone(ZoneId.systemDefault()).toEpochSecond()
 
-    private fun row(a: Account, from: String, subject: String, preview: String, time: Long, clip: Boolean = false, n: Int = 1) =
-        InboxRow(a.id, subject, from, subject, preview, time, false, clip, n.toUInt())
+    private fun row(a: Account, from: String, subject: String, preview: String, time: Long, clip: Boolean = false, n: Int = 1, spam: Boolean = false) =
+        InboxRow(a.id, subject, from, subject, preview, time, false, clip, n.toUInt(), spam)
 
     private val new = listOf(
         row(home, "Nora Lindqvist", "Cabin keys for the weekend", "The spare set is in the blue tin on the porch shelf. The front lock sticks.", at("09:42"), n = 2),
@@ -88,9 +89,9 @@ class ScreensTest {
     private val conversation = OpenConversation(
         1, "t", "Cabin keys for the weekend", loading = false,
         messages = listOf(
-            Message("1", "Alex", home.username, true, "Nora Lindqvist", false, "", "Could we borrow the cabin from Friday to Sunday?", at("10:00", 3), true, "Could we borrow the cabin?", null),
+            Message("1", "Alex", home.username, true, "Nora Lindqvist", false, false, "", "Could we borrow the cabin from Friday to Sunday?", at("10:00", 3), true, "Could we borrow the cabin?", null),
             Message(
-                "2", "Nora Lindqvist", "nora@lindqvist.example", false, "Alex, Per Dahl", true, "", "", at("09:42"), true,
+                "2", "Nora Lindqvist", "nora@lindqvist.example", false, "Alex, Per Dahl", true, false, "", "", at("09:42"), true,
                 "The spare set is in the blue tin on the porch shelf. The front lock sticks when it is cold, so lift the handle as you turn.\r\n\r\n" +
                     "Here is the way: https://example.org/map.\r\n\r\nNora", null,
             ),
@@ -113,7 +114,7 @@ class ScreensTest {
     @Test fun inboxLight() = show("inbox-light", dark = false) { Inbox(inbox) }
 
     @Test fun nothingNew() = show("nothing-new") {
-        val toast = Toast.Moved(true, Undo(NoHandle))
+        val toast = Toast.Moved(Move.Archived, Undo(NoHandle))
         Inbox(inbox.copy(new = emptyList(), counts = emptyMap(), problems = mapOf(1L to MailException.Offline("x")), toast = toast))
         Box(Modifier.fillMaxSize()) { ToastBar(toast, {}, {}, Modifier.align(Alignment.BottomCenter)) }
     }
@@ -122,11 +123,11 @@ class ScreensTest {
     @Config(qualifiers = "w390dp-h844dp-xhdpi", fontScale = 1.6f)
     fun inboxWithLargeText() = show("inbox-large-text") { Inbox(inbox) }
 
-    @Test fun conversationDark() = show("conversation-dark") { ConversationScreen(conversation, home, {}, {}, {}, {}) }
+    @Test fun conversationDark() = show("conversation-dark") { ConversationScreen(conversation, home, {}, {}, {}, {}, {}, {}) }
 
-    @Test fun conversationLight() = show("conversation-light", dark = false) { ConversationScreen(conversation, home, {}, {}, {}, {}) }
+    @Test fun conversationLight() = show("conversation-light", dark = false) { ConversationScreen(conversation, home, {}, {}, {}, {}, {}, {}) }
 
-    @Test fun drawer() = show("drawer") { Drawer(inbox.accounts, 3, 2, {}, {}, {}, {}) }
+    @Test fun drawer() = show("drawer") { Drawer(inbox.accounts, 3, 2, {}, {}, {}, {}, {}) }
 
     @Test fun add1() = show("add-1") {
         AddAccountScreen(AddAccount(address = "sam@garden.example", server = "", error = MailException.ServerNotFound()), true, {}, {}, {}, {})
@@ -143,6 +144,20 @@ class ScreensTest {
         val found = listOf(FoundAccount("a", "sam@garden.example", true), FoundAccount("b", "plot@garden.example", false))
         AddAccountScreen(AddAccount(3, name = "Garden", color = 3, found = found), true, {}, {}, {}, {})
     }
+
+    private val prize = row(studio, "Prize Office", "You have been selected", "Claim your reward before midnight today.", at("08:10"), spam = true)
+
+    @Test fun possibleSpam() = show("inbox-possible-spam") {
+        Inbox(inbox.copy(new = new + prize, seen = seen + prize.copy(thread = "old")))
+    }
+
+    @Test fun possibleSpamOpen() = show("conversation-possible-spam", dark = false) {
+        ConversationScreen(conversation.copy(messages = conversation.messages.map { it.copy(possibleSpam = true) }), home, {}, {}, {}, {}, {}, {})
+    }
+
+    @Test fun spamOpen() = show("conversation-spam") { ConversationScreen(conversation.copy(spam = true), home, {}, null, {}, {}, {}, {}) }
+
+    @Test fun spam() = show("spam") { SpamScreen(inbox, listOf(prize) + seen, {}, {}) }
 
     private val reply = Draft(
         1, 1, "a", "Nora Lindqvist <nora@lindqvist.example>", "", "", "Re: Cabin keys for the weekend",

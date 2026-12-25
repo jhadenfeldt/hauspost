@@ -10,8 +10,11 @@ const CORE: &str = "urn:ietf:params:jmap:core";
 const MAIL: &str = "urn:ietf:params:jmap:mail";
 const SUBMISSION: &str = "urn:ietf:params:jmap:submission";
 const MAX_BODY: u64 = 50 * 1024 * 1024;
-const EMAIL_PROPERTIES: [&str; 9] = [
+const SPAM_STATUS: &str = "header:X-Spam-Status:asText:all";
+const SPAM_SCORE: &str = "header:X-Spam-Score:asText:all";
+const EMAIL_PROPERTIES: [&str; 11] = [
     "id", "threadId", "mailboxIds", "keywords", "from", "subject", "preview", "receivedAt", "hasAttachment",
+    SPAM_STATUS, SPAM_SCORE,
 ];
 
 pub enum Credentials {
@@ -289,7 +292,32 @@ fn parse_email(e: &Value) -> Result<Email> {
         seen: e["keywords"]["$seen"] == true,
         flagged: e["keywords"]["$flagged"] == true,
         has_attachment: e["hasAttachment"] == true,
+        possible_spam: match (e["keywords"]["$junk"] == true, e["keywords"]["$notjunk"] == true) {
+            (_, true) => false,
+            (true, _) => true,
+            // The first header is the one our server added. Any others came with the message.
+            _ => possible_spam(e[SPAM_STATUS][0].as_str().unwrap_or_default(), e[SPAM_SCORE][0].as_str().unwrap_or_default()),
+        },
     })
+}
+
+/// Reads what a spam filter wrote about a message that it did not move to Junk.
+///
+/// Stalwart writes `X-Spam-Status: No` and `X-Spam-Score: ham, score=3.20`, and calls a message
+/// spam from 5 points. SpamAssassin writes `X-Spam-Status: No, score=3.2 required=5.0`.
+fn possible_spam(status: &str, score: &str) -> bool {
+    let status = status.trim().to_ascii_lowercase();
+    // Stalwart gives a reason when it trusts a sender in spite of the score.
+    if status.contains("reason=") {
+        return false;
+    }
+    let number = |text: &str, name: &str| -> Option<f32> {
+        let rest = text.split_once(name)?.1;
+        rest.split(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-')).next()?.parse().ok()
+    };
+    let points = number(score, "score=").or_else(|| score.trim().parse().ok()).or_else(|| number(&status, "score="));
+    let limit = number(&status, "required=").filter(|n| *n > 0.0).unwrap_or(5.0);
+    status.starts_with("yes") || points.is_some_and(|points| points >= limit * 0.6)
 }
 
 /// Joins the text of the parts that are really of this type. For a message with only one
@@ -441,6 +469,10 @@ impl Backend for JmapBackend {
                             let to: Map<_, _> = to.iter().map(|m| (m.clone(), json!(true))).collect();
                             json!({ "mailboxIds": to })
                         }
+                        EmailUpdate::Spam { spam, to } => {
+                            let to: Map<_, _> = to.iter().map(|m| (m.clone(), json!(true))).collect();
+                            json!({ "mailboxIds": to, "keywords/$junk": keyword(*spam), "keywords/$notjunk": keyword(!spam) })
+                        }
                     };
                     let mut update = Map::new();
                     update.insert(id.clone(), patch);
@@ -531,5 +563,28 @@ impl Backend for JmapBackend {
             _ => return Ok(result),
         };
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::possible_spam;
+
+    #[test]
+    fn reads_what_spam_filters_write() {
+        for (status, score, expected) in [
+            ("No", "ham, score=1.20", false),
+            ("No", "ham, score=-4.00, avg_confidence=0.10", false),
+            ("No", "ham, score=3.20", true),
+            ("No, reason=trusted-reply", "spam, score=9.00", false),
+            ("Yes", "spam, score=9.00", true),
+            ("No, score=3.4 required=5.0 tests=X", "", true),
+            ("No, score=3.4 required=8.0", "", false),
+            ("", "4.1", true),
+            ("", "", false),
+            ("No", "score=nonsense", false),
+        ] {
+            assert_eq!(possible_spam(status, score), expected, "{status} / {score}");
+        }
     }
 }

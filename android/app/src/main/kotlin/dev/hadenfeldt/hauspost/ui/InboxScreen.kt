@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -201,7 +202,32 @@ private fun NewRow(row: InboxRow, account: Account, showAccount: Boolean, onOpen
                 Small(shortTime(LocalContext.current, row.receivedAt))
             }
             Line(row.subject.ifEmpty { stringResource(R.string.no_subject) }, strong = true)
-            Line(row.preview, faint = true)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (row.possibleSpam) {
+                    Glyph(Icons.Spam, null, Modifier.size(16.dp))
+                    Line(stringResource(R.string.possible_spam))
+                }
+                Line(row.preview, Modifier.weight(1f), faint = true)
+            }
+        }
+    }
+}
+
+@Composable
+fun SpamScreen(state: UiState, spam: List<InboxRow>, onBack: () -> Unit, onOpen: (InboxRow) -> Unit) {
+    val accounts = state.accounts.associateBy { it.id }
+    Column(Modifier.fillMaxSize().systemBarsPadding()) {
+        Row(Modifier.padding(start = 6.dp, top = 8.dp, end = 6.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(Icons.Back, stringResource(R.string.back), onBack)
+            Text(stringResource(R.string.spam), Modifier.semantics { heading() }, fontSize = 20.sp, fontWeight = Strong)
+        }
+        Problem(state)
+        if (spam.isEmpty()) Text(stringResource(R.string.no_spam), Modifier.padding(16.dp), LocalPalette.current.faint)
+        LazyColumn {
+            items(spam, key = { "${it.account} ${it.thread}" }) { row ->
+                // Every row here is spam, so there is no need to say it on each.
+                accounts[row.account]?.let { SeenRow(row.copy(possibleSpam = false), it) { onOpen(row) } }
+            }
         }
     }
 }
@@ -214,6 +240,7 @@ private fun SeenRow(row: InboxRow, account: Account, onOpen: () -> Unit) {
         horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically,
     ) {
         AccountBar(palette.account(account.color.toInt()), Modifier.height(21.dp))
+        if (row.possibleSpam) Glyph(Icons.Spam, stringResource(R.string.possible_spam), Modifier.size(16.dp))
         Line(row.sender, Modifier.widthIn(max = 160.dp))
         Line(row.subject.ifEmpty { stringResource(R.string.no_subject) }, Modifier.weight(1f), faint = true)
         Small(shortTime(LocalContext.current, row.receivedAt))

@@ -87,7 +87,26 @@ impl Engine {
 
     /// What is stored of a conversation, oldest message first.
     pub fn conversation(&self, account: i64, thread: &str) -> Result<Vec<Message>> {
-        self.store().conversation(account, thread)
+        self.store().conversation(account, thread, false)
+    }
+
+    /// The messages of a conversation that are in Junk.
+    pub fn spam_conversation(&self, account: i64, thread: &str) -> Result<Vec<Message>> {
+        self.store().conversation(account, thread, true)
+    }
+
+    /// What is stored of the Junk mailboxes, newest first.
+    pub fn spam(&self, account: Option<i64>) -> Result<Vec<InboxRow>> {
+        self.store().spam(account, 500)
+    }
+
+    /// Downloads the newest messages in Junk. A sync keeps them up to date from then on.
+    pub fn load_spam(&self, account: i64, backend: &dyn Backend) -> Result<()> {
+        let exchange = self.exchange_lock(account);
+        let _one_at_a_time = lock(&exchange);
+        let Some(junk) = self.store().mailbox(account, Role::Junk)? else { return Ok(()) };
+        let page = backend.page(&self.remote_id(account)?, &junk, None, PAGE)?;
+        self.store().save_emails(account, &page.emails)
     }
 
     /// Downloads a conversation, after which it can be read offline.
@@ -110,7 +129,7 @@ impl Engine {
     pub fn mark_seen(&self, account: i64, thread: &str, seen: bool) -> Result<()> {
         let mut store = self.store();
         let updates: Vec<_> = store
-            .thread_in_inbox(account, thread)?
+            .thread_in(Role::Inbox, account, thread)?
             .into_iter()
             .filter(|(_, was, _)| *was != seen)
             .map(|(id, ..)| (id, EmailUpdate::Seen(seen)))
@@ -127,32 +146,61 @@ impl Engine {
     }
 
     pub fn archive(&self, account: i64, thread: &str) -> Result<Undo> {
-        self.move_thread(account, thread, |store, mut mailboxes| {
+        self.move_thread(Role::Inbox, account, thread, |store, mut mailboxes| {
             let inbox = store.mailbox(account, Role::Inbox)?;
             mailboxes.retain(|m| Some(m) != inbox.as_ref());
             mailboxes.push(store.mailbox(account, Role::Archive)?.unwrap_or_else(|| NEW_ARCHIVE.into()));
-            Ok(mailboxes)
+            Ok(EmailUpdate::Mailboxes(mailboxes))
         })
     }
 
     pub fn delete(&self, account: i64, thread: &str) -> Result<Undo> {
-        self.move_thread(account, thread, |store, _| match store.mailbox(account, Role::Trash)? {
-            Some(trash) => Ok(vec![trash]),
+        let trash = |store: &Store, _| match store.mailbox(account, Role::Trash)? {
+            Some(trash) => Ok(EmailUpdate::Mailboxes(vec![trash])),
             None => Err(Error::Protocol("this account has no mailbox for deleted mail".into())),
+        };
+        let undo = self.move_thread(Role::Inbox, account, thread, trash)?;
+        if undo.updates.is_empty() { self.move_thread(Role::Junk, account, thread, trash) } else { Ok(undo) }
+    }
+
+    /// Moves a conversation from the inbox to Junk. The server's filter learns from it.
+    pub fn mark_spam(&self, account: i64, thread: &str) -> Result<Undo> {
+        self.move_thread(Role::Inbox, account, thread, |store, _| match store.mailbox(account, Role::Junk)? {
+            Some(junk) => Ok(EmailUpdate::Spam { spam: true, to: vec![junk] }),
+            None => Err(Error::Protocol("this account has no mailbox for spam".into())),
         })
+    }
+
+    /// Moves a conversation from Junk to the inbox, or clears the suspicion when it is there.
+    pub fn mark_not_spam(&self, account: i64, thread: &str) -> Result<Undo> {
+        let inbox = |store: &Store, _| match store.mailbox(account, Role::Inbox)? {
+            Some(inbox) => Ok(EmailUpdate::Spam { spam: false, to: vec![inbox] }),
+            None => Err(Error::Protocol("this account has no inbox".into())),
+        };
+        let undo = self.move_thread(Role::Junk, account, thread, inbox)?;
+        if !undo.updates.is_empty() {
+            return Ok(undo);
+        }
+        self.move_thread(Role::Inbox, account, thread, |_, to| Ok(EmailUpdate::Spam { spam: false, to }))
     }
 
     fn move_thread(
         &self,
+        from: Role,
         account: i64,
         thread: &str,
-        target: impl Fn(&Store, Vec<String>) -> Result<Vec<String>>,
+        change: impl Fn(&Store, Vec<String>) -> Result<EmailUpdate>,
     ) -> Result<Undo> {
         let mut store = self.store();
         let (mut updates, mut undo) = (Vec::new(), Vec::new());
-        for (id, _, mailboxes) in store.thread_in_inbox(account, thread)? {
-            undo.push((id.clone(), EmailUpdate::Mailboxes(mailboxes.clone())));
-            updates.push((id, EmailUpdate::Mailboxes(target(&store, mailboxes)?)));
+        for (id, _, mailboxes) in store.thread_in(from, account, thread)? {
+            let update = change(&store, mailboxes.clone())?;
+            undo.push((id.clone(), match update {
+                // The server has learned from it, so tell it the opposite.
+                EmailUpdate::Spam { spam, .. } => EmailUpdate::Spam { spam: !spam, to: mailboxes },
+                _ => EmailUpdate::Mailboxes(mailboxes),
+            }));
+            updates.push((id, update));
         }
         store.enqueue(account, &updates)?;
         Ok(Undo { account, updates: undo })

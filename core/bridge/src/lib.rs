@@ -74,6 +74,25 @@ pub struct InboxRow {
     pub flagged: bool,
     pub has_attachment: bool,
     pub messages: u32,
+    /// The server's spam filter was not sure about it.
+    pub possible_spam: bool,
+}
+
+impl From<core::InboxRow> for InboxRow {
+    fn from(r: core::InboxRow) -> Self {
+        InboxRow {
+            account: r.account,
+            thread: r.thread,
+            sender: if r.from_name.is_empty() { r.from_address } else { r.from_name },
+            subject: r.subject,
+            preview: r.preview,
+            received_at: r.received_at,
+            flagged: r.flagged,
+            has_attachment: r.has_attachment,
+            messages: r.messages,
+            possible_spam: r.possible_spam,
+        }
+    }
 }
 
 #[derive(uniffi::Record)]
@@ -87,6 +106,7 @@ pub struct Message {
     pub recipients: String,
     /// Whether anyone else would get an answer to all.
     pub to_others: bool,
+    pub possible_spam: bool,
     pub subject: String,
     pub preview: String,
     pub received_at: i64,
@@ -315,18 +335,7 @@ impl Mail {
     /// Conversations of one account, or of the unified inbox when `account` is null.
     pub fn inbox(&self, account: Option<i64>, seen: bool, offset: u32, limit: u32) -> Result<Vec<InboxRow>> {
         let section = if seen { core::Section::Seen } else { core::Section::New };
-        let row = |r: core::InboxRow| InboxRow {
-            account: r.account,
-            thread: r.thread,
-            sender: if r.from_name.is_empty() { r.from_address } else { r.from_name },
-            subject: r.subject,
-            preview: r.preview,
-            received_at: r.received_at,
-            flagged: r.flagged,
-            has_attachment: r.has_attachment,
-            messages: r.messages,
-        };
-        Ok(self.engine.inbox(account, section, offset, limit)?.into_iter().map(row).collect())
+        Ok(self.engine.inbox(account, section, offset, limit)?.into_iter().map(Into::into).collect())
     }
 
     pub fn new_count(&self, account: Option<i64>) -> Result<u32> {
@@ -334,7 +343,8 @@ impl Mail {
     }
 
     /// What is stored of a conversation, oldest message first. Works offline.
-    pub fn conversation(&self, account: i64, thread: String) -> Result<Vec<Message>> {
+    /// With `spam`, only the messages that are in Junk, and otherwise all but those.
+    pub fn conversation(&self, account: i64, thread: String, spam: bool) -> Result<Vec<Message>> {
         let senders = self.engine.senders()?;
         let is_mine = |email: &str| senders.iter().any(|s| s.email.eq_ignore_ascii_case(email));
         let message = |m: core::Message| {
@@ -353,6 +363,7 @@ impl Mail {
                 mine,
                 recipients: everyone().map(name).collect::<Vec<_>>().join(", "),
                 to_others,
+                possible_spam: m.possible_spam,
                 subject: m.subject,
                 preview: m.preview,
                 received_at: m.received_at,
@@ -361,7 +372,8 @@ impl Mail {
                 html: body.html,
             }
         };
-        Ok(self.engine.conversation(account, &thread)?.into_iter().map(message).collect())
+        let stored = if spam { self.engine.spam_conversation(account, &thread)? } else { self.engine.conversation(account, &thread)? };
+        Ok(stored.into_iter().map(message).collect())
     }
 
     /// Downloads a conversation. Uses the network.
@@ -385,6 +397,26 @@ impl Mail {
 
     pub fn delete(&self, account: i64, thread: String) -> Result<Arc<Undo>> {
         Ok(Arc::new(Undo(self.engine.delete(account, &thread)?)))
+    }
+
+    /// Moves a conversation to Junk, from which the server learns.
+    pub fn mark_spam(&self, account: i64, thread: String) -> Result<Arc<Undo>> {
+        Ok(Arc::new(Undo(self.engine.mark_spam(account, &thread)?)))
+    }
+
+    /// Moves a conversation back to the inbox, or clears the suspicion when it is there.
+    pub fn mark_not_spam(&self, account: i64, thread: String) -> Result<Arc<Undo>> {
+        Ok(Arc::new(Undo(self.engine.mark_not_spam(account, &thread)?)))
+    }
+
+    /// What is stored of the Junk mailboxes of all accounts, newest first.
+    pub fn spam(&self) -> Result<Vec<InboxRow>> {
+        Ok(self.engine.spam(None)?.into_iter().map(Into::into).collect())
+    }
+
+    /// Downloads the newest messages in Junk. Uses the network.
+    pub fn load_spam(&self, account: i64) -> Result<()> {
+        self.with_backend(account, |backend| self.engine.load_spam(account, backend))
     }
 
     pub fn undo(&self, undo: &Undo) -> Result<()> {

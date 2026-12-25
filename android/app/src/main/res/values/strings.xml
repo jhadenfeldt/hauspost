@@ -51,6 +51,16 @@
     <string name="not_sent">Not sent: %1$s</string>
     <string name="status_not_sent">A message was not sent. Tap to see it.</string>
 
+    <string name="spam">Spam</string>
+    <string name="mark_spam">Mark as spam</string>
+    <string name="not_spam">Not spam</string>
+    <string name="possible_spam">Possible spam</string>
+    <string name="possible_spam_text">Your mail server suspects that this is spam.</string>
+    <string name="is_spam_text">This message is in Spam.</string>
+    <string name="marked_spam">Marked as spam</string>
+    <string name="marked_not_spam">Marked as not spam</string>
+    <string name="no_spam">No spam</string>
+
     <string name="you">You</string>
     <string name="to_people">to %1$s</string>
     <string name="to_account">to %1$s, %2$s</string>

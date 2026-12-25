@@ -16,11 +16,16 @@ fn my_turn() -> MutexGuard<'static, ()> {
 }
 
 fn jmap(user: &str, calls: Value) -> Value {
+    jmap_using(user, &["core", "mail"], calls)
+}
+
+fn jmap_using(user: &str, using: &[&str], calls: Value) -> Value {
+    let using: Vec<_> = using.iter().map(|u| format!("urn:ietf:params:jmap:{u}")).collect();
     use base64::Engine as _;
     let pair = format!("{user}@example.org:hauspost-{user}-pw");
     let answer: Value = ureq::post(format!("{SERVER}/jmap"))
         .header("Authorization", format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(pair)))
-        .send_json(json!({ "using": ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"], "methodCalls": calls }))
+        .send_json(json!({ "using": using, "methodCalls": calls }))
         .unwrap().body_mut().read_json().unwrap();
     answer["methodResponses"].clone()
 }
@@ -238,6 +243,7 @@ fn writes_and_replies() {
     engine.load_conversation(b, &row.thread, &bob).unwrap();
     let reply = engine.reply(b, &row.thread, false, |who, _| format!("{who} wrote:")).unwrap();
     assert_eq!((reply.to.as_str(), reply.subject.as_str()), ("Alice Example <alice@example.org>", "Re: Schlüssel 🔑"));
+    std::thread::sleep(Duration::from_millis(1100)); // the order of arrival is known to the second
     engine.send_later(&Draft { body: "Danke".into(), ..reply }, Duration::ZERO).unwrap();
     sync_all(&engine, b, &bob);
     let answer = wait_for_mail(&engine, a, &alice, 1).remove(0);
@@ -277,4 +283,61 @@ fn writes_and_replies() {
     engine.send_waiting(t, &alice).unwrap();
     let rows = wait_for_mail(&engine, b, &bob, 3);
     assert_eq!(rows.iter().find(|r| r.subject == "From us").unwrap().from_address, "team@example.org");
+}
+
+#[test]
+#[ignore = "needs dev/stalwart.sh up"]
+fn spam_is_recognized_and_reported() {
+    let _turn = my_turn();
+    let bob = sign_in("bob");
+    let account = bob.accounts()[0].clone();
+    let person = Person::start_empty("bob", &account.id);
+    let boxes = bob.mailboxes(&account.id).unwrap();
+    let junk = boxes.iter().find(|m| m.role.as_deref() == Some("junk")).unwrap().id.clone();
+    let raw = |subject: &str, mailbox: &str, headers: &str| {
+        let text = format!("{headers}From: x@example.net\r\nTo: bob@example.org\r\nSubject: {subject}\r\nMessage-ID: <{subject}@example.net>\r\n\r\nHi\r\n");
+        use base64::Engine as _;
+        let got = jmap_using("bob", &["core", "mail", "blob"], json!([
+            ["Blob/upload", { "accountId": account.id, "create": { "b": { "data": [{ "data:asBase64": base64::engine::general_purpose::STANDARD.encode(text) }] } } }, "0"],
+            ["Email/import", { "accountId": account.id, "emails": { "m": { "blobId": "#b", "mailboxIds": { mailbox: true } } } }, "1"],
+        ]));
+        assert!(got[1][1]["created"]["m"].is_object(), "{got}");
+    };
+    raw("fine", &person.inbox, "X-Spam-Score: ham, score=0.50\r\nX-Spam-Status: No\r\n");
+    raw("doubtful", &person.inbox, "X-Spam-Score: ham, score=3.80\r\nX-Spam-Status: No\r\n");
+    // The sender's own claim comes after the server's.
+    raw("forged", &person.inbox, "X-Spam-Score: ham, score=4.10\r\nX-Spam-Status: No\r\nX-Spam-Score: ham, score=-9.00\r\n");
+    raw("caught", &junk, "X-Spam-Score: spam, score=8.00\r\nX-Spam-Status: Yes\r\n");
+
+    let engine = Engine::in_memory().unwrap();
+    let b = engine.add_account(SERVER, "bob@example.org", &account).unwrap();
+    sync_all(&engine, b, &bob);
+    engine.load_spam(b, &bob).unwrap();
+    let inbox = || {
+        let mut rows: Vec<_> = engine.inbox(None, Section::New, 0, 9).unwrap().into_iter().map(|r| (r.subject, r.possible_spam)).collect();
+        rows.sort();
+        rows
+    };
+    assert_eq!(inbox(), [("doubtful".into(), true), ("fine".into(), false), ("forged".into(), true)]);
+    assert_eq!(engine.spam(None).unwrap()[0].subject, "caught");
+
+    let thread = |s: &str| {
+        let rows = engine.inbox(None, Section::New, 0, 9).unwrap().into_iter().chain(engine.spam(None).unwrap());
+        rows.into_iter().find(|r| r.subject == s).unwrap().thread
+    };
+    engine.mark_spam(b, &thread("forged")).unwrap();
+    engine.mark_not_spam(b, &thread("doubtful")).unwrap();
+    engine.mark_not_spam(b, &thread("caught")).unwrap();
+    sync_all(&engine, b, &bob);
+    assert!(!engine.has_unsent_actions(b).unwrap());
+
+    // A second device sees the same.
+    let phone = Engine::in_memory().unwrap();
+    let p = phone.add_account(SERVER, "bob@example.org", &account).unwrap();
+    sync_all(&phone, p, &bob);
+    phone.load_spam(p, &bob).unwrap();
+    let mut rows: Vec<_> = phone.inbox(None, Section::New, 0, 9).unwrap().into_iter().map(|r| (r.subject, r.possible_spam)).collect();
+    rows.sort();
+    assert_eq!(rows, [("caught".into(), false), ("doubtful".into(), false), ("fine".into(), false)]);
+    assert_eq!(phone.spam(None).unwrap().into_iter().map(|r| r.subject).collect::<Vec<_>>(), ["forged"]);
 }
