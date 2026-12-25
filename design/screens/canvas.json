@@ -1,0 +1,767 @@
+{
+ "v": 3,
+ "attachments": {},
+ "boards": {
+  "A-Phone-List.dc.html": {
+   "h": 844,
+   "is_interactive": true,
+   "page": "directions",
+   "title": "A · Android, list",
+   "w": 390,
+   "x": 1280,
+   "y": 0
+  },
+  "A-Phone-Message.dc.html": {
+   "h": 844,
+   "is_interactive": true,
+   "page": "directions",
+   "title": "A · Android, message",
+   "w": 390,
+   "x": 2220,
+   "y": 0
+  },
+  "A-Phone-Nav.dc.html": {
+   "h": 844,
+   "is_interactive": true,
+   "page": "directions",
+   "title": "A · Android, mailboxes",
+   "w": 390,
+   "x": 1750,
+   "y": 0
+  },
+  "A1-Mac-Dark.dc.html": {
+   "h": 591,
+   "is_interactive": true,
+   "page": "dark",
+   "title": "1 · Mac, dark",
+   "w": 1265,
+   "x": -65,
+   "y": 0
+  },
+  "A1-Phone-List-Dark.dc.html": {
+   "h": 844,
+   "is_interactive": true,
+   "page": "dark",
+   "title": "1 · Android list, dark",
+   "w": 390,
+   "x": 1280,
+   "y": 0
+  },
+  "A1-Phone-List-Light.dc.html": {
+   "h": 844,
+   "is_interactive": true,
+   "page": "dark",
+   "title": "1 · Android list, light",
+   "w": 390,
+   "x": 2220,
+   "y": 0
+  },
+  "A1-Phone-Message-Dark.dc.html": {
+   "h": 844,
+   "is_interactive": true,
+   "page": "dark",
+   "title": "1 · Android message, dark",
+   "w": 390,
+   "x": 1750,
+   "y": 0
+  },
+  "A2-Mac-Dark.dc.html": {
+   "h": 760,
+   "is_interactive": true,
+   "page": "dark",
+   "title": "2 · Mac, dark",
+   "w": 1200,
+   "x": 0,
+   "y": 1240
+  },
+  "A2-Phone-List-Dark.dc.html": {
+   "h": 844,
+   "is_interactive": true,
+   "page": "dark",
+   "title": "2 · Android list, dark",
+   "w": 390,
+   "x": 1280,
+   "y": 1240
+  },
+  "A2-Phone-List-Light.dc.html": {
+   "h": 844,
+   "is_interactive": true,
+   "page": "dark",
+   "title": "2 · Android list, light",
+   "w": 390,
+   "x": 2220,
+   "y": 1240
+  },
+  "A2-Phone-Message-Dark.dc.html": {
+   "h": 844,
+   "is_interactive": true,
+   "page": "dark",
+   "title": "2 · Android message, dark",
+   "w": 390,
+   "x": 1750,
+   "y": 1240
+  },
+  "A3-Mac-Dark.dc.html": {
+   "h": 760,
+   "is_interactive": true,
+   "page": "dark",
+   "title": "3 · Mac, dark",
+   "w": 1200,
+   "x": 48,
+   "y": 2167
+  },
+  "A3-Phone-List-Dark.dc.html": {
+   "h": 844,
+   "is_interactive": true,
+   "page": "dark",
+   "title": "3 · Android list, dark",
+   "w": 390,
+   "x": 1280,
+   "y": 2480
+  },
+  "A3-Phone-List-Light.dc.html": {
+   "h": 844,
+   "is_interactive": true,
+   "page": "dark",
+   "title": "3 · Android list, light",
+   "w": 390,
+   "x": 2220,
+   "y": 2480
+  },
+  "A3-Phone-Message-Dark.dc.html": {
+   "h": 844,
+   "is_interactive": true,
+   "page": "dark",
+   "title": "3 · Android message, dark",
+   "w": 390,
+   "x": 1750,
+   "y": 2480
+  },
+  "A4-Mac-Dark.dc.html": {
+   "h": 760,
+   "is_interactive": true,
+   "page": "dark",
+   "title": "4 · Mac, dark",
+   "w": 1200,
+   "x": 0,
+   "y": 3720
+  },
+  "A4-Phone-List-Dark.dc.html": {
+   "h": 844,
+   "is_interactive": true,
+   "page": "dark",
+   "title": "4 · Android list, dark",
+   "w": 390,
+   "x": 1280,
+   "y": 3720
+  },
+  "A4-Phone-List-Light.dc.html": {
+   "h": 844,
+   "is_interactive": true,
+   "page": "dark",
+   "title": "4 · Android list, light",
+   "w": 390,
+   "x": 2220,
+   "y": 3720
+  },
+  "A4-Phone-Message-Dark.dc.html": {
+   "h": 844,
+   "is_interactive": true,
+   "page": "dark",
+   "title": "4 · Android message, dark",
+   "w": 390,
+   "x": 1750,
+   "y": 3720
+  },
+  "A5-Mac.dc.html": {
+   "h": 760,
+   "is_interactive": true,
+   "page": "layout",
+   "title": "5 · Mac",
+   "w": 1200,
+   "x": 0,
+   "y": 0
+  },
+  "A5-Phone-Alt.dc.html": {
+   "h": 844,
+   "is_interactive": true,
+   "page": "layout",
+   "title": "5 · Android, Studio tab",
+   "w": 390,
+   "x": 1750,
+   "y": 0
+  },
+  "A5-Phone-List.dc.html": {
+   "h": 844,
+   "is_interactive": true,
+   "page": "layout",
+   "title": "5 · Android list",
+   "w": 390,
+   "x": 1280,
+   "y": 0
+  },
+  "A6-Mac.dc.html": {
+   "h": 760,
+   "is_interactive": true,
+   "page": "layout",
+   "title": "6 · Mac",
+   "w": 1200,
+   "x": 0,
+   "y": 1144
+  },
+  "A6-Phone-Alt.dc.html": {
+   "h": 844,
+   "is_interactive": true,
+   "page": "layout",
+   "title": "6 · Android, message",
+   "w": 390,
+   "x": 1750,
+   "y": 1240
+  },
+  "A6-Phone-List.dc.html": {
+   "h": 844,
+   "is_interactive": true,
+   "page": "layout",
+   "title": "6 · Android list",
+   "w": 390,
+   "x": 1280,
+   "y": 1240
+  },
+  "A7-Mac.dc.html": {
+   "h": 760,
+   "is_interactive": true,
+   "page": "layout",
+   "title": "7 · Mac",
+   "w": 1200,
+   "x": 0,
+   "y": 2480
+  },
+  "A7-Phone-Alt.dc.html": {
+   "h": 844,
+   "is_interactive": true,
+   "page": "layout",
+   "title": "7 · Android, all read",
+   "w": 390,
+   "x": 1750,
+   "y": 2480
+  },
+  "A7-Phone-List.dc.html": {
+   "h": 844,
+   "is_interactive": true,
+   "page": "layout",
+   "title": "7 · Android list",
+   "w": 390,
+   "x": 1280,
+   "y": 2480
+  },
+  "A8-Mac.dc.html": {
+   "h": 760,
+   "is_interactive": true,
+   "page": "layout",
+   "title": "8 · Mac",
+   "w": 1200,
+   "x": 0,
+   "y": 3720
+  },
+  "A8-Phone-Alt.dc.html": {
+   "h": 844,
+   "is_interactive": true,
+   "page": "layout",
+   "title": "8 · Android, two folded",
+   "w": 390,
+   "x": 1750,
+   "y": 3720
+  },
+  "A8-Phone-List.dc.html": {
+   "h": 844,
+   "is_interactive": true,
+   "page": "layout",
+   "title": "8 · Android list",
+   "w": 390,
+   "x": 1280,
+   "y": 3720
+  },
+  "B-Mac.dc.html": {
+   "h": 760,
+   "is_interactive": true,
+   "page": "directions",
+   "title": "B · Mac",
+   "w": 1200,
+   "x": 0,
+   "y": 1240
+  },
+  "B-Phone-List.dc.html": {
+   "h": 844,
+   "is_interactive": true,
+   "page": "directions",
+   "title": "B · Android, inbox",
+   "w": 390,
+   "x": 1280,
+   "y": 1240
+  },
+  "B-Phone-Message.dc.html": {
+   "h": 844,
+   "is_interactive": true,
+   "page": "directions",
+   "title": "B · Android, message",
+   "w": 390,
+   "x": 2220,
+   "y": 1240
+  },
+  "B-Phone-Open.dc.html": {
+   "h": 844,
+   "is_interactive": true,
+   "page": "directions",
+   "title": "B · Android, newsletters open",
+   "w": 390,
+   "x": 1750,
+   "y": 1240
+  },
+  "C-Mac.dc.html": {
+   "h": 760,
+   "is_interactive": true,
+   "page": "directions",
+   "title": "C · Mac",
+   "w": 1200,
+   "x": 0,
+   "y": 2480
+  },
+  "C-Phone-List.dc.html": {
+   "h": 844,
+   "is_interactive": true,
+   "page": "directions",
+   "title": "C · Android, what is left",
+   "w": 390,
+   "x": 1750,
+   "y": 2480
+  },
+  "C-Phone-Message.dc.html": {
+   "h": 844,
+   "is_interactive": true,
+   "page": "directions",
+   "title": "C · Android, current message",
+   "w": 390,
+   "x": 1280,
+   "y": 2480
+  },
+  "C-Phone-Nav.dc.html": {
+   "h": 844,
+   "is_interactive": true,
+   "page": "directions",
+   "title": "C · Android, menu",
+   "w": 390,
+   "x": 2220,
+   "y": 2480
+  },
+  "Main.dc.html": {
+   "h": 760,
+   "is_interactive": true,
+   "page": "directions",
+   "title": "A · Mac",
+   "w": 1200,
+   "x": 0,
+   "y": 0
+  },
+  "App-Mac.dc.html": {
+   "x": 0,
+   "y": 0,
+   "w": 1200,
+   "h": 760,
+   "title": "Mac",
+   "page": "app",
+   "is_interactive": true
+  },
+  "App-List.dc.html": {
+   "x": 1280,
+   "y": 0,
+   "w": 390,
+   "h": 844,
+   "title": "Android",
+   "page": "app",
+   "is_interactive": true
+  },
+  "App-Studio.dc.html": {
+   "x": 1750,
+   "y": 0,
+   "w": 390,
+   "h": 844,
+   "title": "Android, Studio tab",
+   "page": "app",
+   "is_interactive": true
+  },
+  "App-Caught-Up.dc.html": {
+   "x": 2220,
+   "y": 0,
+   "w": 390,
+   "h": 844,
+   "title": "Android, nothing new",
+   "page": "app",
+   "is_interactive": true
+  },
+  "App-Folders.dc.html": {
+   "x": 2690,
+   "y": 0,
+   "w": 390,
+   "h": 844,
+   "title": "Android, folders",
+   "page": "app",
+   "is_interactive": true
+  },
+  "App-Mac-Light.dc.html": {
+   "x": 0,
+   "y": 1240,
+   "w": 1200,
+   "h": 760,
+   "title": "Mac",
+   "page": "app",
+   "is_interactive": true
+  },
+  "App-List-Light.dc.html": {
+   "x": 1280,
+   "y": 1240,
+   "w": 390,
+   "h": 844,
+   "title": "Android",
+   "page": "app",
+   "is_interactive": true
+  },
+  "App-Message-Light.dc.html": {
+   "x": 1750,
+   "y": 1240,
+   "w": 390,
+   "h": 844,
+   "title": "Android, conversation",
+   "page": "app",
+   "is_interactive": true
+  },
+  "App-Compose-Light.dc.html": {
+   "x": 2220,
+   "y": 1240,
+   "w": 390,
+   "h": 844,
+   "title": "Android, reply",
+   "page": "app",
+   "is_interactive": true
+  },
+  "App-Mac-Compose.dc.html": {
+   "x": 0,
+   "y": 2480,
+   "w": 1200,
+   "h": 760,
+   "title": "Mac, reply",
+   "page": "app",
+   "is_interactive": true
+  },
+  "App-Message.dc.html": {
+   "x": 1280,
+   "y": 2480,
+   "w": 390,
+   "h": 844,
+   "title": "Android, conversation",
+   "page": "app",
+   "is_interactive": true
+  },
+  "App-Compose.dc.html": {
+   "x": 1750,
+   "y": 2480,
+   "w": 390,
+   "h": 844,
+   "title": "Android, reply",
+   "page": "app",
+   "is_interactive": true
+  },
+  "App-Swipe.dc.html": {
+   "x": 2220,
+   "y": 2480,
+   "w": 390,
+   "h": 844,
+   "title": "Android, swipes",
+   "page": "app",
+   "is_interactive": true
+  },
+  "App-Mac-Search.dc.html": {
+   "x": 0,
+   "y": 3720,
+   "w": 1200,
+   "h": 760,
+   "title": "Mac",
+   "page": "app",
+   "is_interactive": true
+  },
+  "App-Search.dc.html": {
+   "x": 1280,
+   "y": 3720,
+   "w": 390,
+   "h": 844,
+   "title": "Android",
+   "page": "app",
+   "is_interactive": true
+  },
+  "App-Mac-Add.dc.html": {
+   "x": 0,
+   "y": 4960,
+   "w": 1200,
+   "h": 760,
+   "title": "Mac",
+   "page": "app",
+   "is_interactive": true
+  },
+  "App-Add-1.dc.html": {
+   "x": 1280,
+   "y": 4960,
+   "w": 390,
+   "h": 844,
+   "title": "Android, address",
+   "page": "app",
+   "is_interactive": true
+  },
+  "App-Add-2.dc.html": {
+   "x": 1750,
+   "y": 4960,
+   "w": 390,
+   "h": 844,
+   "title": "Android, sign in",
+   "page": "app",
+   "is_interactive": true
+  },
+  "App-Add-3.dc.html": {
+   "x": 2220,
+   "y": 4960,
+   "w": 390,
+   "h": 844,
+   "title": "Android, finish",
+   "page": "app",
+   "is_interactive": true
+  }
+ },
+ "createdOnFiles": {
+  "at": "2026-12-25T02:50:00Z",
+  "v": 1
+ },
+ "designSystems": [],
+ "launch": {
+  "page": "app",
+  "view": "canvas"
+ },
+ "notes": {
+  "opt1": {
+   "kind": "title1",
+   "maxW": 2530,
+   "page": "dark",
+   "text": "1. Graphite",
+   "w": 240,
+   "x": 0,
+   "y": -240
+  },
+  "opt2": {
+   "kind": "title1",
+   "maxW": 2530,
+   "page": "dark",
+   "text": "2. Black",
+   "w": 240,
+   "x": 0,
+   "y": 1000
+  },
+  "opt3": {
+   "kind": "title1",
+   "maxW": 2530,
+   "page": "dark",
+   "text": "3. Dusk",
+   "w": 240,
+   "x": 0,
+   "y": 2240
+  },
+  "opt4": {
+   "kind": "title1",
+   "maxW": 2530,
+   "page": "dark",
+   "text": "4. Account color",
+   "w": 240,
+   "x": 0,
+   "y": 3480
+  },
+  "opt5": {
+   "kind": "title1",
+   "maxW": 2060,
+   "page": "layout",
+   "text": "5. Account tabs",
+   "w": 240,
+   "x": 0,
+   "y": -240
+  },
+  "opt6": {
+   "kind": "title1",
+   "maxW": 2060,
+   "page": "layout",
+   "text": "6. One line each",
+   "w": 240,
+   "x": 0,
+   "y": 1000
+  },
+  "opt7": {
+   "kind": "title1",
+   "maxW": 2060,
+   "page": "layout",
+   "text": "7. New, then seen",
+   "w": 240,
+   "x": 0,
+   "y": 2240
+  },
+  "opt8": {
+   "kind": "title1",
+   "maxW": 2060,
+   "page": "layout",
+   "text": "8. By account",
+   "w": 240,
+   "x": 0,
+   "y": 3480
+  },
+  "tA": {
+   "kind": "title1",
+   "maxW": 2610,
+   "page": "directions",
+   "text": "A. One list",
+   "w": 240,
+   "x": 0,
+   "y": -240
+  },
+  "tB": {
+   "kind": "title1",
+   "maxW": 2610,
+   "page": "directions",
+   "text": "B. People first",
+   "w": 240,
+   "x": 0,
+   "y": 1000
+  },
+  "tC": {
+   "kind": "title1",
+   "maxW": 2610,
+   "page": "directions",
+   "text": "C. Queue",
+   "w": 240,
+   "x": 0,
+   "y": 2240
+  },
+  "app0": {
+   "x": 0,
+   "y": -240,
+   "text": "Inbox",
+   "kind": "title1",
+   "maxW": 3080,
+   "page": "app"
+  },
+  "app1": {
+   "x": 0,
+   "y": 1000,
+   "text": "Light mode",
+   "kind": "title1",
+   "maxW": 2610,
+   "page": "app"
+  },
+  "app2": {
+   "x": 0,
+   "y": 2240,
+   "text": "Reading and replying",
+   "kind": "title1",
+   "maxW": 2610,
+   "page": "app"
+  },
+  "app3": {
+   "x": 0,
+   "y": 3480,
+   "text": "Search",
+   "kind": "title1",
+   "maxW": 1670,
+   "page": "app"
+  },
+  "app4": {
+   "x": 0,
+   "y": 4720,
+   "text": "Adding a Stalwart account",
+   "kind": "title1",
+   "maxW": 2610,
+   "page": "app"
+  }
+ },
+ "order": [
+  "Main.dc.html",
+  "A-Phone-List.dc.html",
+  "A-Phone-Nav.dc.html",
+  "A-Phone-Message.dc.html",
+  "B-Mac.dc.html",
+  "B-Phone-List.dc.html",
+  "B-Phone-Open.dc.html",
+  "B-Phone-Message.dc.html",
+  "C-Mac.dc.html",
+  "C-Phone-Message.dc.html",
+  "C-Phone-List.dc.html",
+  "C-Phone-Nav.dc.html",
+  "A1-Mac-Dark.dc.html",
+  "A1-Phone-List-Dark.dc.html",
+  "A1-Phone-Message-Dark.dc.html",
+  "A1-Phone-List-Light.dc.html",
+  "A2-Mac-Dark.dc.html",
+  "A2-Phone-List-Dark.dc.html",
+  "A2-Phone-Message-Dark.dc.html",
+  "A2-Phone-List-Light.dc.html",
+  "A3-Mac-Dark.dc.html",
+  "A3-Phone-List-Dark.dc.html",
+  "A3-Phone-Message-Dark.dc.html",
+  "A3-Phone-List-Light.dc.html",
+  "A4-Mac-Dark.dc.html",
+  "A4-Phone-List-Dark.dc.html",
+  "A4-Phone-Message-Dark.dc.html",
+  "A4-Phone-List-Light.dc.html",
+  "A5-Mac.dc.html",
+  "A5-Phone-List.dc.html",
+  "A5-Phone-Alt.dc.html",
+  "A6-Mac.dc.html",
+  "A6-Phone-List.dc.html",
+  "A6-Phone-Alt.dc.html",
+  "A7-Mac.dc.html",
+  "A7-Phone-List.dc.html",
+  "A7-Phone-Alt.dc.html",
+  "A8-Mac.dc.html",
+  "A8-Phone-List.dc.html",
+  "A8-Phone-Alt.dc.html",
+  "App-Mac.dc.html",
+  "App-List.dc.html",
+  "App-Studio.dc.html",
+  "App-Caught-Up.dc.html",
+  "App-Folders.dc.html",
+  "App-Mac-Light.dc.html",
+  "App-List-Light.dc.html",
+  "App-Message-Light.dc.html",
+  "App-Compose-Light.dc.html",
+  "App-Mac-Compose.dc.html",
+  "App-Message.dc.html",
+  "App-Compose.dc.html",
+  "App-Swipe.dc.html",
+  "App-Mac-Search.dc.html",
+  "App-Search.dc.html",
+  "App-Mac-Add.dc.html",
+  "App-Add-1.dc.html",
+  "App-Add-2.dc.html",
+  "App-Add-3.dc.html"
+ ],
+ "pages": [
+  {
+   "id": "directions",
+   "name": "Three directions"
+  },
+  {
+   "id": "dark",
+   "name": "A, dark mode options"
+  },
+  {
+   "id": "layout",
+   "name": "A1, layout options"
+  },
+  {
+   "id": "app",
+   "name": "Chosen: tabs, new then seen"
+  }
+ ],
+ "title": "Mail client UI directions"
+}

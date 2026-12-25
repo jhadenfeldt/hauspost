@@ -1,0 +1,8 @@
+target/
+build/
+.gradle/
+.build/
+DerivedData/
+local.properties
+.DS_Store
+.idea/
