@@ -16,6 +16,7 @@
     <string name="archive">Archive</string>
     <string name="delete">Delete</string>
     <string name="mark_read">Read</string>
+    <string name="mark_unread">Unread</string>
     <string name="undo">Undo</string>
     <string name="archived">Archived</string>
     <string name="deleted">Deleted</string>
@@ -114,8 +115,25 @@
     <string name="color_orange">Orange</string>
     <string name="color_teal">Teal</string>
     <string name="color_pink">Pink</string>
+    <string name="color_green">Green</string>
+    <string name="color_purple">Purple</string>
+    <string name="color_red">Red</string>
+    <string name="color_yellow">Yellow</string>
+    <string name="color_cyan">Cyan</string>
+    <string name="color_lime">Lime</string>
+    <string name="color_brown">Brown</string>
+    <string name="color_gray">Gray</string>
 
     <string name="mark_as_read">Mark as read</string>
+    <string name="settings">Settings</string>
+    <string name="swipes">Swiping mail in the inbox</string>
+    <string name="swipe_right">Swipe right</string>
+    <string name="swipe_left">Swipe left</string>
+    <string name="read_or_unread">Mark as read or unread</string>
+    <string name="nothing">Nothing</string>
+    <string name="account">Account</string>
+    <string name="save">Save</string>
+    <string name="remove_account">Remove account</string>
     <string name="notifications">Notifications</string>
     <string name="check_for_mail">New mail</string>
     <string name="instantly">Instantly</string>

@@ -28,7 +28,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Text
@@ -114,9 +113,21 @@ fun HauspostApp(model: MailViewModel) {
                     BackHandler(onBack = model::closeSpam)
                     SpamScreen(state, spam, onBack = model::closeSpam, model::open)
                 }
+                state.accounts.any { it.id == state.editing } -> {
+                    val account = state.accounts.first { it.id == state.editing }
+                    BackHandler { model.editAccount(null) }
+                    AccountScreen(account, onBack = { model.editAccount(null) }, model::saveAccount, onRemove = { model.removeAccount(account.id) })
+                }
                 state.delivery != null -> {
                     BackHandler { model.showNotifications(false) }
                     Notifications(state, model)
+                }
+                state.showSettings -> {
+                    BackHandler { model.showSettings(false) }
+                    SettingsScreen(
+                        state.swipes, Delivery.of(LocalContext.current), state.accounts, onBack = { model.showSettings(false) },
+                        onSwipes = model::choose, onNotifications = { model.showNotifications(true) }, onAccount = { model.editAccount(it.id) },
+                    )
                 }
                 state.showDrafts -> {
                     BackHandler { model.showDrafts(false) }
@@ -189,13 +200,13 @@ private fun Home(state: UiState, model: MailViewModel) {
         scrimColor = Color.Black.copy(alpha = .5f),
         drawerContent = {
             Drawer(
-                state.accounts, state.counts[null] ?: 0, state.drafts.size,
-                onInbox = { scope.launch { drawer.close() } },
+                state.accounts, state.tab, state.counts[null] ?: 0, state.drafts.size,
+                onInbox = { scope.launch { drawer.close() }; model.showTab(null) },
                 onDrafts = { scope.launch { drawer.close() }; model.showDrafts(true) },
                 onSpam = { scope.launch { drawer.close() }; model.showSpam() },
-                onNotifications = { scope.launch { drawer.close() }; model.showNotifications(true) },
+                onSettings = { scope.launch { drawer.close() }; model.showSettings(true) },
                 onAdd = { scope.launch { drawer.close() }; model.startAdding() },
-                onRemove = model::removeAccount,
+                onAccount = { scope.launch { drawer.close() }; model.showTab(it.id) },
             )
         },
     ) {
@@ -203,8 +214,7 @@ private fun Home(state: UiState, model: MailViewModel) {
             state,
             onMenu = { scope.launch { drawer.open() } },
             onTab = model::showTab, onRefresh = model::refresh, onMore = model::loadMoreSeen,
-            onOpen = model::open, onArchive = { model.archive(it.account, it.thread) },
-            onSeen = model::markSeen, onAllSeen = model::markAllSeen,
+            onOpen = model::open, onSwipe = model::swipe, onAllSeen = model::markAllSeen,
             onCompose = model::compose, onDrafts = { model.showDrafts(true) },
         )
     }
@@ -212,17 +222,17 @@ private fun Home(state: UiState, model: MailViewModel) {
 
 @Composable
 fun Drawer(
-    accounts: List<Account>, newCount: Int, draftCount: Int,
-    onInbox: () -> Unit, onDrafts: () -> Unit, onSpam: () -> Unit, onNotifications: () -> Unit, onAdd: () -> Unit, onRemove: (Long) -> Unit,
+    accounts: List<Account>, tab: Long?, newCount: Int, draftCount: Int,
+    onInbox: () -> Unit, onDrafts: () -> Unit, onSpam: () -> Unit, onSettings: () -> Unit, onAdd: () -> Unit, onAccount: (Account) -> Unit,
 ) {
     val palette = LocalPalette.current
-    var removing by remember { mutableStateOf<Account?>(null) }
+    fun chosen(on: Boolean) = if (on) Modifier.background(palette.selected) else Modifier
     Column(
         Modifier.width(304.dp).fillMaxHeight().background(palette.drawer).systemBarsPadding().padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-            DrawerRow(Modifier.background(palette.selected).clickable(onClick = onInbox)) {
+            DrawerRow(chosen(tab == null).clickable(onClick = onInbox)) {
                 Glyph(Icons.Inbox, null)
                 Text(stringResource(R.string.inbox), Modifier.weight(1f), fontWeight = Strong)
                 if (newCount > 0) Text("$newCount", color = palette.faint)
@@ -241,30 +251,20 @@ fun Drawer(
                 color = palette.faint, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
             )
             accounts.forEach { account ->
-                DrawerRow {
+                DrawerRow(chosen(tab == account.id).clickable { onAccount(account) }) {
                     AccountBar(palette.account(account.color.toInt()), Modifier.height(24.dp))
                     Text(account.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    TextButton(onClick = { removing = account }) { Text(stringResource(R.string.remove), color = palette.faint, fontSize = 13.sp) }
                 }
             }
         }
-        DrawerRow(Modifier.clickable(onClick = onNotifications)) {
-            Glyph(Icons.Bell, null)
-            Text(stringResource(R.string.notifications))
+        DrawerRow(Modifier.clickable(onClick = onSettings)) {
+            Glyph(Icons.Settings, null)
+            Text(stringResource(R.string.settings))
         }
         DrawerRow(Modifier.clickable(onClick = onAdd)) {
             Glyph(Icons.Plus, null)
             Text(stringResource(R.string.add_account))
         }
-    }
-    removing?.let { account ->
-        AlertDialog(
-            onDismissRequest = { removing = null },
-            title = { Text(stringResource(R.string.remove_title, account.name)) },
-            text = { Text(stringResource(R.string.remove_text)) },
-            confirmButton = { TextButton({ removing = null; onRemove(account.id) }) { Text(stringResource(R.string.remove)) } },
-            dismissButton = { TextButton({ removing = null }) { Text(stringResource(R.string.cancel)) } },
-        )
     }
 }
 

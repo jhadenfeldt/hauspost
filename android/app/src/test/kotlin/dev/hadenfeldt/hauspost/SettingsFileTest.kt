@@ -1,6 +1,8 @@
 package dev.hadenfeldt.hauspost
 
 import android.app.Application
+import dev.hadenfeldt.hauspost.ui.Graphite
+import dev.hadenfeldt.hauspost.ui.Light
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertThrows
 import org.junit.Test
@@ -62,11 +64,14 @@ class SettingsFileTest {
     }
 
     @Test fun picksColors() {
-        assertEquals(1, freeColor(0xff6d00, listOf(0)))
-        assertEquals(0, freeColor(0xff6d00, listOf(1))) // taken
-        assertEquals(1, freeColor(0xff6d00, listOf(0, 1, 2, 3))) // all are taken
-        assertEquals(3, freeColor(0xff0033, emptyList())) // red is nearer to pink, across zero
-        assertEquals(2, freeColor(0x808080, listOf(0, 1)))
-        assertEquals(0, freeColor(null, emptyList()))
+        fun free(wanted: Int?, vararg used: Int) = AccountColor.entries[AccountColor.free(wanted, used.toList())]
+        assertEquals(AccountColor.Orange, free(0xff6d00, 0))
+        assertEquals(AccountColor.Blue, free(0xff6d00, 1)) // taken
+        assertEquals(AccountColor.Orange, free(0xff6d00, *AccountColor.entries.indices.toList().toIntArray())) // all are taken
+        assertEquals(AccountColor.Red, free(0xff0011)) // nearest across zero
+        assertEquals(AccountColor.Gray, free(0x808080))
+        assertEquals(AccountColor.Teal, free(null, 0, 1, 3))
+        assertEquals(AccountColor.entries.size, Graphite.accounts.size)
+        assertEquals(AccountColor.entries.size, Light.accounts.size)
     }
 }

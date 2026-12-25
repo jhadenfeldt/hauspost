@@ -37,28 +37,40 @@ data class Palette(
     val button: Color,
     val accent: Color,
     val onAccent: Color,
+    /** One for each [dev.hadenfeldt.hauspost.AccountColor]. */
     val accounts: List<Color>,
 )
 
-private val Graphite = Palette(
+internal val Graphite = Palette(
     dark = true,
     background = Color(0xFF1C1E22), drawer = Color(0xFF15171A),
     ink = Color(0xFFE8EAED), faint = Color(0xFFA3A9B3), line = Color(0xFF2E3137),
     selected = Color(0xFF2B3547), button = Color(0xFF2A2D33),
     accent = Color(0xFF8AB4F8), onAccent = Color(0xFF0F2342),
-    accounts = listOf(Color(0xFF8AB4F8), Color(0xFFF0A562), Color(0xFF5CC9B4), Color(0xFFF19AC0)),
+    accounts = listOf(
+        Color(0xFF8AB4F8), Color(0xFFF0A562), Color(0xFF5CC9B4), Color(0xFFF19AC0),
+        Color(0xFF81C995), Color(0xFFC7A6F7), Color(0xFFF28B82), Color(0xFFF2CF5B),
+        Color(0xFF78D9EC), Color(0xFFB7D36A), Color(0xFFC9A58A), Color(0xFFB4BAC4),
+    ),
 )
 
-private val Light = Palette(
+internal val Light = Palette(
     dark = false,
     background = Color(0xFFFFFFFF), drawer = Color(0xFFF1F3F7),
     ink = Color(0xFF1B1D21), faint = Color(0xFF5F6570), line = Color(0xFFE3E5E9),
     selected = Color(0xFFE2EAF7), button = Color(0xFFEDEFF2),
     accent = Color(0xFF1F5FBF), onAccent = Color(0xFFFFFFFF),
-    accounts = listOf(Color(0xFF1F5FBF), Color(0xFFB4500B), Color(0xFF0C7566), Color(0xFFA83268)),
+    accounts = listOf(
+        Color(0xFF1F5FBF), Color(0xFFB4500B), Color(0xFF0C7566), Color(0xFFA83268),
+        Color(0xFF256F2A), Color(0xFF7B3FC4), Color(0xFFC5221F), Color(0xFF7D5B00),
+        Color(0xFF096C83), Color(0xFF526800), Color(0xFF7A5540), Color(0xFF5A6270),
+    ),
 )
 
 val LocalPalette = staticCompositionLocalOf { Graphite }
+
+/** For what takes mail or an account away. */
+val Palette.danger get() = if (dark) Color(0xFFF28B82) else Color(0xFFB3261E)
 
 fun Palette.account(index: Int) = accounts[index % accounts.size]
 
@@ -99,7 +111,8 @@ object Icons {
     val Down = icon("M6 9.5l6 6 6-6")
     val Draft = icon("M6 3.5h8l4 4v13H6zM14 3.5v4h4M9 12h6M9 16h4")
     val Spam = icon("M8.5 3.5h7l5 5v7l-5 5h-7l-5-5v-7zM12 8v4.5M12 15.8v.2")
-    val Bell = icon("M6 16.5v-5.5a6 6 0 0 1 12 0v5.5l1.5 1.500h-15zM10 20.500h4M12 5v-1.500")
+    val Unread = icon("M4 6h16v12.500H4zM4 7l8 6 8-6")
+    val Settings = icon("M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4")
     val Clip = icon("M18 11l-6.5 6.5a3.5 3.5 0 0 1-5-5L13.500 5.500a2.300 2.300 0 0 1 3.300 3.300L10 15.500")
 
     private fun icon(path: String) = ImageVector.Builder(defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f)

@@ -2,7 +2,6 @@ package dev.hadenfeldt.hauspost
 
 import android.app.Application
 import android.content.Context
-import android.graphics.Color
 import android.net.Uri
 import android.text.format.DateFormat
 import androidx.compose.runtime.getValue
@@ -37,7 +36,6 @@ import uniffi.hauspost.findServer
 import uniffi.hauspost.signIn
 import java.io.IOException
 import java.util.Date
-import kotlin.math.abs
 
 data class UiState(
     /** False until storage has been read once, to avoid a flash of the wrong screen. */
@@ -59,6 +57,10 @@ data class UiState(
     val spam: List<InboxRow>? = null,
     /** What is chosen on the Notifications screen, while that is open. */
     val delivery: Delivery? = null,
+    val swipes: Swipes = Swipes(),
+    val showSettings: Boolean = false,
+    /** The account whose page is open. */
+    val editing: Long? = null,
     val adding: AddAccount? = null,
     val toast: Toast? = null,
 )
@@ -155,6 +157,7 @@ class MailViewModel(
     private var lookup: Job? = null
 
     init {
+        _state.update { it.copy(swipes = Swipes.of(app)) }
         viewModelScope.launch { reload() }
     }
 
@@ -261,7 +264,15 @@ class MailViewModel(
         viewModelScope.launch { reload() }
     }
 
-    fun markSeen(row: InboxRow) = act(row.account) { mail.markSeen(row.account, row.thread, true) }
+    fun markSeen(row: InboxRow, seen: Boolean = true) = act(row.account) { mail.markSeen(row.account, row.thread, seen) }
+
+    fun swipe(row: InboxRow, swipe: Swipe, seen: Boolean) = when (swipe) {
+        Swipe.Archive -> archive(row.account, row.thread)
+        Swipe.Delete -> delete(row.account, row.thread)
+        Swipe.Read -> markSeen(row, !seen)
+        Swipe.Spam -> markSpam(row.account, row.thread)
+        Swipe.None -> Unit
+    }
 
     fun markAllSeen() {
         val tab = _state.value.tab
@@ -318,6 +329,26 @@ class MailViewModel(
 
     fun closeSpam() = _state.update { it.copy(spam = null) }
 
+    // ---- Settings ----
+
+    fun showSettings(show: Boolean) = _state.update { it.copy(showSettings = show) }
+
+    fun choose(swipes: Swipes) {
+        swipes.save(getApplication())
+        _state.update { it.copy(swipes = swipes) }
+    }
+
+    fun editAccount(id: Long?) = _state.update { it.copy(editing = id) }
+
+    fun saveAccount(account: Account) {
+        editAccount(null)
+        viewModelScope.launch {
+            withContext(io) { mail.updateAccount(account.id, account.name, account.color, account.inUnified) }
+            reload()
+            arrangeDelivery() // Android shows the name too
+        }
+    }
+
     // ---- Notifications ----
 
     /** Mail was fetched in the background. */
@@ -341,7 +372,7 @@ class MailViewModel(
                 if (mail.accounts().any { it.id == account }) mail.conversation(account, thread, false).lastOrNull() else null
             } ?: return@launch
             stopAdding()
-            _state.update { it.copy(spam = null, showDrafts = false, delivery = null) }
+            _state.update { it.copy(spam = null, showDrafts = false, delivery = null, showSettings = false, editing = null) }
             open(account, thread, newest.subject)
         }
     }
@@ -484,12 +515,17 @@ class MailViewModel(
 
     // ---- Accounts ----
 
-    fun removeAccount(id: Long) = act(null) {
-        mail.removeAccount(id)
-        arrangeDelivery()
+    fun removeAccount(id: Long) {
+        editAccount(null)
+        act(null) {
+            mail.removeAccount(id)
+            arrangeDelivery()
+        }
     }
 
-    fun startAdding() = _state.update { it.copy(adding = AddAccount(color = it.accounts.size % COLORS), toast = null) }
+    private fun usedColors() = _state.value.accounts.map { it.color.toInt() }
+
+    fun startAdding() = _state.update { it.copy(adding = AddAccount(color = AccountColor.free(null, usedColors())), toast = null) }
 
     fun stopAdding() {
         stopWaiting()
@@ -557,7 +593,7 @@ class MailViewModel(
                 address = account.address, server = account.host, username = account.username,
                 // Many people leave the address as the name, which is too long for a tab.
                 name = account.name.takeUnless { '@' in it }.orEmpty(),
-                color = freeColor(account.color, _state.value.accounts.map { it.color.toInt() }),
+                color = AccountColor.free(account.color, usedColors()),
                 imported = accounts, position = position,
             )
         }
@@ -614,31 +650,20 @@ class MailViewModel(
         for (account in own) {
             mail.addAccount(login, account.remoteId, form.name.trim().ifEmpty { account.name }, form.color.toUByte(), form.inAll)
         }
-        shared.filter { it.remoteId in form.shared }.forEachIndexed { i, account ->
+        val used = (usedColors() + form.color).toMutableList()
+        for (account in shared.filter { it.remoteId in form.shared }) {
+            val color = AccountColor.free(null, used).also { used += it }
             val name = account.name.substringBefore('@').replaceFirstChar { it.uppercase() }
-            mail.addAccount(login, account.remoteId, name, ((form.color + 1 + i) % COLORS).toUByte(), form.inAll)
+            mail.addAccount(login, account.remoteId, name, color.toUByte(), form.inAll)
         }
     }
 
     companion object {
-        const val COLORS = 4
         private const val PAGE = 200
 
         /** Time to press Undo. A little longer than the button is there. */
         const val SEND_DELAY = 7_000L
     }
-}
-
-/** The color of the app that is closest to [wanted], or the first free one when another account has that. */
-internal fun freeColor(wanted: Int?, used: List<Int>): Int {
-    val free = (0..<MailViewModel.COLORS).filter { it !in used }
-    val next = free.firstOrNull() ?: (used.size % MailViewModel.COLORS)
-    val hsv = FloatArray(3)
-    Color.colorToHSV(wanted ?: return next, hsv)
-    if (hsv[1] < 0.15f) return next // gray
-    val hues = listOf(215f, 25f, 172f, 333f)
-    val closest = hues.indices.minBy { i -> abs(hues[i] - hsv[0]).let { minOf(it, 360 - it) } }
-    return if (free.isEmpty() || closest in free) closest else next
 }
 
 private class Intro(private val context: Context) : QuoteIntro {

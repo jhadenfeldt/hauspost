@@ -335,6 +335,11 @@ impl Mail {
         Ok(id)
     }
 
+    /// Changes how an account appears. The server keeps its own name for it.
+    pub fn update_account(&self, id: i64, name: String, color: u8, in_unified: bool) -> Result<()> {
+        Ok(self.engine.update_account(id, &name, color, in_unified)?)
+    }
+
     /// Removes an account from this device, and its password once no account needs it.
     pub fn remove_account(&self, id: i64) -> Result<()> {
         let accounts = self.engine.accounts()?;

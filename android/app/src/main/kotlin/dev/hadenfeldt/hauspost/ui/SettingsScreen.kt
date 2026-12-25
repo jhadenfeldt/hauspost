@@ -1,0 +1,168 @@
+package dev.hadenfeldt.hauspost.ui
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.hadenfeldt.hauspost.Delivery
+import dev.hadenfeldt.hauspost.R
+import dev.hadenfeldt.hauspost.Swipe
+import dev.hadenfeldt.hauspost.Swipes
+import uniffi.hauspost.Account
+
+@Composable
+fun SettingsScreen(
+    swipes: Swipes,
+    delivery: Delivery,
+    accounts: List<Account>,
+    onBack: () -> Unit,
+    onSwipes: (Swipes) -> Unit,
+    onNotifications: () -> Unit,
+    onAccount: (Account) -> Unit,
+) = Column(Modifier.fillMaxSize().systemBarsPadding()) {
+    /** The side being chosen: true for right. */
+    var choosing by remember { mutableStateOf<Boolean?>(null) }
+    TopBar(R.string.settings, onBack)
+    Column(Modifier.verticalScroll(rememberScrollState())) {
+        Heading(R.string.swipes)
+        SettingRow(stringResource(R.string.swipe_right), stringResource(swipes.right.title)) { choosing = true }
+        SettingRow(stringResource(R.string.swipe_left), stringResource(swipes.left.title)) { choosing = false }
+        Heading(R.string.notifications)
+        val how = when (delivery) {
+            Delivery.Instant -> R.string.instantly
+            Delivery.Regular -> R.string.regularly
+            Delivery.Off -> R.string.never
+        }
+        SettingRow(stringResource(R.string.check_for_mail), stringResource(how), onClick = onNotifications)
+        Heading(R.string.accounts)
+        accounts.forEach { account -> SettingRow(account.name, account.username, account) { onAccount(account) } }
+    }
+    choosing?.let { right ->
+        ChooseSwipe(right, if (right) swipes.right else swipes.left, onClose = { choosing = null }) {
+            choosing = null
+            onSwipes(if (right) swipes.copy(right = it) else swipes.copy(left = it))
+        }
+    }
+}
+
+@Composable
+private fun ChooseSwipe(right: Boolean, chosen: Swipe, onClose: () -> Unit, onChoose: (Swipe) -> Unit) = AlertDialog(
+    onDismissRequest = onClose,
+    title = { Text(stringResource(if (right) R.string.swipe_right else R.string.swipe_left)) },
+    text = {
+        Column(Modifier.selectableGroup().verticalScroll(rememberScrollState())) {
+            Swipe.entries.forEach { swipe ->
+                Row(
+                    Modifier.fillMaxWidth().selectable(swipe == chosen, role = Role.RadioButton) { onChoose(swipe) }.heightIn(min = 48.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    RadioButton(swipe == chosen, null)
+                    Text(stringResource(swipe.title), color = LocalPalette.current.ink)
+                }
+            }
+        }
+    },
+    confirmButton = { TextButton(onClose) { Text(stringResource(R.string.cancel)) } },
+)
+
+private val Swipe.title
+    get() = when (this) {
+        Swipe.Archive -> R.string.archive
+        Swipe.Delete -> R.string.delete
+        Swipe.Read -> R.string.read_or_unread
+        Swipe.Spam -> R.string.mark_spam
+        Swipe.None -> R.string.nothing
+    }
+
+/** How one account appears in the app. */
+@Composable
+fun AccountScreen(account: Account, onBack: () -> Unit, onSave: (Account) -> Unit, onRemove: () -> Unit) {
+    var edited by remember(account.id) { mutableStateOf(account) }
+    var removing by remember { mutableStateOf(false) }
+    val save = { if (edited.name.isNotBlank()) onSave(edited.copy(name = edited.name.trim())) }
+    Column(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
+        TopBar(R.string.account, onBack)
+        Column(
+            Modifier.widthIn(max = 520.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 22.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
+        ) {
+            Text(account.username, color = LocalPalette.current.faint)
+            Field(R.string.name, edited.name, { edited = edited.copy(name = it) }, KeyboardOptions(imeAction = ImeAction.Done))
+            ColorChoice(edited.color.toInt()) { edited = edited.copy(color = it.toUByte()) }
+            SwitchRow(stringResource(R.string.show_in_all), stringResource(R.string.show_in_all_text), edited.inUnified) { edited = edited.copy(inUnified = it) }
+            Button(save, Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled = edited.name.isNotBlank(), shape = RoundedCornerShape(8.dp)) {
+                Text(stringResource(R.string.save), fontWeight = FontWeight.SemiBold)
+            }
+            TextButton({ removing = true }, Modifier.fillMaxWidth()) { Text(stringResource(R.string.remove_account), color = LocalPalette.current.danger) }
+        }
+    }
+    if (removing) {
+        AlertDialog(
+            onDismissRequest = { removing = false },
+            title = { Text(stringResource(R.string.remove_title, account.name)) },
+            text = { Text(stringResource(R.string.remove_text)) },
+            confirmButton = { TextButton({ removing = false; onRemove() }) { Text(stringResource(R.string.remove)) } },
+            dismissButton = { TextButton({ removing = false }) { Text(stringResource(R.string.cancel)) } },
+        )
+    }
+}
+
+@Composable
+internal fun TopBar(title: Int, onBack: () -> Unit) =
+    Row(Modifier.padding(start = 6.dp, top = 8.dp, end = 6.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        IconButton(Icons.Back, stringResource(R.string.back), onBack)
+        Text(stringResource(title), Modifier.semantics { heading() }, fontSize = 20.sp, fontWeight = Strong)
+    }
+
+@Composable
+internal fun Heading(text: Int) = Text(
+    stringResource(text), Modifier.padding(start = 16.dp, top = 22.dp, bottom = 6.dp).semantics { heading() },
+    color = LocalPalette.current.faint, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+)
+
+@Composable
+private fun SettingRow(title: String, value: String, account: Account? = null, onClick: () -> Unit) = Row(
+    Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onClick).heightIn(min = 60.dp).padding(horizontal = 16.dp, vertical = 8.dp),
+    horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically,
+) {
+    account?.let { AccountBar(LocalPalette.current.account(it.color.toInt()), Modifier.height(32.dp)) }
+    Column(Modifier.weight(1f)) {
+        Text(title, fontWeight = FontWeight.SemiBold)
+        Text(value, color = LocalPalette.current.faint, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}

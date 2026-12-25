@@ -80,7 +80,7 @@ class Notifier(private val context: Context, private val mail: Mail) {
 
     private fun base(account: Account) = NotificationCompat.Builder(context, channel(account.id))
         .setSmallIcon(R.drawable.ic_notification)
-        .setColor(COLORS[account.color.toInt() % COLORS.size])
+        .setColor(AccountColor.entries[account.color.toInt() % AccountColor.entries.size].notification.toInt())
         .setSubText(account.name)
         .setGroup("${account.id}")
         .setGroupAlertBehavior(NotificationCompat.GROUP_ALERT_CHILDREN)
@@ -145,7 +145,6 @@ class Notifier(private val context: Context, private val mail: Mail) {
         private const val CHANNEL = "account-"
         private const val MAIL = 1
         private const val MOST = 24
-        private val COLORS = listOf(0xFF1F5FBF, 0xFFB4500B, 0xFF0C7566, 0xFFA83268).map { it.toInt() }
 
         fun channel(account: Long) = "$CHANNEL$account"
 

@@ -23,11 +23,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import dev.hadenfeldt.hauspost.Delivery
 import dev.hadenfeldt.hauspost.R
 import uniffi.hauspost.Account
@@ -47,10 +44,7 @@ fun NotificationsScreen(
     onAccount: (Account) -> Unit,
 ) = Column(Modifier.fillMaxSize().systemBarsPadding()) {
     val palette = LocalPalette.current
-    Row(Modifier.padding(start = 6.dp, top = 8.dp, end = 6.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        IconButton(Icons.Back, stringResource(R.string.back), onBack)
-        Text(stringResource(R.string.notifications), Modifier.semantics { heading() }, fontSize = 20.sp, fontWeight = Strong)
-    }
+    TopBar(R.string.notifications, onBack)
     Column(Modifier.verticalScroll(rememberScrollState())) {
         when {
             delivery == Delivery.Off -> Unit
@@ -78,12 +72,6 @@ fun NotificationsScreen(
         }
     }
 }
-
-@Composable
-private fun Heading(text: Int) = Text(
-    stringResource(text), Modifier.padding(start = 16.dp, top = 22.dp, bottom = 6.dp).semantics { heading() },
-    color = LocalPalette.current.faint, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
-)
 
 @Composable
 private fun Choice(title: Int, text: Int, on: Boolean, onChoose: () -> Unit) = Row(

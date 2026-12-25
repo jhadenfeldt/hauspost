@@ -16,6 +16,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
@@ -29,6 +30,8 @@ import dev.hadenfeldt.hauspost.ui.HauspostTheme
 import dev.hadenfeldt.hauspost.ui.InboxScreen
 import dev.hadenfeldt.hauspost.ui.LocalPalette
 import dev.hadenfeldt.hauspost.ui.NotificationsScreen
+import dev.hadenfeldt.hauspost.ui.SettingsScreen
+import dev.hadenfeldt.hauspost.ui.AccountScreen
 import dev.hadenfeldt.hauspost.ui.SpamScreen
 import dev.hadenfeldt.hauspost.ui.ToastBar
 import org.junit.Assert.assertEquals
@@ -107,8 +110,8 @@ class ScreensTest {
     }
 
     @Composable
-    private fun Inbox(state: UiState, onOpen: (InboxRow) -> Unit = {}, onArchive: (InboxRow) -> Unit = {}, onSeen: (InboxRow) -> Unit = {}, onCompose: () -> Unit = {}) =
-        InboxScreen(state, {}, {}, {}, {}, onOpen, onArchive, onSeen, {}, onCompose, {})
+    private fun Inbox(state: UiState, onOpen: (InboxRow) -> Unit = {}, onSwipe: (InboxRow, Swipe, Boolean) -> Unit = { _, _, _ -> }, onCompose: () -> Unit = {}) =
+        InboxScreen(state, {}, {}, {}, {}, onOpen, onSwipe, {}, onCompose, {})
 
     @Test fun inboxDark() = show("inbox-dark") { Inbox(inbox) }
 
@@ -128,7 +131,7 @@ class ScreensTest {
 
     @Test fun conversationLight() = show("conversation-light", dark = false) { ConversationScreen(conversation, home, {}, {}, {}, {}, {}, {}) }
 
-    @Test fun drawer() = show("drawer") { Drawer(inbox.accounts, 3, 2, {}, {}, {}, {}, {}, {}) }
+    @Test fun drawer() = show("drawer") { Drawer(inbox.accounts, null, 3, 2, {}, {}, {}, {}, {}, {}) }
 
     @Test fun add1() = show("add-1") {
         AddAccountScreen(AddAccount(address = "sam@garden.example", server = "", error = MailException.ServerNotFound()), true, {}, {}, {}, {}, {}, {})
@@ -241,17 +244,71 @@ class ScreensTest {
         assertEquals(listOf("Hi", 2L), listOf(draft.body, draft.account))
     }
 
+    @Test fun swipesCanBeChanged() {
+        val did = mutableListOf<String>()
+        var swipes by mutableStateOf(Swipes(Swipe.Delete, Swipe.None))
+        compose.setContent { HauspostTheme { Inbox(inbox.copy(swipes = swipes), {}, { row, swipe, _ -> did += "$swipe ${row.sender}" }) } }
+        fun nora() = compose.onNodeWithText("Nora", substring = true)
+        nora().performTouchInput { swipeRight() }
+        nora().performTouchInput { swipeLeft() }
+        compose.runOnIdle { swipes = Swipes(Swipe.None, Swipe.Spam) }
+        nora().performTouchInput { swipeRight() }
+        nora().performTouchInput { swipeLeft() }
+        compose.waitForIdle()
+        assertEquals(listOf("Delete Nora Lindqvist", "Spam Nora Lindqvist"), did)
+    }
+
+    @Test fun swiping() {
+        compose.setContent { HauspostTheme(true) { Inbox(inbox.copy(swipes = Swipes(Swipe.Delete, Swipe.Read))) } }
+        compose.onNodeWithText("Nora", substring = true).performTouchInput { down(centerLeft); moveBy(androidx.compose.ui.geometry.Offset(400f, 0f)) }
+        compose.onNodeWithText("Dad", substring = true).performTouchInput { down(1, centerRight); moveBy(1, androidx.compose.ui.geometry.Offset(-400f, 0f)) }
+        compose.onRoot().captureRoboImage("build/screens/swiping.png")
+    }
+
+    @Test fun settings() = show("settings") { SettingsScreen(Swipes(), Delivery.Regular, inbox.accounts, {}, {}, {}, {}) }
+
+    @Test fun colors() = show("colors") {
+        val many = AccountColor.entries.map { Account(it.ordinal + 1L, it.name, "x", true, it.ordinal.toUByte(), true) }
+        Inbox(UiState(ready = true, accounts = many, seen = many.map { row(it, it.name, "Hello", "", at("08:00")) }))
+    }
+
+    @Test fun menuWithEveryColor() = show("colors-light", dark = false) {
+        Drawer(AccountColor.entries.map { Account(it.ordinal + 1L, it.name, "x", true, it.ordinal.toUByte(), true) }, 3, 0, 0, {}, {}, {}, {}, {}, {})
+    }
+
+    @Test fun accountPageDark() = show("account-dark") { AccountScreen(studio.copy(color = 7u), {}, {}, {}) }
+
+    @Test fun accountPage() = show("account", dark = false) { AccountScreen(studio, {}, {}, {}) }
+
+    @Test fun choosingASwipe() {
+        var swipes by mutableStateOf(Swipes())
+        compose.setContent { HauspostTheme(true) { SettingsScreen(swipes, Delivery.Regular, inbox.accounts, {}, { swipes = it }, {}, {}) } }
+        compose.onNodeWithText("Swipe left").performClick()
+        compose.onNodeWithText("Delete").performClick()
+        compose.waitForIdle()
+        assertEquals(Swipes(Swipe.Archive, Swipe.Delete), swipes)
+    }
+
+    @Test fun renamingAnAccount() {
+        var saved: Account? = null
+        compose.setContent { HauspostTheme { AccountScreen(studio, {}, { saved = it }, {}) } }
+        compose.onNodeWithText("Name").performTextReplacement("  Büro ")
+        compose.onNodeWithText("Show in All").performClick()
+        compose.onNodeWithText("Save").performClick()
+        assertEquals(studio.copy(name = "Büro", inUnified = !studio.inUnified), saved)
+    }
+
     @Test fun swipesAndTapsDoWhatTheySay() {
         val did = mutableListOf<String>()
         compose.setContent {
-            HauspostTheme { Inbox(inbox, { did += "open ${it.sender}" }, { did += "archive ${it.sender}" }, { did += "seen ${it.sender}" }) }
+            HauspostTheme { Inbox(inbox, { did += "open ${it.sender}" }, { row, swipe, seen -> did += "$swipe ${row.sender} $seen" }) }
         }
         compose.onNodeWithText("Nora", substring = true).assertIsDisplayed().performTouchInput { swipeRight() }
         compose.onNodeWithText("Petra", substring = true).performTouchInput { swipeLeft() }
-        compose.onNodeWithText("Dad", substring = true).performTouchInput { swipeLeft() } // already read
+        compose.onNodeWithText("Dad", substring = true).performTouchInput { swipeLeft() }
         compose.onNodeWithText("Ines", substring = true).performClick()
         compose.waitForIdle()
-        assertEquals(listOf("archive Nora Lindqvist", "seen Petra Vance", "open Ines Okafor"), did)
+        assertEquals(listOf("Archive Nora Lindqvist false", "Read Petra Vance false", "Read Dad true", "open Ines Okafor"), did)
     }
 
     @Test fun designedMailIsLockedDown() {

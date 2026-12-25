@@ -133,6 +133,20 @@ class StalwartTest {
         model.markSeen(answer)
         model.until("one read conversation") { it.new.isEmpty() && it.seen.size == 1 }
 
+        // Unread again, and read, by swiping.
+        val read = model.state.value.seen.single()
+        model.swipe(read, Swipe.Read, seen = true)
+        model.until("unread") { it.new.size == 1 && it.seen.isEmpty() }
+        model.swipe(read, Swipe.Read, seen = false)
+        model.until("read again") { it.new.isEmpty() && it.seen.size == 1 }
+
+        val named = model.state.value.accounts.single()
+        model.editAccount(named.id)
+        model.saveAccount(named.copy(name = "Büro", color = 2u, inUnified = false))
+        model.until("renamed") { it.accounts.single().name == "Büro" && it.editing == null && it.seen.isEmpty() } // not in All
+        model.saveAccount(named)
+        model.until("named back") { it.accounts.single() == named && it.seen.size == 1 }
+
         // Spam, and back.
         model.markSpam(row.account, row.thread)
         model.until("spam") { it.seen.isEmpty() && (it.toast as? Toast.Moved)?.how == Move.Spam }

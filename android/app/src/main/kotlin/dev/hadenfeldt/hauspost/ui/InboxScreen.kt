@@ -1,6 +1,6 @@
 package dev.hadenfeldt.hauspost.ui
 
-import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animate
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.Orientation
@@ -38,8 +38,13 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -58,7 +63,10 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.hadenfeldt.hauspost.R
+import dev.hadenfeldt.hauspost.Swipe
+import dev.hadenfeldt.hauspost.Swipes
 import dev.hadenfeldt.hauspost.UiState
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import uniffi.hauspost.Account
 import uniffi.hauspost.InboxRow
@@ -73,8 +81,8 @@ fun InboxScreen(
     onRefresh: () -> Unit,
     onMore: () -> Unit,
     onOpen: (InboxRow) -> Unit,
-    onArchive: (InboxRow) -> Unit,
-    onSeen: (InboxRow) -> Unit,
+    /** Also says whether the conversation has been read. */
+    onSwipe: (InboxRow, Swipe, Boolean) -> Unit,
     onAllSeen: () -> Unit,
     onCompose: () -> Unit,
     onDrafts: () -> Unit,
@@ -116,7 +124,7 @@ fun InboxScreen(
                         }
                         items(state.new, key = { "n${it.account} ${it.thread}" }) { row ->
                             val account = accounts[row.account] ?: return@items
-                            Swipeable(onArchive = { onArchive(row) }, onSeen = { onSeen(row) }, Modifier.animateItem()) {
+                            Swipeable(state.swipes, seen = false, onSwipe = { onSwipe(row, it, false) }, Modifier.animateItem()) {
                                 NewRow(row, account, showAccount = state.tab == null && accounts.size > 1) { onOpen(row) }
                             }
                         }
@@ -125,7 +133,7 @@ fun InboxScreen(
                         item("seen") { Section(stringResource(R.string.section_seen)) }
                         items(state.seen, key = { "s${it.account} ${it.thread}" }) { row ->
                             val account = accounts[row.account] ?: return@items
-                            Swipeable(onArchive = { onArchive(row) }, onSeen = null, Modifier.animateItem()) {
+                            Swipeable(state.swipes, seen = true, onSwipe = { onSwipe(row, it, true) }, Modifier.animateItem()) {
                                 SeenRow(row, account) { onOpen(row) }
                             }
                         }
@@ -256,45 +264,64 @@ private fun Line(text: String, modifier: Modifier = Modifier, strong: Boolean = 
 @Composable
 private fun Small(text: String) = Text(text, color = LocalPalette.current.faint, fontSize = 12.sp, maxLines = 1)
 
-/** Swipe right to archive, left to mark as read. Screen readers get both as actions. */
+/** What a swipe shows underneath, for mail that is read or not. */
+private fun Swipe.label(seen: Boolean) = when (this) {
+    Swipe.Archive -> R.string.archive
+    Swipe.Delete -> R.string.delete
+    Swipe.Read -> if (seen) R.string.mark_unread else R.string.mark_read
+    Swipe.Spam -> R.string.spam
+    Swipe.None -> null
+}
+
+private fun Swipe.icon(seen: Boolean) = when (this) {
+    Swipe.Archive -> Icons.Archive
+    Swipe.Delete -> Icons.Delete
+    Swipe.Spam -> Icons.Spam
+    Swipe.Read, Swipe.None -> if (seen) Icons.Unread else Icons.Check
+}
+
+/** Screen readers get every action by name, whatever is chosen for the swipes. */
 @Composable
-private fun Swipeable(onArchive: () -> Unit, onSeen: (() -> Unit)?, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+private fun Swipeable(swipes: Swipes, seen: Boolean, onSwipe: (Swipe) -> Unit, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     val palette = LocalPalette.current
-    val offset = remember { Animatable(0f) }
+    var offset by remember { mutableFloatStateOf(0f) }
     val scope = rememberCoroutineScope()
+    var settling by remember { mutableStateOf<Job?>(null) }
     val threshold = with(LocalDensity.current) { 100.dp.toPx() }
-    val archive = stringResource(R.string.archive)
-    val read = stringResource(R.string.mark_read)
+    val now by rememberUpdatedState(swipes)
+    val labels = Swipe.entries.mapNotNull { swipe -> swipe.label(seen)?.let { swipe to stringResource(it) } }
     val drag = rememberDraggableState { delta ->
-        val to = offset.value + delta
-        scope.launch { offset.snapTo(if (onSeen == null) to.coerceAtLeast(0f) else to) }
+        offset = (offset + delta)
+            .coerceIn(if (now.left == Swipe.None) 0f else Float.NEGATIVE_INFINITY, if (now.right == Swipe.None) 0f else Float.POSITIVE_INFINITY)
     }
     Box(
         modifier.clipToBounds().semantics(mergeDescendants = true) {
-            customActions = listOfNotNull(
-                CustomAccessibilityAction(archive) { onArchive(); true },
-                onSeen?.let { CustomAccessibilityAction(read) { it(); true } },
-            )
-        }.draggable(drag, Orientation.Horizontal, onDragStopped = {
+            customActions = labels.map { (swipe, label) -> CustomAccessibilityAction(label) { onSwipe(swipe); true } }
+        }.draggable(drag, Orientation.Horizontal, onDragStarted = { settling?.cancel() }, onDragStopped = {
             when {
-                offset.value > threshold -> onArchive()
-                offset.value < -threshold -> onSeen?.invoke()
+                offset > threshold -> onSwipe(now.right)
+                offset < -threshold -> onSwipe(now.left)
             }
-            offset.animateTo(0f)
+            settling = scope.launch { animate(offset, 0f) { value, _ -> offset = value } }
         }),
     ) {
-        if (offset.value != 0f) {
-            val right = offset.value > 0
+        if (offset != 0f) {
+            val right = offset > 0
+            val swipe = if (right) swipes.right else swipes.left
+            val (background, color) = when (swipe) {
+                Swipe.Archive -> palette.accent to palette.onAccent
+                Swipe.Delete -> palette.danger to palette.onAccent
+                else -> palette.button to palette.ink
+            }
             Row(
-                Modifier.matchParentSize().background(if (right) palette.accent else palette.button).padding(horizontal = 18.dp),
+                Modifier.matchParentSize().background(background).padding(horizontal = 18.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp, if (right) Alignment.Start else Alignment.End),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                val color = if (right) palette.onAccent else palette.ink
-                Glyph(if (right) Icons.Archive else Icons.Check, null, tint = color)
-                Text(if (right) archive else read, color = color, fontWeight = FontWeight.SemiBold)
+                Glyph(swipe.icon(seen), null, tint = color)
+                swipe.label(seen)?.let { Text(stringResource(it), color = color, fontWeight = FontWeight.SemiBold) }
             }
         }
-        Box(Modifier.offset { IntOffset(offset.value.roundToInt(), 0) }) { content() }
+        Box(Modifier.offset { IntOffset(offset.roundToInt(), 0) }) { content() }
     }
 }

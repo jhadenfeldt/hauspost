@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -49,6 +50,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
+import dev.hadenfeldt.hauspost.AccountColor
 import dev.hadenfeldt.hauspost.AddAccount
 import dev.hadenfeldt.hauspost.R
 import uniffi.hauspost.MailException
@@ -122,7 +124,7 @@ private fun Title(title: Int, text: Int) = Column(verticalArrangement = Arrangem
 }
 
 @Composable
-private fun Field(
+internal fun Field(
     label: Int, value: String, onChange: (String) -> Unit, keyboard: KeyboardOptions, onNext: () -> Unit = {},
     hint: String? = null, hidden: Boolean = false, trailing: (@Composable () -> Unit)? = null,
 ) = OutlinedTextField(
@@ -190,22 +192,9 @@ private fun SignInForm(form: AddAccount, edit: ((AddAccount) -> AddAccount) -> U
 
 @Composable
 private fun Choose(form: AddAccount, edit: ((AddAccount) -> AddAccount) -> Unit) {
-    val palette = LocalPalette.current
     Title(R.string.signed_in, R.string.choose_text)
     Field(R.string.name, form.name, { text -> edit { it.copy(name = text) } }, KeyboardOptions(imeAction = ImeAction.Done))
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(stringResource(R.string.color), fontWeight = FontWeight.SemiBold)
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            listOf(R.string.color_blue, R.string.color_orange, R.string.color_teal, R.string.color_pink).forEachIndexed { i, label ->
-                val name = stringResource(label)
-                Box(
-                    Modifier.size(48.dp).clip(RoundedCornerShape(8.dp)).background(if (form.color == i) palette.selected else palette.background)
-                        .selectable(form.color == i, role = Role.RadioButton) { edit { it.copy(color = i) } }.semantics { contentDescription = name },
-                    Alignment.Center,
-                ) { Box(Modifier.size(24.dp).clip(RoundedCornerShape(6.dp)).background(palette.account(i))) }
-            }
-        }
-    }
+    ColorChoice(form.color) { color -> edit { it.copy(color = color) } }
     Column {
         SwitchRow(stringResource(R.string.show_in_all), stringResource(R.string.show_in_all_text), form.inAll) { on -> edit { it.copy(inAll = on) } }
         form.found.filter { !it.personal }.forEach { shared ->
@@ -217,7 +206,25 @@ private fun Choose(form: AddAccount, edit: ((AddAccount) -> AddAccount) -> Unit)
 }
 
 @Composable
-private fun SwitchRow(title: String, text: String, on: Boolean, onChange: (Boolean) -> Unit) = Row(
+internal fun ColorChoice(chosen: Int, onChoose: (Int) -> Unit) {
+    val palette = LocalPalette.current
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(stringResource(R.string.color), fontWeight = FontWeight.SemiBold)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp), maxItemsInEachRow = 6) {
+            AccountColor.entries.forEachIndexed { i, color ->
+                val name = stringResource(color.label)
+                Box(
+                    Modifier.size(48.dp).clip(RoundedCornerShape(8.dp)).background(if (chosen == i) palette.selected else palette.background)
+                        .selectable(chosen == i, role = Role.RadioButton) { onChoose(i) }.semantics { contentDescription = name },
+                    Alignment.Center,
+                ) { Box(Modifier.size(24.dp).clip(RoundedCornerShape(6.dp)).background(palette.account(i))) }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun SwitchRow(title: String, text: String, on: Boolean, onChange: (Boolean) -> Unit) = Row(
     Modifier.fillMaxWidth().toggleable(on, role = Role.Switch, onValueChange = onChange).heightIn(min = 60.dp).padding(vertical = 6.dp),
     horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically,
 ) {

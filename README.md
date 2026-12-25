@@ -6,7 +6,8 @@ A mail client for Mac and Android with one unified inbox, built to work well wit
 **Status:** early. The Android app can read, write, archive and delete mail on Stalwart and other
 JMAP servers. It shows what the spam filter suspects, and reports spam back to it. It can take over accounts
 from a settings file of K-9 Mail or Thunderbird for Android. It notifies you of new
-mail, at once if you like, without Google's services. It has no attachments yet. The Mac app comes later.
+mail, at once if you like, without Google's services. What swiping does, and the name and color
+of each account, can be changed. It has no attachments yet. The Mac app comes later.
 
 ## Plan
 
