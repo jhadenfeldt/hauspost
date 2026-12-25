@@ -7,6 +7,7 @@ import android.text.format.DateFormat
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.net.toUri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CoroutineDispatcher
@@ -32,6 +33,7 @@ import uniffi.hauspost.QuoteIntro
 import uniffi.hauspost.Sender
 import uniffi.hauspost.SignIn
 import uniffi.hauspost.Undo
+import uniffi.hauspost.findImported
 import uniffi.hauspost.findServer
 import uniffi.hauspost.signIn
 import java.io.IOException
@@ -121,6 +123,9 @@ data class AddAccount(
     val fileError: Int? = null,
 ) {
     val importing get() = imported.isNotEmpty()
+
+    /** Google only accepts app passwords, so it gets its own screen. */
+    val isGmail get() = foundServer.startsWith("imaps://imap.gmail.com/")
 }
 
 class MailViewModel(
@@ -608,11 +613,13 @@ class MailViewModel(
             try {
                 when (form.step) {
                     1 -> {
-                        val server = withContext(io) { if (form.importing) findImported(form) else findServer(form.address.trim(), form.server) }
-                        edit { it.copy(step = 2, foundServer = server, username = if (form.importing) form.username else form.address.trim()) }
+                        val server = withContext(io) { if (form.importing) findFor(form) else findServer(form.address.trim(), form.server) }
+                        // Some providers use another name than the address, and say so.
+                        val username = server.toUri().getQueryParameter("login")
+                        edit { it.copy(step = 2, foundServer = server, username = username ?: if (form.importing) form.username else form.address.trim()) }
                     }
                     2 -> {
-                        val login = withContext(io) { signIn(form.foundServer, form.username.trim(), form.password) }
+                        val login = withContext(io) { signIn(form.address.trim(), form.foundServer, form.username.trim(), form.password) }
                         val name = form.address.substringAfter('@').substringBefore('.').replaceFirstChar { it.uppercase() }
                         edit { it.copy(step = 3, password = "", signIn = login, found = login.accounts(), name = form.name.ifEmpty { name }) }
                     }
@@ -633,15 +640,17 @@ class MailViewModel(
         }
     }
 
-    /** The server from the file may only do IMAP, so the domain of the address gets a chance too. */
-    private fun findImported(form: AddAccount): String {
-        if (!form.server.isNullOrBlank()) {
-            try {
-                return findServer(form.address.trim(), form.server)
-            } catch (_: MailException) {
-            }
+    /** The settings in the file may be out of date, so the domain of the address gets a chance too. */
+    private fun findFor(form: AddAccount): String {
+        val address = form.address.trim()
+        val old = form.imported[form.position]
+        try {
+            // Not when the user has typed another server.
+            if (old.incoming != null && form.server == old.host) return findImported(address, old.incoming, old.outgoing)
+            if (!form.server.isNullOrBlank()) return findServer(address, form.server)
+        } catch (_: MailException) {
         }
-        return findServer(form.address.trim(), null)
+        return findServer(address, null)
     }
 
     private fun save(form: AddAccount) {

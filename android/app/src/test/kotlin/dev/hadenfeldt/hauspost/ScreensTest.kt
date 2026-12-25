@@ -144,6 +144,23 @@ class ScreensTest {
         )
     }
 
+    private val gmail = AddAccount(2, "sam.hollis@gmail.com", foundServer = "imaps://imap.gmail.com/?smtp=smtps%3A%2F%2Fsmtp.gmail.com", username = "sam.hollis@gmail.com")
+
+    @Test fun addGmail() = show("add-gmail") { AddAccountScreen(gmail, true, {}, {}, {}, {}, {}, {}) }
+
+    @Test fun addGmailRefused() = show("add-gmail-refused", dark = false) {
+        AddAccountScreen(gmail.copy(password = "secret", error = MailException.AuthFailed()), true, {}, {}, {}, {}, {}, {})
+    }
+
+    @Test
+    @Config(qualifiers = "w390dp-h844dp-xhdpi", fontScale = 1.6f)
+    fun addGmailWithLargeText() = show("add-gmail-large-text") { AddAccountScreen(gmail, true, {}, {}, {}, {}, {}, {}) }
+
+    @Test fun addImap() = show("add-imap") {
+        val server = "imaps://imap.bigmail.example:993/?smtp=smtp%2Bstarttls%3A%2F%2Fsmtp.bigmail.example%3A587%2F"
+        AddAccountScreen(AddAccount(2, "sam@bigmail.example", foundServer = server, username = "sam@bigmail.example"), true, {}, {}, {}, {}, {}, {})
+    }
+
     @Test fun add3() = show("add-3") {
         val found = listOf(FoundAccount("a", "sam@garden.example", true), FoundAccount("b", "plot@garden.example", false))
         AddAccountScreen(AddAccount(3, name = "Garden", color = 3, found = found), true, {}, {}, {}, {}, {}, {})

@@ -234,7 +234,7 @@ class StalwartTest {
         val context = ApplicationProvider.getApplicationContext<Application>()
         val manager = context.getSystemService(NotificationManager::class.java)
         val mail = Mail.open(folder.root.resolve("mail.db").path, Memory())
-        val login = signIn(findServer("", server), "bob@example.org", "hauspost-bob-pw")
+        val login = signIn("bob@example.org", findServer("", server), "bob@example.org", "hauspost-bob-pw")
         val bob = mail.addAccount(login, account(), "Work", 1u, true)
         receive("old")
         while (mail.sync(bob)) Unit

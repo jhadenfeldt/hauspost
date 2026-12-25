@@ -23,6 +23,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -35,6 +36,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
@@ -163,10 +165,12 @@ private fun FindServer(form: AddAccount, edit: ((AddAccount) -> AddAccount) -> U
     }
 }
 
+private const val APP_PASSWORDS = "https://myaccount.google.com/apppasswords"
+
 @Composable
 private fun SignInForm(form: AddAccount, edit: ((AddAccount) -> AddAccount) -> Unit, onNext: () -> Unit) {
     val palette = LocalPalette.current
-    Title(R.string.server_found, R.string.password_text)
+    if (form.isGmail) Title(R.string.google_title, R.string.google_text) else Title(R.string.server_found, R.string.password_text)
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(palette.button).padding(16.dp),
         horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically,
@@ -174,17 +178,33 @@ private fun SignInForm(form: AddAccount, edit: ((AddAccount) -> AddAccount) -> U
         val url = form.foundServer.toUri()
         Glyph(Icons.Check, null, tint = palette.accent)
         Column {
-            Text(url.host.orEmpty(), fontWeight = FontWeight.SemiBold)
-            if (url.scheme == "https") Text(stringResource(R.string.secure_connection), color = palette.faint)
+            Text(if (form.isGmail) form.address.trim() else url.host.orEmpty(), fontWeight = FontWeight.SemiBold)
+            if (url.scheme !in listOf("http", "imap")) Text(stringResource(R.string.secure_connection), color = palette.faint)
+            // JMAP uses the same server for everything.
+            if (url.scheme.orEmpty().startsWith("imap") && !form.isGmail) {
+                val sending = url.getQueryParameter("smtp")?.toUri()?.host
+                Text(if (sending != null) stringResource(R.string.sends_with, sending) else stringResource(R.string.cannot_send), color = palette.faint)
+            }
         }
     }
-    Field(
-        R.string.username, form.username, { text -> edit { it.copy(username = text) } },
-        KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Email, imeAction = ImeAction.Next),
-    )
+    if (form.isGmail) {
+        val browser = LocalUriHandler.current
+        var failed by remember { mutableStateOf(false) }
+        OutlinedButton(
+            // Without a browser, this fails.
+            { failed = runCatching { browser.openUri(APP_PASSWORDS) }.isFailure },
+            Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = RoundedCornerShape(8.dp),
+        ) { Text(stringResource(R.string.google_create), fontWeight = FontWeight.SemiBold) }
+        if (failed) Text(stringResource(R.string.google_no_browser, APP_PASSWORDS))
+    } else {
+        Field(
+            R.string.username, form.username, { text -> edit { it.copy(username = text) } },
+            KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Email, imeAction = ImeAction.Next),
+        )
+    }
     var visible by remember { mutableStateOf(false) }
     Field(
-        R.string.password, form.password, { text -> edit { it.copy(password = text) } },
+        if (form.isGmail) R.string.app_password else R.string.password, form.password, { text -> edit { it.copy(password = text) } },
         KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Password, imeAction = ImeAction.Go), onNext, hidden = !visible,
         trailing = { TextButton({ visible = !visible }) { Text(stringResource(if (visible) R.string.hide_password else R.string.show_password)) } },
     )
@@ -244,7 +264,7 @@ private fun errorText(error: MailException, form: AddAccount) = when (error) {
             else -> R.string.error_no_server_typed
         },
     )
-    is MailException.AuthFailed -> stringResource(R.string.error_auth)
+    is MailException.AuthFailed -> stringResource(if (form.isGmail) R.string.error_auth_google else R.string.error_auth)
     is MailException.Insecure -> stringResource(R.string.error_insecure)
     is MailException.Offline -> stringResource(R.string.error_offline)
     else -> stringResource(R.string.error_other, error.message.orEmpty())

@@ -4,7 +4,7 @@ A mail client for Mac and Android with one unified inbox, built to work well wit
 [Stalwart](https://stalw.art).
 
 **Status:** early. The Android app can read, write, archive and delete mail on Stalwart and other
-JMAP servers. It shows what the spam filter suspects, and reports spam back to it. It can take over accounts
+JMAP servers, and on Gmail and other IMAP servers. It shows what the spam filter suspects, and reports spam back to it. It can take over accounts
 from a settings file of K-9 Mail or Thunderbird for Android. It notifies you of new
 mail, at once if you like, without Google's services. What swiping does, and the name and color
 of each account, can be changed. It has no attachments yet. The Mac app comes later.
@@ -14,8 +14,24 @@ of each account, can be changed. It has no attachments yet. The Mac app comes la
 - **Shared core** (Rust): JMAP, local storage, sync, offline actions, unified inbox.
 - **Mac app** (SwiftUI) and **Android app** (Jetpack Compose) on top of the core,
   with the same look, structure and state.
-- Stalwart over JMAP first. Other account types can be added behind the same interface.
-- No central service: the apps talk only to your own servers.
+- Stalwart over JMAP first. IMAP with SMTP works behind the same interface.
+- No central service: the apps talk only to your own servers, apart from
+  [finding them](#adding-an-account).
+
+## Adding an account
+
+Type your address and Hauspost finds the servers for reading and sending. JMAP is preferred, so a
+Stalwart server is used at its best.
+
+- **Gmail** needs an [app password](https://myaccount.google.com/apppasswords), because Google does
+  not accept the normal one in mail apps. Everything else is known already. Archiving and deleting
+  work as they do in Gmail, and it stores sent mail itself. "All Mail" must be visible to IMAP,
+  as it is unless you changed that in Gmail's settings.
+- **Other addresses:** Hauspost asks the domain itself. If it has no JMAP server and publishes no settings,
+  two public services are asked: [Mozilla's list of mail providers](https://github.com/thunderbird/autoconfig),
+  and Cloudflare's DNS for the servers that receive mail for the domain. They see the domain, but never
+  your address. No lookup is made when you enter the server yourself.
+- Passwords are only sent over encrypted connections to servers with a valid certificate.
 
 ## Layout
 
@@ -30,7 +46,8 @@ of each account, can be changed. It has no attachments yet. The Mac app comes la
 ## Development server
 
 ```sh
-dev/stalwart.sh up     # http://127.0.0.1:8080, accounts alice, bob and carol @example.org
+dev/stalwart.sh up     # http://127.0.0.1:8080, IMAP at 8993, SMTP at 8465
+                       # accounts alice, bob and carol @example.org
 dev/stalwart.sh down
 ```
 
@@ -38,7 +55,7 @@ Its passwords are fixed and public. Use it for development only.
 
 ## Building
 
-Needs Rust, a JDK (21) and the Android SDK.
+Needs Rust (1.98 or newer), a JDK (21) and the Android SDK.
 
 ```sh
 rustup target add aarch64-linux-android x86_64-linux-android

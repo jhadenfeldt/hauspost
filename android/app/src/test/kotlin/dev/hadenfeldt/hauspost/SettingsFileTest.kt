@@ -9,6 +9,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import uniffi.hauspost.ImportedServer
 import java.io.IOException
 
 /** What SettingsExporter of Thunderbird for Android writes, shortened. */
@@ -28,7 +29,11 @@ internal fun settingsAccount(name: String, address: String, username: String, ho
         <username>$username</username>
         <extra><value key="autoDetectNamespace">true</value></extra>
       </incoming-server>
-      <outgoing-server type="SMTP"><host>smtp.other.example</host><username>smtp-user</username></outgoing-server>
+      <outgoing-server type="SMTP">
+        <host>smtp.other.example</host><port>587</port>
+        <connection-security>STARTTLS_REQUIRED</connection-security>
+        <username>smtp-user</username>
+      </outgoing-server>
       <settings><value key="chipColor">#ff6d00</value><value key="signatureBeforeQuotedText">false</value></settings>
       <identities>
         <identity><name>Alex</name><email>$address</email><description>Main</description>
@@ -46,13 +51,17 @@ class SettingsFileTest {
     @Test fun readsAccounts() {
         val home = settingsAccount("Büro &amp; Home", "alex@hollis.example", "alex", "mail.hollis.example")
         val bare = "<account uuid=\"2\"><incoming-server type=\"POP3\"><username>sam@garden.example</username></incoming-server></account>"
+        val plain = home.replace("SSL_TLS_REQUIRED", "NONE")
         val useless = "<account uuid=\"3\"><name>Nothing</name></account>"
+        val incoming = ImportedServer("mail.hollis.example", 993u, false, "alex")
+        val outgoing = ImportedServer("smtp.other.example", 587u, true, "smtp-user")
         assertEquals(
             listOf(
-                Imported("Büro & Home", "alex@hollis.example", "alex", "mail.hollis.example", 0xff6d00),
+                Imported("Büro & Home", "alex@hollis.example", "alex", "mail.hollis.example", 0xff6d00, incoming = incoming, outgoing = outgoing),
                 Imported("sam@garden.example", "sam@garden.example", "sam@garden.example", null, null),
+                Imported("Büro & Home", "alex@hollis.example", "alex", "mail.hollis.example", 0xff6d00, outgoing = outgoing),
             ),
-            read(settingsFile(home, bare, useless)),
+            read(settingsFile(home, bare, plain, useless)),
         )
         assertEquals(emptyList<Imported>(), read(settingsFile()))
     }

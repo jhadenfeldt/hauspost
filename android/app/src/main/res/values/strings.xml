@@ -89,6 +89,13 @@
     <string name="server_found">Server found</string>
     <string name="password_text">Your password is sent only to this server and is stored encrypted on this phone.</string>
     <string name="secure_connection">Secure connection</string>
+    <string name="sends_with">Sends with %1$s</string>
+    <string name="cannot_send">No server for sending was found. You can only read mail.</string>
+    <string name="google_title">Sign in to Google</string>
+    <string name="google_text">Google does not accept your normal password in mail apps. Create an app password and paste it here. If Google offers none, turn on 2-Step Verification first.</string>
+    <string name="google_create">Create an app password</string>
+    <string name="google_no_browser">Open this address in a browser: %1$s</string>
+    <string name="app_password">App password</string>
     <string name="username">User name</string>
     <string name="password">Password or app password</string>
     <string name="show_password">Show</string>
@@ -157,11 +164,12 @@
 
     <string name="error_import_file">This is not a settings file from K-9 Mail or Thunderbird. In that app, open Settings and choose Export settings first.</string>
     <string name="error_import_empty">There are no accounts in this file.</string>
-    <string name="error_import_server">No JMAP mail server was found for this account. Hauspost cannot use IMAP or POP3 yet. Check your connection, enter another server, or skip this account.</string>
-    <string name="error_no_server">No JMAP mail server was found for this address. You can enter the server yourself.</string>
-    <string name="error_no_server_typed">No JMAP mail server answered there. Check the name and try again.</string>
+    <string name="error_import_server">No mail server was found for this account. Hauspost cannot use POP3. Check your connection, enter another server, or skip this account.</string>
+    <string name="error_no_server">No mail server was found for this address. You can enter the server yourself.</string>
+    <string name="error_no_server_typed">No mail server answered there. Check the name and try again.</string>
     <string name="error_auth">The user name or password was not accepted.</string>
-    <string name="error_insecure">This server has no encrypted connection, so your password would be readable on the way. Use an https address.</string>
+    <string name="error_auth_google">Google did not accept this. Use an app password with 16 letters, not your normal password.</string>
+    <string name="error_insecure">This server has no encrypted connection, so your password would be readable on the way. It cannot be used.</string>
     <string name="error_offline">Could not reach the server. Check your connection and try again.</string>
     <string name="error_other">Something went wrong: %1$s</string>
     <string name="status_offline">Offline. Showing saved mail.</string>

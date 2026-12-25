@@ -3,6 +3,7 @@ package dev.hadenfeldt.hauspost
 import android.util.Xml
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserException
+import uniffi.hauspost.ImportedServer
 import java.io.IOException
 import java.io.InputStream
 
@@ -18,6 +19,9 @@ data class Imported(
     val selected: Boolean = true,
     /** It is in Hauspost already. */
     val known: Boolean = false,
+    /** Null when it was POP3 or not encrypted. */
+    val incoming: ImportedServer? = null,
+    val outgoing: ImportedServer? = null,
 )
 
 /** Reads a `.k9s` file, which both apps write in the same format. Throws [IOException] for any other file. */
@@ -37,6 +41,7 @@ fun readSettingsFile(input: InputStream): List<Imported> {
                     path += xml.name
                     if (path.joinToString("/") == ACCOUNT) values = mutableMapOf()
                     key = xml.getAttributeValue(null, "key")
+                    if (xml.name == INCOMING) xml.getAttributeValue(null, "type")?.let { values[TYPE] = it }
                 }
                 XmlPullParser.TEXT -> {
                     val place = path.joinToString("/").removePrefix("$ACCOUNT/") + key?.let { "#$it" }.orEmpty()
@@ -61,10 +66,14 @@ fun readSettingsFile(input: InputStream): List<Imported> {
 private const val ACCOUNT = "k9settings/accounts/account"
 private const val NAME = "name"
 private const val EMAIL = "identities/identity/email"
-private const val HOST = "incoming-server/host"
-private const val USERNAME = "incoming-server/username"
+private const val INCOMING = "incoming-server"
+private const val OUTGOING = "outgoing-server"
+private const val TYPE = "$INCOMING/type"
+private const val HOST = "$INCOMING/host"
+private const val USERNAME = "$INCOMING/username"
 private const val COLOR = "settings/value#chipColor"
-private val WANTED = setOf(NAME, EMAIL, HOST, USERNAME, COLOR)
+private val WANTED = setOf(NAME, EMAIL, COLOR) +
+    listOf(INCOMING, OUTGOING).flatMap { server -> listOf("host", "port", "connection-security", "username").map { "$server/$it" } }
 
 private fun account(values: Map<String, String>): Imported? {
     val address = values[EMAIL] ?: values[USERNAME]?.takeIf { '@' in it } ?: return null
@@ -74,5 +83,16 @@ private fun account(values: Map<String, String>): Imported? {
         username = values[USERNAME] ?: address,
         host = values[HOST],
         color = values[COLOR]?.removePrefix("#")?.toIntOrNull(16),
+        incoming = if (values[TYPE] == "IMAP") server(values, INCOMING) else null,
+        outgoing = server(values, OUTGOING),
     )
+}
+
+private fun server(values: Map<String, String>, kind: String): ImportedServer? {
+    val starttls = when (values["$kind/connection-security"]) {
+        "SSL_TLS_REQUIRED" -> false
+        "STARTTLS_REQUIRED" -> true
+        else -> return null
+    }
+    return ImportedServer(values["$kind/host"] ?: return null, values["$kind/port"]?.toUShortOrNull(), starttls, values["$kind/username"].orEmpty())
 }
