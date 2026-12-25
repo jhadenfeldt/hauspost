@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
+<!-- The app icon with a wider gap and chimney, to stay clear at this size. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
-    <path android:strokeColor="#FFFFFF" android:strokeWidth="2" android:strokeLineCap="round" android:strokeLineJoin="round"
-        android:pathData="M3,10.5 L12,3.5 L21,10.5 V20.5 H3 Z M3,10.500 L12,16 L21,10.500" />
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M11.31,2.87 A1.11,1.11 0 0 1 12.69,2.87 L15.87,5.38 A0.25,0.25 0 0 0 16.29,5.18 L16.29,2.95 A0.63,0.63 0 0 1 16.92,2.32 L19.94,2.32 A0.63,0.63 0 0 1 20.57,2.95 L20.57,8.99 A0.16,0.16 0 0 0 20.63,9.12 L21.14,9.52 A0.19,0.19 0 0 1 21.14,9.82 L12.18,16.04 A0.32,0.32 0 0 1 11.82,16.04 L2.86,9.82 A0.19,0.19 0 0 1 2.86,9.52 Z" />
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M2,12.92 A0.32,0.32 0 0 1 2.5,12.66 L11.46,18.88 A0.95,0.95 0 0 0 12.54,18.88 L21.5,12.66 A0.32,0.32 0 0 1 22,12.92 L22,20.57 A1.11,1.11 0 0 1 20.89,21.68 L3.11,21.68 A1.11,1.11 0 0 1 2,20.57 Z" />
 </vector>
