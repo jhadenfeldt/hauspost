@@ -1,4 +1,5 @@
 use crate::backend::*;
+use crate::text::Address;
 use crate::{Error, Result};
 use base64::Engine as _;
 use serde_json::{Map, Value, json};
@@ -7,6 +8,7 @@ use url::{Host, Url};
 
 const CORE: &str = "urn:ietf:params:jmap:core";
 const MAIL: &str = "urn:ietf:params:jmap:mail";
+const SUBMISSION: &str = "urn:ietf:params:jmap:submission";
 const MAX_BODY: u64 = 50 * 1024 * 1024;
 const EMAIL_PROPERTIES: [&str; 9] = [
     "id", "threadId", "mailboxIds", "keywords", "from", "subject", "preview", "receivedAt", "hasAttachment",
@@ -124,6 +126,8 @@ pub struct JmapBackend {
     api: Url,
     authorization: String,
     accounts: Vec<RemoteAccount>,
+    /// Accounts that can send.
+    senders: Vec<String>,
     max_calls: usize,
     max_get: usize,
 }
@@ -153,6 +157,8 @@ impl JmapBackend {
         if accounts.is_empty() {
             return Err(Error::AuthFailed);
         }
+        let can_send = |(id, a): (&String, &Value)| a["accountCapabilities"][SUBMISSION].is_object().then(|| id.clone());
+        let senders = body["accounts"].as_object().into_iter().flatten().filter_map(can_send).collect();
         // The address may be relative.
         let api = session.join(body["apiUrl"].as_str().unwrap_or_default()).map_err(protocol)?;
         require_secure(&api)?;
@@ -166,6 +172,7 @@ impl JmapBackend {
             api,
             authorization,
             accounts,
+            senders,
         })
     }
 
@@ -175,21 +182,45 @@ impl JmapBackend {
 
     /// Runs the calls in order and returns one `(name, arguments)` for each.
     fn call(&self, calls: &[(&str, Value)]) -> Result<Vec<(String, Value)>> {
+        self.call_using(&[CORE, MAIL], calls)
+    }
+
+    fn call_using(&self, using: &[&str], calls: &[(&str, Value)]) -> Result<Vec<(String, Value)>> {
         let calls: Vec<_> = calls.iter().enumerate().map(|(i, (n, a))| json!([n, a, i.to_string()])).collect();
         let count = calls.len();
-        let body = json!({ "using": [CORE, MAIL], "methodCalls": calls });
+        let body = json!({ "using": using, "methodCalls": calls });
         let request = self.agent.post(self.api.as_str()).header("Authorization", &self.authorization);
         let mut answer = read(request.send_json(&body).map_err(offline)?)?;
-        let responses: Vec<_> = answer["methodResponses"]
-            .as_array_mut()
-            .into_iter()
-            .flatten()
-            .map(|r| (text(&r[0]), r[1].take()))
-            .collect();
+        let mut responses = Vec::with_capacity(count);
+        for r in answer["methodResponses"].as_array_mut().into_iter().flatten() {
+            // Sending adds a second answer to one call, about the message it moved. Skip that.
+            if r[2].as_str() == Some(&responses.len().to_string()) {
+                responses.push((text(&r[0]), r[1].take()));
+            }
+        }
         if responses.len() != count {
             return Err(Error::Protocol(format!("{} answers to {count} calls", responses.len())));
         }
         Ok(responses)
+    }
+
+    /// Looks among the newest messages of a mailbox.
+    fn find_message(&self, account: &str, mailbox: &str, message_id: &str) -> Result<Option<String>> {
+        let answers = self.call(&[
+            ("Email/query", json!({
+                "accountId": account, "filter": { "inMailbox": mailbox }, "limit": 100.min(self.max_get),
+                "sort": [{ "property": "receivedAt", "isAscending": false }],
+            })),
+            ("Email/get", json!({
+                "accountId": account, "properties": ["id", "messageId"],
+                "#ids": { "resultOf": "0", "name": "Email/query", "path": "/ids" },
+            })),
+        ])?;
+        if let Some((_, error)) = answers.iter().find(|(name, _)| name == "error") {
+            return Err(method_error(error));
+        }
+        let mut found = answers[1].1["list"].as_array().into_iter().flatten();
+        Ok(found.find(|e| strings(&e["messageId"]).any(|id| id == message_id)).map(|e| text(&e["id"])))
     }
 
     /// One call whose failure is an error.
@@ -222,6 +253,21 @@ fn method_error(value: &Value) -> Error {
 
 fn text(value: &Value) -> String {
     value.as_str().unwrap_or_default().to_string()
+}
+
+fn addresses(value: &Value) -> Vec<Address> {
+    let address = |a: &Value| Address { name: text(&a["name"]), email: text(&a["email"]) };
+    value.as_array().into_iter().flatten().map(address).filter(|a| !a.email.is_empty()).collect()
+}
+
+/// What a `/set` call says about one object it was asked to create or change.
+fn outcome(name: &str, got: &Value, refused: &str, id: &str) -> Outcome {
+    let error = if name == "error" { got } else { &got[refused][id] };
+    match error["type"].as_str() {
+        None => Outcome::Done,
+        Some(kind) if is_transient(kind) => Outcome::Later,
+        Some(kind) => Outcome::Rejected(error["description"].as_str().filter(|d| !d.is_empty()).unwrap_or(kind).to_string()),
+    }
 }
 
 fn strings(value: &Value) -> impl Iterator<Item = String> {
@@ -342,7 +388,7 @@ impl Backend for JmapBackend {
 
     fn conversation(&self, account: &str, thread: &str) -> Result<Vec<(Email, Body)>> {
         let properties: Vec<_> =
-            EMAIL_PROPERTIES.iter().chain(&["textBody", "htmlBody", "bodyValues"]).collect();
+            EMAIL_PROPERTIES.iter().chain(&["textBody", "htmlBody", "bodyValues", "replyTo", "to", "cc", "messageId", "references"]).collect();
         let answers = self.call(&[
             ("Thread/get", json!({ "accountId": account, "ids": [thread] })),
             ("Email/get", json!({
@@ -356,7 +402,17 @@ impl Backend for JmapBackend {
         }
         let list = answers[1].1["list"].as_array().into_iter().flatten();
         list.map(|e| {
-            let body = Body { text: parse_body(e, "textBody", "text/plain"), html: parse_body(e, "htmlBody", "text/html") };
+            let body = Body {
+                text: parse_body(e, "textBody", "text/plain"),
+                html: parse_body(e, "htmlBody", "text/html"),
+                envelope: Envelope {
+                    reply_to: addresses(&e["replyTo"]),
+                    to: addresses(&e["to"]),
+                    cc: addresses(&e["cc"]),
+                    message_id: strings(&e["messageId"]).collect(),
+                    references: strings(&e["references"]).collect(),
+                },
+            };
             Ok((parse_email(e)?, body))
         })
         .collect()
@@ -392,15 +448,88 @@ impl Backend for JmapBackend {
                 })
                 .collect();
             let answers = self.call(&calls)?;
-            outcomes.extend(updates.iter().zip(answers).map(|((id, _), (name, got))| {
-                let error = if name == "error" { &got } else { &got["notUpdated"][id] };
-                match error["type"].as_str() {
-                    None => Outcome::Done,
-                    Some(kind) if is_transient(kind) => Outcome::Later,
-                    Some(kind) => Outcome::Rejected(kind.to_string()),
-                }
-            }));
+            outcomes.extend(updates.iter().zip(answers).map(|((id, _), (name, got))| outcome(&name, &got, "notUpdated", id)));
         }
         Ok(outcomes)
+    }
+
+    fn identities(&self, account: &str) -> Result<Vec<Identity>> {
+        if !self.senders.iter().any(|a| a == account) {
+            return Ok(Vec::new());
+        }
+        let arguments = json!({ "accountId": account, "ids": null });
+        let (name, got) = self.call_using(&[CORE, SUBMISSION], &[("Identity/get", arguments)])?.remove(0);
+        if name == "error" {
+            return Err(method_error(&got));
+        }
+        let identity = |i: &Value| Identity { id: text(&i["id"]), name: text(&i["name"]), email: text(&i["email"]) };
+        // An address like *@example.org stands for a whole domain and cannot be a sender itself.
+        let usable = |i: &Identity| i.email.contains('@') && !i.email.starts_with('*');
+        Ok(got["list"].as_array().into_iter().flatten().map(identity).filter(usable).collect())
+    }
+
+    fn send(&self, account: &str, mail: &Outgoing, drafts: &str, sent: &str, retry: bool) -> Result<Outcome> {
+        let mut stored = None;
+        if retry {
+            for mailbox in [sent, drafts] {
+                if let Some(id) = self.find_message(account, mailbox, &mail.message_id)? {
+                    if mailbox == sent {
+                        return Ok(Outcome::Done);
+                    }
+                    stored = Some(id);
+                }
+            }
+        }
+
+        let mut calls = Vec::new();
+        if stored.is_none() {
+            let list = |a: &[Address]| -> Value {
+                a.iter().map(|a| json!({ "name": (!a.name.is_empty()).then_some(&a.name), "email": a.email })).collect()
+            };
+            let mut email = json!({
+                "mailboxIds": { drafts: true }, "keywords": { "$draft": true, "$seen": true },
+                "messageId": [mail.message_id], "from": list(std::slice::from_ref(&mail.from)), "subject": mail.subject,
+                "bodyStructure": { "type": "text/plain", "partId": "1" }, "bodyValues": { "1": { "value": mail.text } },
+            });
+            for (name, to) in [("to", &mail.to), ("cc", &mail.cc), ("bcc", &mail.bcc)] {
+                if !to.is_empty() {
+                    email[name] = list(to);
+                }
+            }
+            for (name, ids) in [("inReplyTo", &mail.in_reply_to), ("references", &mail.references)] {
+                if !ids.is_empty() {
+                    email[name] = json!(ids);
+                }
+            }
+            calls.push(("Email/set", json!({ "accountId": account, "create": { "m": email } })));
+        }
+        // The server takes the recipients from the message, and removes Bcc before sending.
+        calls.push(("EmailSubmission/set", json!({
+            "accountId": account,
+            "create": { "s": { "identityId": mail.identity, "emailId": stored.as_deref().unwrap_or("#m") } },
+            "onSuccessUpdateEmail": { "#s": {
+                (format!("mailboxIds/{drafts}")): null, (format!("mailboxIds/{sent}")): true, "keywords/$draft": null,
+            } },
+        })));
+        let answers = self.call_using(&[CORE, MAIL, SUBMISSION], &calls)?;
+        if stored.is_none() {
+            let (name, got) = &answers[0];
+            match outcome(name, got, "notCreated", "m") {
+                Outcome::Done => stored = got["created"]["m"]["id"].as_str().map(Into::into),
+                refused => return Ok(refused),
+            }
+        }
+        let (name, got) = answers.last().expect("there is an answer to every call");
+        let result = outcome(name, got, "notCreated", "s");
+        // Neither of these changes whether the message was sent.
+        let _ = match (&result, &mail.answers, stored) {
+            (Outcome::Done, Some(id), _) => {
+                self.call(&[("Email/set", json!({ "accountId": account, "update": { id: { "keywords/$answered": true } } }))])
+            }
+            // The app keeps the draft, so do not leave a second one on the server.
+            (Outcome::Rejected(_), _, Some(id)) => self.call(&[("Email/set", json!({ "accountId": account, "destroy": [id] }))]),
+            _ => return Ok(result),
+        };
+        Ok(result)
     }
 }

@@ -93,6 +93,11 @@ object Icons {
     val Check = icon("M5 12.5l4.5 4.5L19 7.5")
     val Plus = icon("M12 5v14M5 12h14")
     val Close = icon("M6 6l12 12M18 6L6 18")
+    val Pen = icon("M4 20l1-4.5L16 4.5l3.5 3.5L8.5 19zM13.5 7l3.5 3.5")
+    val Reply = icon("M10 6l-6 5.5 6 5.5v-3.5c5 0 8 1.5 10 5 0-6-3.5-9.5-10-9.5z")
+    val ReplyAll = icon("M13 6l-6 5.5 6 5.5v-3.5c4 0 6.5 1.5 8 5 0-6-2.5-9.5-8-9.5zM8 6l-6 5.5 6 5.5")
+    val Down = icon("M6 9.5l6 6 6-6")
+    val Draft = icon("M6 3.5h8l4 4v13H6zM14 3.5v4h4M9 12h6M9 16h4")
     val Clip = icon("M18 11l-6.5 6.5a3.5 3.5 0 0 1-5-5L13.500 5.500a2.300 2.300 0 0 1 3.300 3.300L10 15.500")
 
     private fun icon(path: String) = ImageVector.Builder(defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f)

@@ -22,7 +22,37 @@
     <string name="no_subject">(no subject)</string>
     <string name="has_attachment">Has attachment</string>
 
+    <string name="new_message">New message</string>
+    <string name="reply">Reply</string>
+    <string name="reply_all">Reply to all</string>
+    <string name="quote_intro">On %1$s at %2$s, %3$s wrote:</string>
+    <string name="close_keep">Close and keep draft</string>
+    <string name="draft_saved">Draft saved</string>
+    <string name="discard">Discard</string>
+    <string name="discard_draft">Discard draft</string>
+    <string name="discard_title">Discard this draft?</string>
+    <string name="send">Send</string>
+    <string name="from">From</string>
+    <string name="to">To</string>
+    <string name="cc">Cc</string>
+    <string name="bcc">Bcc</string>
+    <string name="more_recipients">Show Cc and Bcc</string>
+    <string name="subject">Subject</string>
+    <string name="message">Message</string>
+    <string name="remove_quote">Remove quote</string>
+    <string name="sending_from">Sending from %1$s</string>
+    <string name="already_sent">Already sent</string>
+    <string name="error_address">“%1$s” is not an email address.</string>
+    <string name="error_recipient">Enter at least one recipient.</string>
+    <string name="drafts">Drafts</string>
+    <string name="no_drafts">No drafts</string>
+    <string name="no_recipient">(no recipient)</string>
+    <string name="waiting_to_send">Waiting to send</string>
+    <string name="not_sent">Not sent: %1$s</string>
+    <string name="status_not_sent">A message was not sent. Tap to see it.</string>
+
     <string name="you">You</string>
+    <string name="to_people">to %1$s</string>
     <string name="to_account">to %1$s, %2$s</string>
     <string name="loading_message">Loading…</string>
     <string name="message_unavailable">This message has not been downloaded yet. Connect to the internet to read it.</string>
@@ -35,7 +65,7 @@
     <string name="remove">Remove</string>
     <string name="cancel">Cancel</string>
     <string name="remove_title">Remove %1$s?</string>
-    <string name="remove_text">Its mail is removed from this phone. Nothing is deleted on the server.</string>
+    <string name="remove_text">Its mail, drafts and unsent messages are removed from this phone. Nothing is deleted on the server.</string>
 
     <string name="step">Step %1$d of 3</string>
     <string name="add_title">Add an account</string>

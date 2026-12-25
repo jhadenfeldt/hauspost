@@ -1,11 +1,17 @@
 package dev.hadenfeldt.hauspost
 
 import android.app.Application
+import android.content.Context
+import android.text.format.DateFormat
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -15,15 +21,19 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import uniffi.hauspost.Account
+import uniffi.hauspost.Draft
 import uniffi.hauspost.FoundAccount
 import uniffi.hauspost.InboxRow
 import uniffi.hauspost.Mail
 import uniffi.hauspost.MailException
 import uniffi.hauspost.Message
+import uniffi.hauspost.QuoteIntro
+import uniffi.hauspost.Sender
 import uniffi.hauspost.SignIn
 import uniffi.hauspost.Undo
 import uniffi.hauspost.findServer
 import uniffi.hauspost.signIn
+import java.util.Date
 
 data class UiState(
     /** False until storage has been read once, to avoid a flash of the wrong screen. */
@@ -37,6 +47,10 @@ data class UiState(
     val refreshing: Boolean = false,
     val problems: Map<Long, MailException> = emptyMap(),
     val open: OpenConversation? = null,
+    /** Addresses to write from. Empty until the first sync, or when no account can send. */
+    val senders: List<Sender> = emptyList(),
+    val drafts: List<Draft> = emptyList(),
+    val showDrafts: Boolean = false,
     val adding: AddAccount? = null,
     val toast: Toast? = null,
 )
@@ -49,7 +63,23 @@ data class OpenConversation(
     val loading: Boolean = true,
 )
 
-data class Toast(val archived: Boolean, val undo: Undo)
+sealed interface Toast {
+    data class Moved(val archived: Boolean, val undo: Undo) : Toast
+    data class Sending(val draft: Long, val account: String) : Toast
+    class AlreadySent : Toast
+}
+
+/** The message on the compose screen. */
+data class Composing(
+    val draft: Draft,
+    /** Nothing has been written yet, so closing leaves nothing behind. */
+    val untouched: Boolean,
+    val saved: Boolean = false,
+    /** People to choose from while typing in an address field. */
+    val people: List<String> = emptyList(),
+    val sending: Boolean = false,
+    val error: MailException? = null,
+)
 
 data class AddAccount(
     val step: Int = 1,
@@ -70,9 +100,14 @@ data class AddAccount(
     val error: MailException? = null,
 )
 
-class MailViewModel(app: Application, private val io: CoroutineDispatcher, openMail: () -> Mail) : AndroidViewModel(app) {
+class MailViewModel(
+    app: Application,
+    private val io: CoroutineDispatcher,
+    private val sendInBackground: (delayMillis: Long) -> Unit = {},
+    openMail: () -> Mail,
+) : AndroidViewModel(app) {
     @Suppress("unused") // used by the system
-    constructor(app: Application) : this(app, Dispatchers.IO, { (app as App).mail })
+    constructor(app: Application) : this(app, Dispatchers.IO, { SendWorker.schedule(app, it) }, { (app as App).mail })
 
     private val mail by lazy(openMail)
     private val _state = MutableStateFlow(UiState())
@@ -80,6 +115,13 @@ class MailViewModel(app: Application, private val io: CoroutineDispatcher, openM
     private val reading = Mutex()
     private val syncs = mutableMapOf<Long, Job>()
     private var seenLimit = PAGE
+
+    /** Compose state and not part of [state], because text fields need every change at once. */
+    var composing by mutableStateOf<Composing?>(null)
+        private set
+    private val writing = Mutex()
+    private var autosave: Job? = null
+    private var lookup: Job? = null
 
     init {
         viewModelScope.launch { reload() }
@@ -99,6 +141,8 @@ class MailViewModel(app: Application, private val io: CoroutineDispatcher, openM
                 counts = (accounts.map { it.id } + null).associateWith { mail.newCount(it).toInt() },
                 new = mail.inbox(shown, false, 0u, 1000u),
                 seen = mail.inbox(shown, true, 0u, limit.toUInt()),
+                senders = mail.senders(),
+                drafts = mail.drafts(),
             ) to open?.let { mail.conversation(it.account, it.thread) }
         }
         val (inbox, messages) = read
@@ -109,6 +153,8 @@ class MailViewModel(app: Application, private val io: CoroutineDispatcher, openM
                 ready = true,
                 accounts = inbox.accounts,
                 counts = inbox.counts,
+                senders = inbox.senders,
+                drafts = inbox.drafts,
                 tab = if (now.tab == tab) inbox.tab else now.tab,
                 new = if (now.tab == tab) inbox.new else now.new,
                 seen = if (now.tab == tab) inbox.seen else now.seen,
@@ -197,13 +243,17 @@ class MailViewModel(app: Application, private val io: CoroutineDispatcher, openM
         _state.update { it.copy(open = null) }
         act(account) {
             val undo = change()
-            _state.update { it.copy(toast = Toast(archived, undo)) }
+            _state.update { it.copy(toast = Toast.Moved(archived, undo)) }
         }
     }
 
     fun undo(toast: Toast) {
         dismiss(toast)
-        act(null) { mail.undo(toast.undo) }
+        when (toast) {
+            is Toast.Moved -> act(null) { mail.undo(toast.undo) }
+            is Toast.Sending -> openDraft(toast.draft)
+            is Toast.AlreadySent -> Unit
+        }
     }
 
     fun dismiss(toast: Toast) = _state.update { if (it.toast === toast) it.copy(toast = null) else it }
@@ -229,6 +279,117 @@ class MailViewModel(app: Application, private val io: CoroutineDispatcher, openM
     }
 
     fun closeConversation() = _state.update { it.copy(open = null) }
+
+    // ---- Writing ----
+
+    fun showDrafts(show: Boolean) = _state.update { it.copy(showDrafts = show) }
+
+    fun compose() {
+        val tab = _state.value.tab
+        startWriting { mail.newDraft(tab) }
+    }
+
+    fun reply(all: Boolean) {
+        val open = _state.value.open ?: return
+        startWriting { mail.reply(open.account, open.thread, all, Intro(getApplication())) }
+    }
+
+    /** Opens a draft, or stops a message that is waiting to be sent. */
+    fun openDraft(id: Long) = startWriting { mail.takeBack(id) }
+
+    private fun startWriting(find: () -> Draft?) {
+        if (composing != null) return
+        viewModelScope.launch {
+            val draft = try {
+                writing.withLock { // a draft closed a moment ago is saved first
+                    withContext(io) {
+                        val known = mail.drafts().map { it.id }
+                        find()?.let { Composing(it, untouched = it.id !in known) }
+                    }
+                }
+            } catch (e: MailException) {
+                _state.value.accounts.firstOrNull()?.let { a -> _state.update { it.copy(problems = it.problems + (a.id to e)) } }
+                return@launch
+            }
+            if (draft == null) _state.update { it.copy(toast = Toast.AlreadySent()) }
+            composing = draft
+            reload()
+        }
+    }
+
+    fun write(change: (Draft) -> Draft) {
+        val now = composing?.takeUnless { it.sending } ?: return
+        composing = now.copy(draft = change(now.draft), untouched = false, saved = false, error = null)
+        autosave?.cancel()
+        autosave = viewModelScope.launch {
+            delay(600)
+            store()
+        }
+    }
+
+    /** Looks for people whose name or address starts with what is being typed. */
+    fun lookUp(typed: String) {
+        lookup?.cancel()
+        lookup = viewModelScope.launch {
+            val found = if (typed.isBlank()) emptyList() else withContext(io) { mail.people(typed) }
+            composing = composing?.copy(people = found)
+        }
+    }
+
+    fun saveDraftNow() {
+        autosave?.cancel()
+        viewModelScope.launch { store() }
+    }
+
+    /** One at a time, and always the latest text. */
+    private suspend fun store() = writing.withLock {
+        val now = composing?.takeUnless { it.saved || it.untouched } ?: return@withLock
+        withContext(io) { mail.saveDraft(now.draft) }
+        composing = composing?.let { if (it.draft == now.draft) it.copy(saved = true) else it }
+    }
+
+    fun closeDraft() {
+        val now = composing?.takeUnless { it.sending } ?: return
+        if (now.untouched) return discardDraft()
+        autosave?.cancel()
+        composing = null
+        viewModelScope.launch {
+            writing.withLock { withContext(io) { mail.saveDraft(now.draft) } }
+            reload()
+        }
+    }
+
+    fun discardDraft() {
+        val now = composing?.takeUnless { it.sending } ?: return
+        autosave?.cancel()
+        composing = null
+        viewModelScope.launch {
+            writing.withLock { withContext(io) { mail.discardDraft(now.draft.id) } }
+            reload()
+        }
+    }
+
+    fun send() {
+        val now = composing?.takeUnless { it.sending } ?: return
+        autosave?.cancel()
+        composing = now.copy(sending = true, error = null)
+        viewModelScope.launch {
+            try {
+                writing.withLock { withContext(io) { mail.sendLater(now.draft, SEND_DELAY.toULong()) } }
+            } catch (e: MailException) {
+                composing = now.copy(untouched = false, error = e)
+                return@launch
+            }
+            sendInBackground(SEND_DELAY)
+            composing = null
+            val account = _state.value.accounts.firstOrNull { it.id == now.draft.account }?.name.orEmpty()
+            _state.update { it.copy(open = null, toast = Toast.Sending(now.draft.id, account)) }
+            reload()
+            delay(SEND_DELAY + 50)
+            syncs[now.draft.account]?.join() // a sync that started earlier would miss the message
+            sync(now.draft.account)
+        }
+    }
 
     // ---- Accounts ----
 
@@ -289,5 +450,16 @@ class MailViewModel(app: Application, private val io: CoroutineDispatcher, openM
     companion object {
         const val COLORS = 4
         private const val PAGE = 200
+
+        /** Time to press Undo. A little longer than the button is there. */
+        const val SEND_DELAY = 7_000L
+    }
+}
+
+private class Intro(private val context: Context) : QuoteIntro {
+    override fun line(name: String, at: Long): String {
+        val date = Date(at * 1000)
+        val day = DateFormat.getLongDateFormat(context).format(date)
+        return context.getString(R.string.quote_intro, day, DateFormat.getTimeFormat(context).format(date), name)
     }
 }

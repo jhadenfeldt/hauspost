@@ -202,5 +202,5 @@ private fun errorText(error: MailException, form: AddAccount) = when (error) {
     is MailException.AuthFailed -> stringResource(R.string.error_auth)
     is MailException.Insecure -> stringResource(R.string.error_insecure)
     is MailException.Offline -> stringResource(R.string.error_offline)
-    is MailException.Other -> stringResource(R.string.error_other, error.detail)
+    else -> stringResource(R.string.error_other, error.message.orEmpty())
 }

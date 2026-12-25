@@ -2,6 +2,7 @@
 //! IMAP and others can be added behind the same trait.
 
 use crate::Result;
+use crate::text::Address;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -68,6 +69,43 @@ pub struct Body {
     pub text: Option<String>,
     /// As the sender wrote it. Show it only with scripts and network access turned off.
     pub html: Option<String>,
+    pub envelope: Envelope,
+}
+
+/// What a reply needs to know about a message.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Envelope {
+    pub reply_to: Vec<Address>,
+    pub to: Vec<Address>,
+    pub cc: Vec<Address>,
+    pub message_id: Vec<String>,
+    pub references: Vec<String>,
+}
+
+/// An address the account may send from.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Identity {
+    pub id: String,
+    pub name: String,
+    pub email: String,
+}
+
+/// A plain text message ready to be sent.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Outgoing {
+    /// Chosen here, so that a message can be recognized after a lost connection.
+    pub message_id: String,
+    pub identity: String,
+    pub from: Address,
+    pub to: Vec<Address>,
+    pub cc: Vec<Address>,
+    pub bcc: Vec<Address>,
+    pub subject: String,
+    pub text: String,
+    pub in_reply_to: Vec<String>,
+    pub references: Vec<String>,
+    /// The message this answers, when it is in the same account.
+    pub answers: Option<String>,
 }
 
 /// A page of a mailbox, newest first.
@@ -114,4 +152,9 @@ pub trait Backend: Send + Sync {
     fn emails(&self, account: &str, ids: &[String]) -> Result<Vec<Email>>;
     /// Applies updates in order and returns one outcome for each.
     fn update(&self, account: &str, updates: &[(String, EmailUpdate)]) -> Result<Vec<Outcome>>;
+    /// Empty when the account cannot send.
+    fn identities(&self, account: &str) -> Result<Vec<Identity>>;
+    /// Sends a message by way of the `drafts` mailbox and keeps it in `sent`. With `retry`, an
+    /// earlier attempt ended without an answer, so look for the message before sending it again.
+    fn send(&self, account: &str, mail: &Outgoing, drafts: &str, sent: &str, retry: bool) -> Result<Outcome>;
 }

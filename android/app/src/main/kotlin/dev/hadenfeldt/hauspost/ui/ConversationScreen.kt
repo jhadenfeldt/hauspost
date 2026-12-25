@@ -43,13 +43,22 @@ import uniffi.hauspost.Account
 import uniffi.hauspost.Message
 
 @Composable
-fun ConversationScreen(open: OpenConversation, account: Account, onBack: () -> Unit, onArchive: () -> Unit, onDelete: () -> Unit) {
+fun ConversationScreen(
+    open: OpenConversation, account: Account, onBack: () -> Unit,
+    /** Null when no account can send. */
+    onReply: ((all: Boolean) -> Unit)?,
+    onArchive: () -> Unit, onDelete: () -> Unit,
+) {
     Column(Modifier.fillMaxSize().systemBarsPadding()) {
         Row(Modifier.padding(horizontal = 6.dp, vertical = 8.dp)) {
             IconButton(Icons.Back, stringResource(R.string.back), onBack)
             Spacer(Modifier.weight(1f))
             IconButton(Icons.Archive, stringResource(R.string.archive), onArchive)
             IconButton(Icons.Delete, stringResource(R.string.delete), onDelete)
+            if (onReply != null && open.messages.isNotEmpty()) {
+                if (open.messages.last().toOthers) IconButton(Icons.ReplyAll, stringResource(R.string.reply_all)) { onReply(true) }
+                IconButton(Icons.Reply, stringResource(R.string.reply)) { onReply(false) }
+            }
         }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 28.dp)) {
             Text(
@@ -65,9 +74,12 @@ fun ConversationScreen(open: OpenConversation, account: Account, onBack: () -> U
     }
 }
 
+/** The user name helps until the first sync has fetched the account's addresses. */
+private fun isMine(message: Message, account: Account) = message.mine || message.address.equals(account.username, ignoreCase = true)
+
 @Composable
 private fun sender(message: Message, account: Account) =
-    if (message.address.equals(account.username, ignoreCase = true)) stringResource(R.string.you) else message.sender
+    if (isMine(message, account)) stringResource(R.string.you) else message.sender
 
 @Composable
 private fun Collapsed(message: Message, account: Account, onOpen: () -> Unit) = Row(
@@ -87,9 +99,14 @@ private fun MessageView(message: Message, account: Account, loading: Boolean) = 
         Text(sender(message, account), Modifier.weight(1f), fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(shortTime(LocalContext.current, message.receivedAt), color = palette.faint)
     }
-    if (!message.address.equals(account.username, ignoreCase = true)) {
+    val to = when {
+        !isMine(message, account) -> stringResource(R.string.to_account, account.name, account.username)
+        message.recipients.isNotEmpty() -> stringResource(R.string.to_people, message.recipients)
+        else -> null
+    }
+    if (to != null) {
         Text(
-            stringResource(R.string.to_account, account.name, account.username), Modifier.padding(bottom = 12.dp),
+            to, Modifier.padding(bottom = 12.dp),
             palette.faint, maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
     }

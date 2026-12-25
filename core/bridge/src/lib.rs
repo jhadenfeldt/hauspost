@@ -4,6 +4,7 @@
 use hauspost_core as core;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 uniffi::setup_scaffolding!();
 
@@ -17,6 +18,10 @@ pub enum MailError {
     Insecure,
     #[error("offline: {detail}")]
     Offline { detail: String },
+    #[error("not an email address: {detail}")]
+    BadAddress { detail: String },
+    #[error("no recipient")]
+    NoRecipient,
     #[error("{detail}")]
     Other { detail: String },
 }
@@ -27,6 +32,8 @@ impl From<core::Error> for MailError {
             core::Error::ServerNotFound(_) => MailError::ServerNotFound,
             core::Error::AuthFailed => MailError::AuthFailed,
             core::Error::Insecure(_) => MailError::Insecure,
+            core::Error::BadAddress(detail) => MailError::BadAddress { detail },
+            core::Error::NoRecipient => MailError::NoRecipient,
             core::Error::Offline(detail) => MailError::Offline { detail },
             e => MailError::Other { detail: e.to_string() },
         }
@@ -74,12 +81,92 @@ pub struct Message {
     pub id: String,
     pub sender: String,
     pub address: String,
+    /// Written from an address of this account.
+    pub mine: bool,
+    /// Names of the people it was sent to. Empty until it has been downloaded.
+    pub recipients: String,
+    /// Whether anyone else would get an answer to all.
+    pub to_others: bool,
     pub subject: String,
     pub preview: String,
     pub received_at: i64,
     pub loaded: bool,
     pub text: Option<String>,
     pub html: Option<String>,
+}
+
+/// An address the user can write from.
+#[derive(uniffi::Record)]
+pub struct Sender {
+    pub account: i64,
+    pub identity: String,
+    pub email: String,
+}
+
+/// A message being written, or waiting to be sent.
+#[derive(uniffi::Record)]
+pub struct Draft {
+    pub id: i64,
+    pub account: i64,
+    pub identity: String,
+    pub to: String,
+    pub cc: String,
+    pub bcc: String,
+    pub subject: String,
+    pub body: String,
+    /// The line above the quoted message.
+    pub quote_intro: String,
+    pub quote: String,
+    pub updated_at: i64,
+    pub waiting: bool,
+    /// Why the server refused it.
+    pub error: Option<String>,
+}
+
+impl From<core::Draft> for Draft {
+    fn from(d: core::Draft) -> Self {
+        Draft {
+            id: d.id,
+            account: d.account,
+            identity: d.identity,
+            to: d.to,
+            cc: d.cc,
+            bcc: d.bcc,
+            subject: d.subject,
+            body: d.body,
+            quote_intro: d.quote_intro,
+            quote: d.quote,
+            updated_at: d.updated_at,
+            waiting: d.state == core::DraftState::Waiting,
+            error: d.error,
+        }
+    }
+}
+
+impl From<Draft> for core::Draft {
+    fn from(d: Draft) -> Self {
+        core::Draft {
+            id: d.id,
+            account: d.account,
+            identity: d.identity,
+            to: d.to,
+            cc: d.cc,
+            bcc: d.bcc,
+            subject: d.subject,
+            body: d.body,
+            quote_intro: d.quote_intro,
+            quote: d.quote,
+            updated_at: d.updated_at,
+            state: if d.waiting { core::DraftState::Waiting } else { core::DraftState::Writing },
+            error: d.error,
+        }
+    }
+}
+
+/// Writes the line above a quoted message in the user's language.
+#[uniffi::export(with_foreign)]
+pub trait QuoteIntro: Send + Sync {
+    fn line(&self, name: String, at: i64) -> String;
 }
 
 /// Passwords, kept by the app in the Android Keystore or the Mac Keychain.
@@ -156,6 +243,15 @@ impl Mail {
         let backend = connect(&account.session_url, &account.username, &password)?;
         self.connections().insert(key, backend.clone());
         Ok(backend)
+    }
+
+    fn with_backend<T>(&self, account: i64, work: impl FnOnce(&dyn core::Backend) -> core::Result<T>) -> Result<T> {
+        let backend = self.backend(account)?;
+        let result = work(&*backend);
+        if matches!(result, Err(core::Error::AuthFailed)) {
+            self.connections().clear(); // sign in afresh next time
+        }
+        Ok(result?)
     }
 
     fn connections(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<core::JmapBackend>>> {
@@ -239,13 +335,24 @@ impl Mail {
 
     /// What is stored of a conversation, oldest message first. Works offline.
     pub fn conversation(&self, account: i64, thread: String) -> Result<Vec<Message>> {
+        let senders = self.engine.senders()?;
+        let is_mine = |email: &str| senders.iter().any(|s| s.email.eq_ignore_ascii_case(email));
         let message = |m: core::Message| {
             let loaded = m.body.is_some();
             let body = m.body.unwrap_or_default();
+            let everyone = || body.envelope.to.iter().chain(&body.envelope.cc);
+            let name = |a: &core::Address| if a.name.is_empty() { a.email.clone() } else { a.name.clone() };
+            let mine = senders.iter().any(|s| s.account == account && s.email.eq_ignore_ascii_case(&m.from_address));
+            let other = |a: &core::Address| !is_mine(&a.email) && !a.email.eq_ignore_ascii_case(&m.from_address);
+            // An answer to one's own message goes to its recipients anyway.
+            let to_others = body.envelope.cc.iter().any(other) || (!mine && body.envelope.to.iter().any(other));
             Message {
                 id: m.id,
                 sender: if m.from_name.is_empty() { m.from_address.clone() } else { m.from_name },
                 address: m.from_address,
+                mine,
+                recipients: everyone().map(name).collect::<Vec<_>>().join(", "),
+                to_others,
                 subject: m.subject,
                 preview: m.preview,
                 received_at: m.received_at,
@@ -284,14 +391,65 @@ impl Mail {
         Ok(self.engine.undo(&undo.0)?)
     }
 
+    /// Every address to write from. The first one of an account is its own.
+    pub fn senders(&self) -> Result<Vec<Sender>> {
+        let sender = |s: core::Sender| Sender { account: s.account, identity: s.identity, email: s.email };
+        Ok(self.engine.senders()?.into_iter().map(sender).collect())
+    }
+
+    /// Starts an empty message from `account`, or from the first one that can send.
+    pub fn new_draft(&self, account: Option<i64>) -> Result<Draft> {
+        Ok(self.engine.new_draft(account)?.into())
+    }
+
+    /// Starts an answer to the newest message, or returns the one already begun.
+    pub fn reply(&self, account: i64, thread: String, all: bool, intro: Arc<dyn QuoteIntro>) -> Result<Draft> {
+        Ok(self.engine.reply(account, &thread, all, |name, at| intro.line(name.into(), at))?.into())
+    }
+
+    /// Newest first, with the messages that wait to be sent.
+    pub fn drafts(&self) -> Result<Vec<Draft>> {
+        Ok(self.engine.drafts()?.into_iter().map(Into::into).collect())
+    }
+
+    pub fn save_draft(&self, draft: Draft) -> Result<()> {
+        Ok(self.engine.save_draft(&draft.into())?)
+    }
+
+    pub fn discard_draft(&self, id: i64) -> Result<()> {
+        Ok(self.engine.discard_draft(id)?)
+    }
+
+    /// Lets a message go out after a delay, in which `take_back` can still stop it.
+    pub fn send_later(&self, draft: Draft, delay_ms: u64) -> Result<()> {
+        Ok(self.engine.send_later(&draft.into(), Duration::from_millis(delay_ms))?)
+    }
+
+    /// Opens a draft for writing. Returns null when it has already been sent.
+    pub fn take_back(&self, id: i64) -> Result<Option<Draft>> {
+        Ok(self.engine.take_back(id)?.map(Into::into))
+    }
+
+    /// Sends the messages that are due, for every account. Uses the network.
+    /// Returns true while there are more to send later.
+    pub fn send_waiting(&self) -> Result<bool> {
+        for (account, wait) in self.engine.waiting_to_send()? {
+            if wait.is_zero() {
+                // A problem with one account must not hold up the others. Its mail stays queued.
+                let _ = self.with_backend(account, |backend| self.engine.send_waiting(account, backend));
+            }
+        }
+        Ok(!self.engine.waiting_to_send()?.is_empty())
+    }
+
+    /// Completes a name or an address from mail received.
+    pub fn people(&self, start: String) -> Result<Vec<String>> {
+        Ok(self.engine.people(&start)?.iter().map(ToString::to_string).collect())
+    }
+
     /// Sends waiting actions and fetches changes. Uses the network.
     /// Returns true while there is older mail left: call again for the next page.
     pub fn sync(&self, account: i64) -> Result<bool> {
-        let backend = self.backend(account)?;
-        let result = self.engine.sync(account, &*backend);
-        if matches!(result, Err(core::Error::AuthFailed)) {
-            self.connections().clear(); // sign in afresh next time
-        }
-        Ok(result?)
+        self.with_backend(account, |backend| self.engine.sync(account, backend))
     }
 }

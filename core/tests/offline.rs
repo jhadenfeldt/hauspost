@@ -2,6 +2,7 @@
 
 use hauspost_core::*;
 use std::sync::Mutex;
+use std::time::Duration;
 
 #[derive(Default)]
 struct Fake {
@@ -12,6 +13,11 @@ struct Fake {
     refuse: Mutex<bool>,
     no_new_mailboxes: bool,
     page_size: Option<usize>,
+    envelope: Envelope,
+    sent: Mutex<Vec<(Outgoing, bool)>>,
+    answer: Mutex<Option<Outcome>>,
+    /// Sends, but the connection drops before the answer.
+    drop_answer: Mutex<bool>,
 }
 
 fn mail(n: i64, seen: bool) -> Email {
@@ -68,7 +74,7 @@ impl Backend for Fake {
     fn conversation(&self, _: &str, thread: &str) -> Result<Vec<(Email, Body)>> {
         self.check()?;
         let mail = self.mail.lock().unwrap();
-        let body = |e: &Email| Body { text: Some(format!("Text of {}", e.id)), html: None };
+        let body = |e: &Email| Body { text: Some(format!("Text of {}", e.id)), html: None, envelope: self.envelope.clone() };
         Ok(mail.iter().filter(|e| e.thread == thread).map(|e| (e.clone(), body(e))).collect())
     }
     fn emails(&self, _: &str, ids: &[String]) -> Result<Vec<Email>> {
@@ -90,11 +96,28 @@ impl Backend for Fake {
             Outcome::Done
         }).collect())
     }
+    fn identities(&self, account: &str) -> Result<Vec<Identity>> {
+        self.check()?;
+        let i = |id: &str, email: &str| Identity { id: id.into(), name: "Alex".into(), email: email.into() };
+        Ok(match account {
+            "team" => vec![i("1", "team@example.org")],
+            _ => vec![i("1", "alias@example.org"), i("2", "team@example.org"), i("3", "User@example.org")],
+        })
+    }
+    fn send(&self, _: &str, mail: &Outgoing, drafts: &str, sent: &str, retry: bool) -> Result<Outcome> {
+        self.check()?;
+        assert_eq!((drafts, sent), ("arch", "arch")); // this server has neither, so both are created
+        self.sent.lock().unwrap().push((mail.clone(), retry));
+        if std::mem::take(&mut *self.drop_answer.lock().unwrap()) {
+            return Err(Error::Offline("lost".into()));
+        }
+        Ok(self.answer.lock().unwrap().clone().unwrap_or(Outcome::Done))
+    }
 }
 
 fn add(engine: &Engine, name: &str) -> i64 {
     let remote = RemoteAccount { id: name.into(), name: name.into(), personal: true, read_only: false };
-    engine.add_account("https://example.org/jmap/session", "user", &remote).unwrap()
+    engine.add_account("https://example.org/jmap/session", "user@example.org", &remote).unwrap()
 }
 
 fn sync_all(engine: &Engine, account: i64, server: &Fake) {
@@ -263,4 +286,171 @@ fn passwords_are_never_sent_without_encryption() {
     let url = "http://mail.example.org/jmap/session".parse().unwrap();
     assert!(matches!(JmapBackend::connect(&url, &login), Err(Error::Insecure(_))));
     assert!(matches!(discover("u@example.org", Some("http://mail.example.org")), Err(Error::Insecure(_))));
+}
+
+fn address(name: &str, email: &str) -> Address {
+    Address { name: name.into(), email: email.into() }
+}
+
+fn intro(who: &str, at: i64) -> String {
+    format!("{who} at {at}:")
+}
+
+const NOW: Duration = Duration::ZERO;
+
+/// An inbox with one message, `t1`, whose envelope is given.
+fn with_mail(envelope: Envelope) -> (Engine, Fake, i64) {
+    let engine = Engine::in_memory().unwrap();
+    let server = Fake { envelope, ..Fake::with(vec![mail(1, true)]) };
+    let a = add(&engine, "a");
+    sync_all(&engine, a, &server);
+    engine.load_conversation(a, "t1", &server).unwrap();
+    (engine, server, a)
+}
+
+#[test]
+fn a_reply_goes_to_the_right_people_from_the_right_address() {
+    let me = address("", "ALIAS@example.org");
+    let (bob, eve) = (address("Bob, B.", "bob@x.org"), address("", "eve@x.org"));
+    let (engine, server, a) = with_mail(Envelope {
+        reply_to: vec![],
+        to: vec![me.clone(), bob.clone()],
+        cc: vec![eve, bob, address("", "sender@example.org")],
+        message_id: vec!["m1@x".into()],
+        references: vec!["m0@x".into()],
+    });
+    let mut d = engine.reply(a, "t1", false, intro).unwrap();
+    assert_eq!((d.to.as_str(), d.cc.as_str(), d.subject.as_str()), ("Sender 1 <sender@example.org>", "", "Re: Subject 1"));
+    assert_eq!((d.identity.as_str(), d.quote_intro.as_str(), d.quote.as_str()), ("1", "Sender 1 at 1:", "Text of e1"));
+
+    // Closing and pressing Reply again goes on with the same text.
+    d.body = "Yes".into();
+    engine.save_draft(&d).unwrap();
+    assert_eq!(engine.reply(a, "t1", true, intro).unwrap().body, "Yes");
+    engine.send_later(&d, NOW).unwrap();
+    engine.sync(a, &server).unwrap();
+    let (sent, retry) = server.sent.lock().unwrap().remove(0);
+    assert!(!retry && sent.message_id.ends_with("@example.org"));
+    assert_eq!((sent.in_reply_to, sent.references), (vec!["m1@x".to_string()], vec!["m0@x".to_string(), "m1@x".into()]));
+    assert_eq!((sent.text.as_str(), sent.answers.as_deref()), ("Yes\n\nSender 1 at 1:\n> Text of e1\n", Some("e1")));
+    assert_eq!(sent.from, address("Alex", "alias@example.org"));
+    assert!(engine.drafts().unwrap().is_empty());
+
+    let d = engine.reply(a, "t1", true, intro).unwrap();
+    assert_eq!((d.to.as_str(), d.cc.as_str()), ("Sender 1 <sender@example.org>, \"Bob, B.\" <bob@x.org>", "eve@x.org"));
+}
+
+#[test]
+fn a_reply_respects_reply_to_and_follows_up_on_own_messages() {
+    let list = address("List", "list@x.org");
+    let (engine, _, a) = with_mail(Envelope { reply_to: vec![list], ..Default::default() });
+    let d = engine.reply(a, "t1", false, intro).unwrap();
+    assert_eq!((d.to.as_str(), d.identity.as_str()), ("List <list@x.org>", "3")); // no hint, so the user name
+
+    let engine = Engine::in_memory().unwrap();
+    let own = Email { from_address: "user@example.org".into(), ..mail(1, true) };
+    let server = Fake { envelope: Envelope { to: vec![address("", "bob@x.org")], ..Default::default() }, ..Fake::with(vec![own]) };
+    let a = add(&engine, "a");
+    sync_all(&engine, a, &server);
+    engine.load_conversation(a, "t1", &server).unwrap();
+    assert_eq!(engine.reply(a, "t1", false, intro).unwrap().to, "bob@x.org");
+}
+
+#[test]
+fn senders_start_with_the_own_address_and_belong_to_one_account() {
+    let engine = Engine::in_memory().unwrap();
+    let (a, server) = (add(&engine, "a"), Fake::with(vec![]));
+    sync_all(&engine, a, &server);
+    let emails = || engine.senders().unwrap().into_iter().map(|s| (s.account, s.email)).collect::<Vec<_>>();
+    assert_eq!(emails(), [(a, "User@example.org".into()), (a, "alias@example.org".into()), (a, "team@example.org".into())]);
+    let remote = RemoteAccount { id: "team".into(), name: "team".into(), personal: false, read_only: false };
+    let t = engine.add_account("https://example.org/jmap/session", "user@example.org", &remote).unwrap();
+    sync_all(&engine, t, &server);
+    assert_eq!(emails(), [(a, "User@example.org".into()), (a, "alias@example.org".into()), (t, "team@example.org".into())]);
+    assert_eq!(engine.new_draft(Some(t)).unwrap().account, t);
+    assert_eq!(engine.new_draft(None).unwrap().identity, "3");
+}
+
+#[test]
+fn a_message_waits_for_the_network_and_is_not_sent_twice() {
+    let (engine, server, a) = with_mail(Envelope::default());
+    let d = Draft { to: "bob@x.org".into(), body: "Hi".into(), ..engine.new_draft(None).unwrap() };
+    *server.offline.lock().unwrap() = true;
+    engine.send_later(&d, NOW).unwrap();
+    assert!(engine.sync(a, &server).is_err());
+    assert_eq!(engine.drafts().unwrap()[0].state, DraftState::Waiting);
+    assert_eq!(engine.waiting_to_send().unwrap(), [(a, NOW)]);
+
+    *server.offline.lock().unwrap() = false;
+    *server.drop_answer.lock().unwrap() = true;
+    assert!(engine.sync(a, &server).is_err());
+    engine.sync(a, &server).unwrap();
+    engine.sync(a, &server).unwrap();
+    let sent = server.sent.lock().unwrap();
+    // The second attempt is told to look for the first one, by the same id.
+    assert_eq!(sent.iter().map(|(_, retry)| *retry).collect::<Vec<_>>(), [false, true]);
+    assert_eq!(sent[0].0.message_id, sent[1].0.message_id);
+    assert!(engine.drafts().unwrap().is_empty());
+}
+
+#[test]
+fn a_message_can_be_taken_back_and_a_refused_one_returns() {
+    let (engine, server, a) = with_mail(Envelope::default());
+    let d = Draft { to: "bob@x.org".into(), ..engine.new_draft(None).unwrap() };
+    engine.send_later(&d, Duration::from_secs(60)).unwrap();
+    engine.sync(a, &server).unwrap();
+    assert!(server.sent.lock().unwrap().is_empty());
+    engine.save_draft(&Draft { to: "late@x.org".into(), ..d.clone() }).unwrap(); // a late autosave changes nothing
+    assert_eq!(engine.take_back(d.id).unwrap().unwrap().to, "bob@x.org");
+    assert_eq!(engine.waiting_to_send().unwrap(), []);
+
+    *server.answer.lock().unwrap() = Some(Outcome::Rejected("too large".into()));
+    engine.send_later(&d, NOW).unwrap();
+    engine.sync(a, &server).unwrap();
+    let back = engine.drafts().unwrap().remove(0);
+    assert_eq!((back.state, back.error.as_deref()), (DraftState::Writing, Some("too large")));
+    *server.answer.lock().unwrap() = None;
+    engine.send_later(&back, NOW).unwrap();
+    engine.send_waiting(a, &server).unwrap();
+    assert!(engine.take_back(d.id).unwrap().is_none());
+    let ids: Vec<_> = server.sent.lock().unwrap().iter().map(|(m, _)| m.message_id.clone()).collect();
+    assert_ne!(ids[0], ids[1]);
+}
+
+#[test]
+fn bad_recipients_are_caught_before_sending() {
+    let (engine, _, _) = with_mail(Envelope::default());
+    let d = engine.new_draft(None).unwrap();
+    assert!(matches!(engine.send_later(&d, NOW), Err(Error::NoRecipient)));
+    let bad = Draft { to: "bob@x.org".into(), cc: "Nora".into(), ..d };
+    assert!(matches!(engine.send_later(&bad, NOW), Err(Error::BadAddress(what)) if what == "Nora"));
+    assert_eq!(engine.waiting_to_send().unwrap(), []);
+}
+
+#[test]
+fn completes_people() {
+    let (engine, ..) = with_mail(Envelope::default());
+    let found = |s: &str| engine.people(s).unwrap().len();
+    assert_eq!([found("sen"), found("SENDER 1"), found("1"), found("ender"), found("%"), found("s_n"), found(" ")], [1, 1, 1, 0, 0, 0, 0]);
+}
+
+/// The database as 0.1.0 made it, with one account, message and waiting action.
+#[test]
+fn an_update_keeps_accounts_and_mail() {
+    let path = std::env::temp_dir().join(format!("hauspost-update-{}.db", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    let old = rusqlite::Connection::open(&path).unwrap();
+    old.execute_batch(include_str!("version-0.1.0.sql")).unwrap();
+    drop(old);
+    for _ in 0..2 {
+        let engine = Engine::open(&path).unwrap();
+        assert_eq!(engine.accounts().unwrap()[0].name, "Home");
+        assert_eq!(threads(&engine, None, Section::New), ["t1"]);
+        assert_eq!(engine.conversation(1, "t1").unwrap()[0].body.as_ref().unwrap().text.as_deref(), Some("Hello"));
+        assert!(engine.has_unsent_actions(1).unwrap());
+        assert!(engine.drafts().unwrap().is_empty());
+    }
+    for end in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{end}", path.display()));
+    }
 }

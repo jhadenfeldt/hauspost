@@ -63,6 +63,7 @@ fun HauspostApp(model: MailViewModel) {
         Box(Modifier.fillMaxSize().background(LocalPalette.current.background)) {
             val adding = state.adding
             val open = state.open
+            val composing = model.composing
             when {
                 !state.ready -> Unit
                 adding != null || state.accounts.isEmpty() -> {
@@ -73,17 +74,31 @@ fun HauspostApp(model: MailViewModel) {
                         AddAccountScreen(adding, canClose = leave, model::edit, model::nextStep, model::stepBack, model::stopAdding)
                     }
                 }
+                composing != null -> {
+                    BackHandler(onBack = model::closeDraft)
+                    ComposeScreen(
+                        composing, state.accounts, state.senders, model::write, model::lookUp,
+                        onClose = model::closeDraft, onDiscard = model::discardDraft, onSend = model::send,
+                    )
+                }
                 open != null -> {
                     BackHandler(onBack = model::closeConversation)
                     ConversationScreen(
                         open, state.accounts.first { it.id == open.account }, model::closeConversation,
+                        onReply = model::reply.takeIf { state.senders.isNotEmpty() },
                         onArchive = { model.archive(open.account, open.thread) },
                         onDelete = { model.delete(open.account, open.thread) },
                     )
                 }
+                state.showDrafts -> {
+                    BackHandler { model.showDrafts(false) }
+                    DraftsScreen(state, onBack = { model.showDrafts(false) }, model::openDraft)
+                }
                 else -> Home(state, model)
             }
-            state.toast?.let { ToastBar(it, onUndo = { model.undo(it) }, onGone = { model.dismiss(it) }, Modifier.align(Alignment.BottomCenter)) }
+            state.toast?.takeIf { composing == null }?.let {
+                ToastBar(it, onUndo = { model.undo(it) }, onGone = { model.dismiss(it) }, Modifier.align(Alignment.BottomCenter))
+            }
         }
     }
 }
@@ -99,8 +114,9 @@ private fun Home(state: UiState, model: MailViewModel) {
         scrimColor = Color.Black.copy(alpha = .5f),
         drawerContent = {
             Drawer(
-                state.accounts, state.counts[null] ?: 0,
+                state.accounts, state.counts[null] ?: 0, state.drafts.size,
                 onInbox = { scope.launch { drawer.close() } },
+                onDrafts = { scope.launch { drawer.close() }; model.showDrafts(true) },
                 onAdd = { scope.launch { drawer.close() }; model.startAdding() },
                 onRemove = model::removeAccount,
             )
@@ -112,12 +128,16 @@ private fun Home(state: UiState, model: MailViewModel) {
             onTab = model::showTab, onRefresh = model::refresh, onMore = model::loadMoreSeen,
             onOpen = model::open, onArchive = { model.archive(it.account, it.thread) },
             onSeen = model::markSeen, onAllSeen = model::markAllSeen,
+            onCompose = model::compose, onDrafts = { model.showDrafts(true) },
         )
     }
 }
 
 @Composable
-fun Drawer(accounts: List<Account>, newCount: Int, onInbox: () -> Unit, onAdd: () -> Unit, onRemove: (Long) -> Unit) {
+fun Drawer(
+    accounts: List<Account>, newCount: Int, draftCount: Int,
+    onInbox: () -> Unit, onDrafts: () -> Unit, onAdd: () -> Unit, onRemove: (Long) -> Unit,
+) {
     val palette = LocalPalette.current
     var removing by remember { mutableStateOf<Account?>(null) }
     Column(
@@ -129,6 +149,11 @@ fun Drawer(accounts: List<Account>, newCount: Int, onInbox: () -> Unit, onAdd: (
                 Glyph(Icons.Inbox, null)
                 Text(stringResource(R.string.inbox), Modifier.weight(1f), fontWeight = Strong)
                 if (newCount > 0) Text("$newCount", color = palette.faint)
+            }
+            DrawerRow(Modifier.clickable(onClick = onDrafts)) {
+                Glyph(Icons.Draft, null)
+                Text(stringResource(R.string.drafts), Modifier.weight(1f))
+                if (draftCount > 0) Text("$draftCount", color = palette.faint)
             }
             Text(
                 stringResource(R.string.accounts), Modifier.padding(start = 10.dp, top = 18.dp, bottom = 6.dp),
@@ -182,8 +207,13 @@ fun ToastBar(toast: Toast, onUndo: () -> Unit, onGone: () -> Unit, modifier: Mod
             .background(palette.ink).padding(start = 16.dp, end = 6.dp).semantics { liveRegion = LiveRegionMode.Polite },
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(stringResource(if (toast.archived) R.string.archived else R.string.deleted), Modifier.weight(1f), color = palette.background)
-        TextButton(onUndo) { Text(stringResource(R.string.undo), color = palette.background, fontWeight = FontWeight.Bold) }
+        val text = when (toast) {
+            is Toast.Moved -> stringResource(if (toast.archived) R.string.archived else R.string.deleted)
+            is Toast.Sending -> stringResource(R.string.sending_from, toast.account)
+            is Toast.AlreadySent -> stringResource(R.string.already_sent)
+        }
+        Text(text, Modifier.weight(1f).padding(vertical = 14.dp), color = palette.background)
+        if (toast !is Toast.AlreadySent) TextButton(onUndo) { Text(stringResource(R.string.undo), color = palette.background, fontWeight = FontWeight.Bold) }
     }
 }
 

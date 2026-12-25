@@ -2,8 +2,10 @@
 //! so the screens never wait for the network.
 
 use crate::backend::*;
+use crate::text::Address;
 use crate::{Error, Result};
 use rusqlite::{Connection, OptionalExtension, Row, params};
+use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 /// Stands for an archive mailbox that does not exist on the server yet.
@@ -59,6 +61,31 @@ CREATE TABLE pending (
 PRAGMA user_version = 1;
 ";
 
+/// Steps from each released version to the next. Never change one that has been released.
+const MIGRATIONS: [&str; 1] = ["
+ALTER TABLE body ADD COLUMN envelope TEXT; -- null for messages downloaded before this version
+CREATE TABLE identity (
+    account INTEGER NOT NULL REFERENCES account ON DELETE CASCADE,
+    id TEXT NOT NULL, name TEXT NOT NULL, email TEXT NOT NULL,
+    PRIMARY KEY (account, id)
+) WITHOUT ROWID;
+CREATE TABLE draft (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account INTEGER NOT NULL REFERENCES account ON DELETE CASCADE,
+    identity TEXT NOT NULL,
+    recipients TEXT NOT NULL, cc TEXT NOT NULL, bcc TEXT NOT NULL, -- as typed
+    subject TEXT NOT NULL, body TEXT NOT NULL,
+    quote_intro TEXT NOT NULL, quote TEXT NOT NULL,
+    source TEXT,              -- the message it answers, as JSON
+    updated_at INTEGER NOT NULL,
+    send_at INTEGER,          -- in milliseconds, null while it is being written
+    message_id TEXT NOT NULL,
+    tried INTEGER NOT NULL DEFAULT 0, -- an attempt to send it began
+    error TEXT
+);
+PRAGMA user_version = 2;
+"];
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Account {
     pub id: i64,
@@ -111,6 +138,61 @@ pub struct Message {
     pub body: Option<Body>,
 }
 
+/// An address the user can write from.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Sender {
+    pub account: i64,
+    pub identity: String,
+    /// The name of the person, which recipients see.
+    pub name: String,
+    pub email: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DraftState {
+    Writing,
+    /// It goes out at the next chance.
+    Waiting,
+}
+
+/// A message being written, or waiting to be sent.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Draft {
+    pub id: i64,
+    pub account: i64,
+    pub identity: String,
+    /// The address fields hold what the user typed, valid or not.
+    pub to: String,
+    pub cc: String,
+    pub bcc: String,
+    pub subject: String,
+    pub body: String,
+    /// Stands above the quoted message, such as "Nora wrote:".
+    pub quote_intro: String,
+    pub quote: String,
+    pub updated_at: i64,
+    pub state: DraftState,
+    /// Why the server refused it.
+    pub error: Option<String>,
+}
+
+/// The message a draft answers.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Source {
+    pub account: i64,
+    pub thread: String,
+    pub email: String,
+    pub in_reply_to: Vec<String>,
+    pub references: Vec<String>,
+}
+
+pub(crate) struct Waiting {
+    pub draft: Draft,
+    pub message_id: String,
+    pub tried: bool,
+    pub source: Option<Source>,
+}
+
 pub(crate) struct SyncState {
     pub cursor: Option<String>,
     pub oldest: Option<i64>,
@@ -140,6 +222,12 @@ impl Store {
         if db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? == 0 {
             let tx = db.transaction()?;
             tx.execute_batch(SCHEMA)?;
+            tx.commit()?;
+        }
+        let version: u32 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        for step in MIGRATIONS.iter().skip(version as usize - 1) {
+            let tx = db.transaction()?;
+            tx.execute_batch(step)?;
             tx.commit()?;
         }
         Ok(Self(db))
@@ -248,8 +336,8 @@ impl Store {
         for (email, body) in messages {
             save_emails(&tx, account, std::slice::from_ref(email))?;
             tx.execute(
-                "INSERT OR REPLACE INTO body (account, email, text, html) VALUES (?, ?, ?, ?)",
-                params![account, email.id, body.text, body.html],
+                "INSERT OR REPLACE INTO body (account, email, text, html, envelope) VALUES (?, ?, ?, ?, ?)",
+                params![account, email.id, body.text, body.html, json(&body.envelope)],
             )?;
         }
         Ok(tx.commit()?)
@@ -259,7 +347,7 @@ impl Store {
     pub fn conversation(&self, account: i64, thread: &str) -> Result<Vec<Message>> {
         let mut q = self.0.prepare_cached(
             "SELECT e.id, e.from_name, e.from_address, e.subject, e.preview, e.received_at, e.seen, e.flagged,
-                    b.email IS NOT NULL, b.text, b.html
+                    b.email IS NOT NULL, b.text, b.html, b.envelope
              FROM email e LEFT JOIN body b ON b.account = e.account AND b.email = e.id
              WHERE e.account = ? AND e.thread = ? AND NOT EXISTS (
                  SELECT 1 FROM email_mailbox em JOIN mailbox m ON m.account = em.account AND m.id = em.mailbox
@@ -267,7 +355,7 @@ impl Store {
              ORDER BY e.received_at, e.id",
         )?;
         let rows = q.query_map(params![account, thread], |r| {
-            let body = if r.get(8)? { Some(Body { text: r.get(9)?, html: r.get(10)? }) } else { None };
+            let body = if r.get(8)? { Some(Body { text: r.get(9)?, html: r.get(10)?, envelope: from_json(r, 11)?.unwrap_or_default() }) } else { None };
             Ok(Message {
                 id: r.get(0)?,
                 from_name: r.get(1)?,
@@ -293,8 +381,7 @@ impl Store {
         let tx = self.0.transaction()?;
         for (email, update) in updates {
             apply(&tx, account, email, update)?;
-            let action = serde_json::to_string(update).expect("updates are plain data");
-            tx.execute("INSERT INTO pending (account, email, action) VALUES (?, ?, ?)", params![account, email, action])?;
+            tx.execute("INSERT INTO pending (account, email, action) VALUES (?, ?, ?)", params![account, email, json(update)])?;
         }
         Ok(tx.commit()?)
     }
@@ -357,6 +444,109 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    pub fn set_identities(&mut self, account: i64, identities: &[Identity]) -> Result<()> {
+        let tx = self.0.transaction()?;
+        tx.execute("DELETE FROM identity WHERE account = ?", [account])?;
+        for i in identities {
+            let sql = "INSERT INTO identity (account, id, name, email) VALUES (?, ?, ?, ?)";
+            tx.execute(sql, params![account, i.id, i.name, i.email])?;
+        }
+        Ok(tx.commit()?)
+    }
+
+    pub fn identities(&self) -> Result<Vec<Sender>> {
+        let mut q = self.0.prepare_cached("SELECT account, id, name, email FROM identity ORDER BY account, id")?;
+        let rows = q.query_map([], |r| {
+            Ok(Sender { account: r.get(0)?, identity: r.get(1)?, name: r.get(2)?, email: r.get(3)? })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn add_draft(&self, d: &Draft, source: Option<&Source>, now: i64) -> Result<i64> {
+        self.0.execute(
+            "INSERT INTO draft (account, identity, recipients, cc, bcc, subject, body, quote_intro, quote, source, updated_at, message_id)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, lower(hex(randomblob(16))))",
+            params![d.account, d.identity, d.to, d.cc, d.bcc, d.subject, d.body, d.quote_intro, d.quote, source.map(json), now],
+        )?;
+        Ok(self.0.last_insert_rowid())
+    }
+
+    /// Does nothing once the draft is waiting to be sent.
+    pub fn save_draft(&self, d: &Draft, now: i64) -> Result<()> {
+        self.0.execute(
+            "UPDATE draft SET account = ?, identity = ?, recipients = ?, cc = ?, bcc = ?, subject = ?, body = ?,
+                 quote_intro = ?, quote = ?, updated_at = ?
+             WHERE id = ? AND send_at IS NULL",
+            params![d.account, d.identity, d.to, d.cc, d.bcc, d.subject, d.body, d.quote_intro, d.quote, now, d.id],
+        )?;
+        Ok(())
+    }
+
+    pub fn remove_draft(&self, id: i64) -> Result<()> {
+        self.0.execute("DELETE FROM draft WHERE id = ?", [id])?;
+        Ok(())
+    }
+
+    pub fn queue_draft(&self, id: i64, send_at: i64) -> Result<()> {
+        self.0.execute("UPDATE draft SET send_at = ?, error = NULL WHERE id = ?", params![send_at, id])?;
+        Ok(())
+    }
+
+    /// Back to writing. It gets a new message id, because it may now say something else.
+    pub fn reopen_draft(&self, id: i64, error: Option<&str>) -> Result<()> {
+        self.0.execute(
+            "UPDATE draft SET send_at = NULL, tried = 0, message_id = lower(hex(randomblob(16))), error = ? WHERE id = ?",
+            params![error, id],
+        )?;
+        Ok(())
+    }
+
+    /// Notes that sending begins. False when the user took the message back just before.
+    pub fn begin_sending(&self, w: &Waiting) -> Result<bool> {
+        let sql = "UPDATE draft SET tried = 1 WHERE id = ? AND message_id = ? AND send_at IS NOT NULL";
+        Ok(self.0.execute(sql, params![w.draft.id, w.message_id])? == 1)
+    }
+
+    /// Drafts of all accounts, newest first, with what sending needs.
+    pub fn drafts(&self) -> Result<Vec<(Waiting, Option<i64>)>> {
+        let mut q = self.0.prepare_cached(
+            "SELECT id, account, identity, recipients, cc, bcc, subject, body, quote_intro, quote, updated_at, send_at, error,
+                 message_id, tried, source FROM draft ORDER BY updated_at DESC, id DESC",
+        )?;
+        let rows = q.query_map([], |r| {
+            let send_at: Option<i64> = r.get(11)?;
+            let draft = Draft {
+                id: r.get(0)?,
+                account: r.get(1)?,
+                identity: r.get(2)?,
+                to: r.get(3)?,
+                cc: r.get(4)?,
+                bcc: r.get(5)?,
+                subject: r.get(6)?,
+                body: r.get(7)?,
+                quote_intro: r.get(8)?,
+                quote: r.get(9)?,
+                updated_at: r.get(10)?,
+                state: if send_at.is_some() { DraftState::Waiting } else { DraftState::Writing },
+                error: r.get(12)?,
+            };
+            Ok((Waiting { draft, message_id: r.get(13)?, tried: r.get(14)?, source: from_json(r, 15)? }, send_at))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// People whose name or address has a word starting with `start`, most frequent first.
+    pub fn people(&self, start: &str, limit: u32) -> Result<Vec<Address>> {
+        let start = start.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
+        let mut q = self.0.prepare_cached(
+            "SELECT max(from_name), from_address FROM email
+             WHERE from_address LIKE ?1 || '%' ESCAPE '\\' OR from_name LIKE ?1 || '%' ESCAPE '\\' OR from_name LIKE '% ' || ?1 || '%' ESCAPE '\\'
+             GROUP BY lower(from_address) ORDER BY count(*) DESC, from_address LIMIT ?2",
+        )?;
+        let rows = q.query_map(params![start, limit], |r| Ok(Address { name: r.get(0)?, email: r.get(1)? }))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn new_count(&self, account: Option<i64>) -> Result<u32> {
         let sql = format!("{THREADS} SELECT count(*) FROM threads WHERE position = 1 AND all_seen = 0");
         Ok(self.0.prepare_cached(&sql)?.query_row([account], |r| r.get(0))?)
@@ -381,14 +571,22 @@ WITH shown AS (
     WINDOW t AS (PARTITION BY e.account, e.thread)
 )";
 
+fn json(value: &impl Serialize) -> String {
+    serde_json::to_string(value).expect("only plain data is stored")
+}
+
+fn from_json<T: serde::de::DeserializeOwned>(r: &Row, column: usize) -> rusqlite::Result<Option<T>> {
+    let Some(text) = r.get::<_, Option<String>>(column)? else { return Ok(None) };
+    let bad = |e| rusqlite::Error::FromSqlConversionFailure(column, rusqlite::types::Type::Text, Box::new(e));
+    serde_json::from_str(&text).map(Some).map_err(bad)
+}
+
 fn pending(db: &Connection, account: i64, email: Option<&str>) -> Result<Vec<Pending>> {
     let mut q = db.prepare_cached(
         "SELECT id, email, action FROM pending WHERE account = ?1 AND (?2 IS NULL OR email = ?2) ORDER BY id",
     )?;
     let rows = q.query_map(params![account, email], |r| {
-        let action: String = r.get(2)?;
-        let update = serde_json::from_str(&action)
-            .map_err(|e| rusqlite::Error::FromSqlConversionFailure(2, rusqlite::types::Type::Text, Box::new(e)))?;
+        let update = from_json(r, 2)?.ok_or(rusqlite::Error::InvalidQuery)?;
         Ok(Pending { id: r.get(0)?, email: r.get(1)?, update })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)

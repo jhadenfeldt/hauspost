@@ -1,0 +1,304 @@
+package dev.hadenfeldt.hauspost.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import dev.hadenfeldt.hauspost.Composing
+import dev.hadenfeldt.hauspost.R
+import dev.hadenfeldt.hauspost.UiState
+import uniffi.hauspost.Account
+import uniffi.hauspost.Draft
+import uniffi.hauspost.MailException
+import uniffi.hauspost.Sender
+
+@Composable
+fun ComposeScreen(
+    composing: Composing,
+    accounts: List<Account>,
+    senders: List<Sender>,
+    write: ((Draft) -> Draft) -> Unit,
+    lookUp: (String) -> Unit,
+    onClose: () -> Unit,
+    onDiscard: () -> Unit,
+    onSend: () -> Unit,
+) {
+    val palette = LocalPalette.current
+    val draft = composing.draft
+    var asking by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
+        Row(Modifier.padding(start = 6.dp, top = 8.dp, end = 12.dp, bottom = 6.dp), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
+            IconButton(Icons.Close, stringResource(R.string.close_keep), onClose)
+            Text(if (composing.saved) stringResource(R.string.draft_saved) else "", Modifier.weight(1f), palette.faint, maxLines = 1)
+            IconButton(Icons.Delete, stringResource(R.string.discard_draft)) { if (composing.untouched) onDiscard() else asking = true }
+            Box(
+                Modifier.clip(RoundedCornerShape(8.dp)).background(if (composing.sending) palette.button else palette.accent)
+                    .clickable(!composing.sending, role = Role.Button, onClick = onSend).heightIn(min = 48.dp).padding(horizontal = 18.dp),
+                Alignment.Center,
+            ) { Text(stringResource(R.string.send), color = if (composing.sending) palette.faint else palette.onAccent, fontWeight = FontWeight.SemiBold) }
+        }
+        composing.error?.let {
+            Text(
+                errorText(it), Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp).semantics { liveRegion = LiveRegionMode.Polite },
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+        val toFocus = remember { FocusRequester() }
+        val bodyFocus = remember { FocusRequester() }
+        LaunchedEffect(draft.id) { (if (draft.to.isEmpty()) toFocus else bodyFocus).requestFocus() }
+        Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+            FromRow(draft, accounts, senders, write)
+            var more by rememberSaveable(draft.id) { mutableStateOf(draft.cc.isNotEmpty() || draft.bcc.isNotEmpty()) }
+            Addresses(R.string.to, draft.to, composing.people, lookUp, Modifier.focusRequester(toFocus), trailing = {
+                if (!more) IconButton(Icons.Down, stringResource(R.string.more_recipients)) { more = true }
+            }) { text -> write { it.copy(to = text) } }
+            if (more) {
+                Addresses(R.string.cc, draft.cc, composing.people, lookUp) { text -> write { it.copy(cc = text) } }
+                Addresses(R.string.bcc, draft.bcc, composing.people, lookUp) { text -> write { it.copy(bcc = text) } }
+            }
+            FieldRow(R.string.subject) {
+                val label = stringResource(R.string.subject)
+                BasicTextField(
+                    draft.subject, { text -> write { it.copy(subject = text) } },
+                    Modifier.weight(1f).padding(vertical = 13.dp).semantics { contentDescription = label },
+                    textStyle = LocalTextStyle.current.copy(color = palette.ink), singleLine = true, cursorBrush = SolidColor(palette.accent),
+                    keyboardOptions = KeyboardOptions(KeyboardCapitalization.Sentences, imeAction = ImeAction.Next),
+                )
+            }
+            val label = stringResource(R.string.message)
+            var body by remember { mutableStateOf(TextFieldValue(draft.body, TextRange(draft.body.length))) }
+            BasicTextField(
+                body,
+                {
+                    val changed = it.text != body.text
+                    body = it
+                    if (changed) write { d -> d.copy(body = it.text) }
+                },
+                Modifier.fillMaxWidth().heightIn(min = 200.dp).padding(horizontal = 20.dp, vertical = 18.dp)
+                    .focusRequester(bodyFocus).semantics { contentDescription = label },
+                textStyle = LocalTextStyle.current.copy(color = palette.ink, fontSize = 16.sp, lineHeight = 25.sp),
+                cursorBrush = SolidColor(palette.accent),
+                keyboardOptions = KeyboardOptions(KeyboardCapitalization.Sentences),
+            )
+            if (draft.quote.isNotEmpty()) Quote(draft) { write { it.copy(quoteIntro = "", quote = "") } }
+        }
+    }
+    if (asking) {
+        AlertDialog(
+            onDismissRequest = { asking = false },
+            title = { Text(stringResource(R.string.discard_title)) },
+            confirmButton = { TextButton({ asking = false; onDiscard() }) { Text(stringResource(R.string.discard)) } },
+            dismissButton = { TextButton({ asking = false }) { Text(stringResource(R.string.cancel)) } },
+        )
+    }
+}
+
+@Composable
+private fun errorText(error: MailException) = when (error) {
+    is MailException.BadAddress -> stringResource(R.string.error_address, error.detail)
+    is MailException.NoRecipient -> stringResource(R.string.error_recipient)
+    else -> stringResource(R.string.error_other, error.message.orEmpty())
+}
+
+@Composable
+private fun FieldRow(label: Int, modifier: Modifier = Modifier, content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) {
+    Row(modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 20.dp, end = 8.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+        Text(stringResource(label), Modifier.widthIn(min = 56.dp), LocalPalette.current.faint)
+        content()
+    }
+    HorizontalDivider(color = LocalPalette.current.line)
+}
+
+@Composable
+private fun FromRow(draft: Draft, accounts: List<Account>, senders: List<Sender>, write: ((Draft) -> Draft) -> Unit) {
+    val palette = LocalPalette.current
+    var open by remember { mutableStateOf(false) }
+    @Composable
+    fun Who(sender: Sender, modifier: Modifier) {
+        val account = accounts.firstOrNull { it.id == sender.account } ?: return
+        AccountBar(palette.account(account.color.toInt()), Modifier.height(20.dp))
+        Row(modifier, Arrangement.spacedBy(6.dp)) {
+            Text(account.name, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            Text(sender.email, color = palette.faint, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+    val from = senders.firstOrNull { it.account == draft.account && it.identity == draft.identity }
+    FieldRow(R.string.from, if (senders.size > 1) Modifier.clickable { open = !open } else Modifier) {
+        if (from != null) Who(from, Modifier.weight(1f))
+        if (senders.size > 1) Glyph(Icons.Down, null, Modifier.padding(end = 14.dp), palette.faint)
+    }
+    if (open) {
+        senders.forEach { sender ->
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 10.dp).clip(RoundedCornerShape(8.dp))
+                    .background(if (sender == from) palette.selected else palette.background)
+                    .clickable { open = false; write { it.copy(account = sender.account, identity = sender.identity) } }
+                    .heightIn(min = 48.dp).padding(horizontal = 10.dp),
+                Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
+            ) { Who(sender, Modifier.weight(1f)) }
+        }
+        HorizontalDivider(color = palette.line)
+    }
+}
+
+/** What stands after the last comma is being typed. */
+fun lastAddress(field: String) = field.substringAfterLast(',').trim()
+
+fun completeAddress(field: String, person: String): String {
+    val before = field.substringBeforeLast(',', "").trim()
+    return (if (before.isEmpty()) "" else "$before, ") + "$person, "
+}
+
+@Composable
+private fun Addresses(
+    label: Int, value: String, people: List<String>, lookUp: (String) -> Unit, modifier: Modifier = Modifier,
+    trailing: @Composable () -> Unit = {}, onChange: (String) -> Unit,
+) {
+    val palette = LocalPalette.current
+    var focused by remember { mutableStateOf(false) }
+    // Keeps the cursor behind an address that was filled in.
+    var field by remember { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
+    if (field.text != value) field = TextFieldValue(value, TextRange(value.length))
+    val name = stringResource(label)
+    FieldRow(label) {
+        BasicTextField(
+            field,
+            {
+                val changed = it.text != field.text
+                field = it
+                if (changed) {
+                    onChange(it.text)
+                    lookUp(lastAddress(it.text))
+                }
+            },
+            modifier.weight(1f).padding(vertical = 13.dp).semantics { contentDescription = name }
+                .onFocusChanged { if (it.isFocused != focused) { focused = it.isFocused; lookUp("") } },
+            textStyle = LocalTextStyle.current.copy(color = palette.ink), cursorBrush = SolidColor(palette.accent),
+            keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Email, imeAction = ImeAction.Next),
+            maxLines = 4,
+        )
+        trailing()
+    }
+    if (focused && people.isNotEmpty()) {
+        people.forEach { person ->
+            Text(
+                person,
+                Modifier.fillMaxWidth().clickable { onChange(completeAddress(value, person)); lookUp("") }
+                    .heightIn(min = 48.dp).padding(start = 88.dp, end = 20.dp, top = 13.dp, bottom = 13.dp),
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+        }
+        HorizontalDivider(color = palette.line)
+    }
+}
+
+@Composable
+private fun Quote(draft: Draft, onRemove: () -> Unit) {
+    val palette = LocalPalette.current
+    var whole by rememberSaveable(draft.id) { mutableStateOf(false) }
+    Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 24.dp)) {
+        HorizontalDivider(color = palette.line)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(draft.quoteIntro, Modifier.weight(1f).padding(vertical = 14.dp), palette.faint)
+            IconButton(Icons.Close, stringResource(R.string.remove_quote), onRemove)
+        }
+        Text(
+            draft.quote, Modifier.fillMaxWidth().clickable { whole = !whole }, palette.faint,
+            maxLines = if (whole) Int.MAX_VALUE else 6, overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+fun DraftsScreen(state: UiState, onBack: () -> Unit, onOpen: (Long) -> Unit) {
+    val palette = LocalPalette.current
+    val accounts = state.accounts.associateBy { it.id }
+    Column(Modifier.fillMaxSize().systemBarsPadding()) {
+        Row(Modifier.padding(start = 6.dp, top = 8.dp, end = 6.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(Icons.Back, stringResource(R.string.back), onBack)
+            Text(stringResource(R.string.drafts), Modifier.semantics { heading() }, fontSize = 20.sp, fontWeight = Strong)
+        }
+        if (state.drafts.isEmpty()) Text(stringResource(R.string.no_drafts), Modifier.padding(16.dp), palette.faint)
+        LazyColumn {
+            items(state.drafts, key = { it.id }) { draft ->
+                Row(
+                    Modifier.fillMaxWidth().clickable { onOpen(draft.id) }.padding(horizontal = 16.dp, vertical = 9.dp),
+                    Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
+                ) {
+                    AccountBar(palette.account(accounts[draft.account]?.color?.toInt() ?: 0), Modifier.height(48.dp))
+                    Column(Modifier.weight(1f)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            val to = listOf(draft.to, draft.cc, draft.bcc).firstOrNull { it.isNotBlank() }
+                            OneLine(to ?: stringResource(R.string.no_recipient), Modifier.weight(1f), strong = true)
+                            Text(shortTime(LocalContext.current, draft.updatedAt), color = palette.faint, fontSize = 12.sp, maxLines = 1)
+                        }
+                        OneLine(draft.subject.ifEmpty { stringResource(R.string.no_subject) })
+                        val error = draft.error
+                        when {
+                            draft.waiting -> OneLine(stringResource(R.string.waiting_to_send), color = palette.accent)
+                            error != null -> OneLine(stringResource(R.string.not_sent, error), strong = true)
+                            else -> OneLine(draft.body.replace('\n', ' '), color = palette.faint)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OneLine(text: String, modifier: Modifier = Modifier, strong: Boolean = false, color: androidx.compose.ui.graphics.Color = LocalPalette.current.ink) =
+    Text(text, modifier, color, fontWeight = if (strong) Strong else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis)

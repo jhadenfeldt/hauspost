@@ -7,11 +7,13 @@ mod backend;
 mod engine;
 mod jmap;
 mod store;
+mod text;
 
-pub use backend::{Backend, Body, Change, Email, EmailUpdate, Mailbox, Outcome, Page, RemoteAccount, Role};
+pub use backend::{Backend, Body, Change, Email, EmailUpdate, Envelope, Identity, Mailbox, Outcome, Outgoing, Page, RemoteAccount, Role};
 pub use engine::{Engine, Undo};
 pub use jmap::{Credentials, JmapBackend, discover};
-pub use store::{Account, InboxRow, Message, Section};
+pub use store::{Account, Draft, DraftState, InboxRow, Message, Section, Sender};
+pub use text::{Address, parse_addresses};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -31,6 +33,10 @@ pub enum Error {
     CursorExpired,
     #[error("storage: {0}")]
     Storage(#[from] rusqlite::Error),
+    #[error("not an email address: {0}")]
+    BadAddress(String),
+    #[error("the message has no recipient")]
+    NoRecipient,
     #[error("unknown account {0}")]
     UnknownAccount(i64),
 }

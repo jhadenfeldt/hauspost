@@ -3,8 +3,8 @@
 A mail client for Mac and Android with one unified inbox, built to work well with
 [Stalwart](https://stalw.art).
 
-**Status:** early. The Android app can read, archive and delete mail from Stalwart and other
-JMAP servers. It cannot send yet, and it does not notify you of new mail. The Mac app comes later.
+**Status:** early. The Android app can read, write, archive and delete mail on Stalwart and other
+JMAP servers. It has no attachments yet, and it does not notify you of new mail. The Mac app comes later.
 
 ## Plan
 

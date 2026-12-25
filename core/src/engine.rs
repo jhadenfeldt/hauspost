@@ -1,9 +1,11 @@
 use crate::backend::*;
-use crate::store::{Account, InboxRow, Message, NEW_ARCHIVE, Section, Store};
+use crate::store::{Account, Draft, DraftState, InboxRow, Message, NEW_ARCHIVE, Section, Sender, Source, Store};
+use crate::text::{Address, html_to_text, join, parse_addresses, reply_subject, with_quote};
 use crate::{Error, Result};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, SystemTime};
 
 const PAGE: usize = 100;
 
@@ -24,6 +26,15 @@ pub struct Engine {
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Milliseconds since 1970.
+fn now() -> i64 {
+    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
+}
+
+fn same(a: &str, b: &str) -> bool {
+    a.eq_ignore_ascii_case(b)
 }
 
 impl Engine {
@@ -151,6 +162,254 @@ impl Engine {
         self.store().enqueue(undo.account, &undo.updates)
     }
 
+    // ---- Writing ----
+
+    /// Every address the user can write from. The first one of an account is its own.
+    pub fn senders(&self) -> Result<Vec<Sender>> {
+        let store = self.store();
+        let (accounts, mut senders) = (store.accounts()?, store.identities()?);
+        drop(store);
+        // The user name when it is an address, and otherwise the first one the server lists.
+        let mut own_addresses: Vec<(i64, String)> = Vec::new();
+        for a in &accounts {
+            let mut here = senders.iter().filter(|s| s.account == a.id);
+            let named = here.clone().find(|s| a.personal && same(&s.email, &a.username));
+            own_addresses.extend(named.or(here.next()).map(|s| (a.id, s.identity.clone())));
+        }
+        let own = |s: &Sender| own_addresses.iter().any(|(account, identity)| *account == s.account && *identity == s.identity);
+        senders.sort_by_key(|s| (s.account, !own(s)));
+        // Stalwart also lets the members of a shared mailbox write as it from their own account.
+        // When the mailbox is here too, the message belongs there.
+        let elsewhere: Vec<_> = senders.iter().filter(|s| own(s)).map(|s| (s.account, s.email.clone())).collect();
+        senders.retain(|s| own(s) || !elsewhere.iter().any(|(account, email)| *account != s.account && same(email, &s.email)));
+        Ok(senders)
+    }
+
+    /// Starts an empty message from `account`, or from the first account that can send.
+    pub fn new_draft(&self, account: Option<i64>) -> Result<Draft> {
+        let senders = self.senders()?;
+        let from = senders.iter().find(|s| Some(s.account) == account).or(senders.first());
+        let from = from.ok_or_else(|| Error::Protocol("no account can send mail".into()))?;
+        self.start_draft(from, None, |_| {})
+    }
+
+    /// Starts an answer to the newest message of a conversation, or returns the one already begun.
+    /// `intro` writes the line above the quote from the sender and the time.
+    pub fn reply(&self, account: i64, thread: &str, all: bool, intro: impl Fn(&str, i64) -> String) -> Result<Draft> {
+        let begun = self.store().drafts()?.into_iter().find(|(d, _)| {
+            d.draft.state == DraftState::Writing && d.source.as_ref().is_some_and(|s| s.account == account && s.thread == thread)
+        });
+        if let Some((begun, _)) = begun {
+            return Ok(begun.draft);
+        }
+        let message = self.conversation(account, thread)?.pop();
+        let message = message.ok_or_else(|| Error::Protocol("there is no message to answer".into()))?;
+        let body = message.body.clone().unwrap_or_default();
+        let envelope = body.envelope;
+
+        let senders = self.senders()?;
+        let mine = |a: &Address| senders.iter().any(|s| same(&s.email, &a.email));
+        // Answer from the address it was sent to.
+        let to_me = |s: &&Sender| envelope.to.iter().chain(&envelope.cc).any(|a| same(&a.email, &s.email));
+        let here = || senders.iter().filter(|s| s.account == account);
+        let author = Address { name: message.from_name.clone(), email: message.from_address.clone() };
+        let from = here().find(|s| same(&s.email, &author.email)).or_else(|| here().find(to_me)).or_else(|| here().next());
+        let from = from.or(senders.first()).ok_or_else(|| Error::Protocol("no account can send mail".into()))?;
+
+        // Mail between two of the user's own accounts is answered like any other.
+        let from_here = here().any(|s| same(&s.email, &author.email));
+        let mut to = if from_here && !envelope.to.is_empty() {
+            envelope.to.clone() // following up on one's own message
+        } else if envelope.reply_to.is_empty() {
+            vec![author.clone()]
+        } else {
+            envelope.reply_to.clone()
+        };
+        let mut cc = Vec::new();
+        if all {
+            to.extend(envelope.to.iter().filter(|a| !mine(a)).cloned());
+            cc.extend(envelope.cc.iter().filter(|a| !mine(a)).cloned());
+        }
+        let mut known: Vec<String> = Vec::new();
+        let mut first_time = |a: &Address| {
+            let email = a.email.to_lowercase();
+            !known.contains(&email) && { known.push(email); true }
+        };
+        to.retain(&mut first_time);
+        cc.retain(&mut first_time);
+
+        let mut references = envelope.references;
+        references.extend(envelope.message_id.iter().cloned());
+        let source = Source {
+            account,
+            thread: thread.into(),
+            email: message.id.clone(),
+            in_reply_to: envelope.message_id,
+            references,
+        };
+        let quote = match (body.text, body.html) {
+            (Some(text), _) => text.replace('\r', "").trim().to_string(),
+            (None, Some(html)) => html_to_text(&html),
+            (None, None) => message.preview.clone(),
+        };
+        let name = if author.name.is_empty() { &author.email } else { &author.name };
+        self.start_draft(from, Some(&source), |d| {
+            d.to = join(&to);
+            d.cc = join(&cc);
+            d.subject = reply_subject(&message.subject);
+            d.quote_intro = if quote.is_empty() { String::new() } else { intro(name, message.received_at) };
+            d.quote = quote.clone();
+        })
+    }
+
+    fn start_draft(&self, from: &Sender, source: Option<&Source>, fill: impl Fn(&mut Draft)) -> Result<Draft> {
+        let now = now();
+        let mut draft = Draft {
+            id: 0,
+            account: from.account,
+            identity: from.identity.clone(),
+            to: String::new(),
+            cc: String::new(),
+            bcc: String::new(),
+            subject: String::new(),
+            body: String::new(),
+            quote_intro: String::new(),
+            quote: String::new(),
+            updated_at: now / 1000,
+            state: DraftState::Writing,
+            error: None,
+        };
+        fill(&mut draft);
+        draft.id = self.store().add_draft(&draft, source, now / 1000)?;
+        Ok(draft)
+    }
+
+    /// Newest first, with the messages that wait to be sent.
+    pub fn drafts(&self) -> Result<Vec<Draft>> {
+        Ok(self.store().drafts()?.into_iter().map(|(d, _)| d.draft).collect())
+    }
+
+    pub fn save_draft(&self, draft: &Draft) -> Result<()> {
+        self.store().save_draft(draft, now() / 1000)
+    }
+
+    pub fn discard_draft(&self, id: i64) -> Result<()> {
+        self.store().remove_draft(id)
+    }
+
+    /// Saves a draft and lets it go out after `delay`, which leaves time for [`Engine::take_back`].
+    pub fn send_later(&self, draft: &Draft, delay: Duration) -> Result<()> {
+        let mut recipients = 0;
+        for field in [&draft.to, &draft.cc, &draft.bcc] {
+            recipients += parse_addresses(field).map_err(Error::BadAddress)?.len();
+        }
+        if recipients == 0 {
+            return Err(Error::NoRecipient);
+        }
+        let store = self.store();
+        store.save_draft(draft, now() / 1000)?;
+        store.queue_draft(draft.id, now() + delay.as_millis() as i64)
+    }
+
+    /// Turns a waiting message back into a draft. Returns `None` when it is already gone.
+    pub fn take_back(&self, id: i64) -> Result<Option<Draft>> {
+        let find = |store: &Store| Ok::<_, Error>(store.drafts()?.into_iter().map(|(d, _)| d).find(|d| d.draft.id == id));
+        let mut store = self.store();
+        let Some(mut waiting) = find(&store)? else { return Ok(None) };
+        let exchange = self.exchange_lock(waiting.draft.account);
+        let _one_at_a_time;
+        if waiting.tried {
+            // It may be on its way at this moment, so wait for the outcome.
+            drop(store);
+            _one_at_a_time = lock(&exchange);
+            store = self.store();
+            match find(&store)? {
+                Some(still_here) => waiting = still_here,
+                None => return Ok(None),
+            }
+        }
+        if waiting.draft.state == DraftState::Waiting {
+            store.reopen_draft(id, None)?;
+        }
+        Ok(Some(Draft { state: DraftState::Writing, ..waiting.draft }))
+    }
+
+    /// Accounts with messages to send, and how long until the first of them is due.
+    pub fn waiting_to_send(&self) -> Result<Vec<(i64, Duration)>> {
+        let mut found: Vec<(i64, Duration)> = Vec::new();
+        for (waiting, send_at) in self.store().drafts()? {
+            let Some(send_at) = send_at else { continue };
+            let wait = Duration::from_millis((send_at - now()).max(0) as u64);
+            match found.iter_mut().find(|(account, _)| *account == waiting.draft.account) {
+                Some((_, first)) => *first = wait.min(*first),
+                None => found.push((waiting.draft.account, wait)),
+            }
+        }
+        Ok(found)
+    }
+
+    /// Sends the messages of an account that are due. Part of [`Engine::sync`] too.
+    pub fn send_waiting(&self, account: i64, backend: &dyn Backend) -> Result<()> {
+        let exchange = self.exchange_lock(account);
+        let _one_at_a_time = lock(&exchange);
+        self.send_due(account, &self.remote_id(account)?, backend)
+    }
+
+    /// People the user has mail from, for completing an address.
+    pub fn people(&self, start: &str) -> Result<Vec<Address>> {
+        let start = start.trim();
+        if start.is_empty() { Ok(Vec::new()) } else { self.store().people(start, 5) }
+    }
+
+    /// The caller holds the exchange lock.
+    fn send_due(&self, account: i64, remote: &str, backend: &dyn Backend) -> Result<()> {
+        let mut due = self.store().drafts()?;
+        due.retain(|(d, send_at)| d.draft.account == account && send_at.is_some_and(|at| at <= now()));
+        if due.is_empty() {
+            return Ok(());
+        }
+        due.sort_by_key(|(_, send_at)| *send_at);
+        let mailboxes = backend.mailboxes(remote)?;
+        let mailbox = |name: &str, role: Role| match mailboxes.iter().find(|m| m.role.as_deref() == Some(role.as_str())) {
+            Some(m) => Ok(m.id.clone()),
+            None => backend.create_mailbox(remote, name, role),
+        };
+        let (drafts, sent) = (mailbox("Drafts", Role::Drafts)?, mailbox("Sent", Role::Sent)?);
+        let identities = backend.identities(remote)?;
+        for (waiting, _) in due {
+            let draft = &waiting.draft;
+            let Some(from) = identities.iter().find(|i| i.id == draft.identity) else {
+                self.store().reopen_draft(draft.id, Some("this sender address no longer exists"))?;
+                continue;
+            };
+            let read = |field: &str| parse_addresses(field).map_err(Error::BadAddress);
+            let source = waiting.source.as_ref();
+            let mail = Outgoing {
+                message_id: format!("{}@{}", waiting.message_id, from.email.rsplit('@').next().unwrap_or_default()),
+                identity: from.id.clone(),
+                from: Address { name: from.name.clone(), email: from.email.clone() },
+                to: read(&draft.to)?,
+                cc: read(&draft.cc)?,
+                bcc: read(&draft.bcc)?,
+                subject: draft.subject.trim().replace(['\r', '\n'], " "),
+                text: with_quote(&draft.body, &draft.quote_intro, &draft.quote),
+                in_reply_to: source.map(|s| s.in_reply_to.clone()).unwrap_or_default(),
+                references: source.map(|s| s.references.clone()).unwrap_or_default(),
+                answers: source.filter(|s| s.account == account).map(|s| s.email.clone()),
+            };
+            if !self.store().begin_sending(&waiting)? {
+                continue;
+            }
+            match backend.send(remote, &mail, &drafts, &sent, waiting.tried) {
+                Ok(Outcome::Done) => self.store().remove_draft(draft.id)?,
+                Ok(Outcome::Later) => {}
+                Ok(Outcome::Rejected(why)) | Err(Error::Protocol(why)) => self.store().reopen_draft(draft.id, Some(&why))?,
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
     /// Sends queued actions, then fetches what changed. Returns true while there is
     /// older mail left to load: call it again for the next page.
     pub fn sync(&self, account: i64, backend: &dyn Backend) -> Result<bool> {
@@ -158,9 +417,15 @@ impl Engine {
         let _one_at_a_time = lock(&exchange);
         let remote = self.remote_id(account)?;
 
+        self.send_due(account, &remote, backend)?;
         self.push(account, &remote, backend)?;
         let mailboxes = backend.mailboxes(&remote)?;
         self.store().set_mailboxes(account, &mailboxes)?;
+        match backend.identities(&remote) {
+            Ok(identities) => self.store().set_identities(account, &identities)?,
+            Err(Error::Protocol(_)) => {} // reading mail works without
+            Err(e) => return Err(e),
+        }
 
         let mut state = self.store().sync_state(account)?;
         if let Some(cursor) = &state.cursor {

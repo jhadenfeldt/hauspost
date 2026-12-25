@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -74,52 +75,70 @@ fun InboxScreen(
     onArchive: (InboxRow) -> Unit,
     onSeen: (InboxRow) -> Unit,
     onAllSeen: () -> Unit,
+    onCompose: () -> Unit,
+    onDrafts: () -> Unit,
 ) {
     val palette = LocalPalette.current
     val accounts = state.accounts.associateBy { it.id }
-    Column(Modifier.fillMaxSize().background(palette.background).statusBarsPadding()) {
-        Row(Modifier.padding(start = 6.dp, top = 8.dp, end = 6.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(Icons.Menu, stringResource(R.string.menu), onMenu)
-            Text(stringResource(R.string.inbox), Modifier.semantics { heading() }, fontSize = 20.sp, fontWeight = Strong)
-        }
-        if (state.accounts.size > 1) Tabs(state, onTab)
-        Problem(state)
-        PullToRefreshBox(state.refreshing, onRefresh, Modifier.weight(1f)) {
-            val bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = bottom + 80.dp)) {
-                if (state.new.isEmpty()) {
-                    item("nothing") {
-                        Row(Modifier.heightIn(min = 52.dp).padding(horizontal = 16.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-                            Glyph(Icons.Check, null, tint = palette.faint)
-                            Text(stringResource(if (state.seen.isEmpty()) R.string.empty_inbox else R.string.nothing_new), color = palette.faint)
+    Box(Modifier.fillMaxSize().background(palette.background)) {
+        Column(Modifier.fillMaxSize().statusBarsPadding()) {
+            Row(Modifier.padding(start = 6.dp, top = 8.dp, end = 6.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(Icons.Menu, stringResource(R.string.menu), onMenu)
+                Text(stringResource(R.string.inbox), Modifier.semantics { heading() }, fontSize = 20.sp, fontWeight = Strong)
+            }
+            if (state.accounts.size > 1) Tabs(state, onTab)
+            Problem(state)
+            if (state.drafts.any { it.error != null }) {
+                Text(
+                    stringResource(R.string.status_not_sent),
+                    Modifier.fillMaxWidth().clickable(onClick = onDrafts).heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 13.dp),
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            PullToRefreshBox(state.refreshing, onRefresh, Modifier.weight(1f)) {
+                val bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+                LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = bottom + 88.dp)) {
+                    if (state.new.isEmpty()) {
+                        item("nothing") {
+                            Row(Modifier.heightIn(min = 52.dp).padding(horizontal = 16.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+                                Glyph(Icons.Check, null, tint = palette.faint)
+                                Text(stringResource(if (state.seen.isEmpty()) R.string.empty_inbox else R.string.nothing_new), color = palette.faint)
+                            }
                         }
-                    }
-                } else {
-                    item("new") {
-                        Section(stringResource(R.string.section_new)) {
-                            TextButton(onAllSeen) {
-                                Text(stringResource(R.string.mark_all_read), color = palette.accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                    } else {
+                        item("new") {
+                            Section(stringResource(R.string.section_new)) {
+                                TextButton(onAllSeen) {
+                                    Text(stringResource(R.string.mark_all_read), color = palette.accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                        items(state.new, key = { "n${it.account} ${it.thread}" }) { row ->
+                            val account = accounts[row.account] ?: return@items
+                            Swipeable(onArchive = { onArchive(row) }, onSeen = { onSeen(row) }, Modifier.animateItem()) {
+                                NewRow(row, account, showAccount = state.tab == null && accounts.size > 1) { onOpen(row) }
                             }
                         }
                     }
-                    items(state.new, key = { "n${it.account} ${it.thread}" }) { row ->
-                        val account = accounts[row.account] ?: return@items
-                        Swipeable(onArchive = { onArchive(row) }, onSeen = { onSeen(row) }, Modifier.animateItem()) {
-                            NewRow(row, account, showAccount = state.tab == null && accounts.size > 1) { onOpen(row) }
+                    if (state.seen.isNotEmpty()) {
+                        item("seen") { Section(stringResource(R.string.section_seen)) }
+                        items(state.seen, key = { "s${it.account} ${it.thread}" }) { row ->
+                            val account = accounts[row.account] ?: return@items
+                            Swipeable(onArchive = { onArchive(row) }, onSeen = null, Modifier.animateItem()) {
+                                SeenRow(row, account) { onOpen(row) }
+                            }
                         }
+                        item("more") { LaunchedEffect(state.seen.size) { onMore() } }
                     }
-                }
-                if (state.seen.isNotEmpty()) {
-                    item("seen") { Section(stringResource(R.string.section_seen)) }
-                    items(state.seen, key = { "s${it.account} ${it.thread}" }) { row ->
-                        val account = accounts[row.account] ?: return@items
-                        Swipeable(onArchive = { onArchive(row) }, onSeen = null, Modifier.animateItem()) {
-                            SeenRow(row, account) { onOpen(row) }
-                        }
-                    }
-                    item("more") { LaunchedEffect(state.seen.size) { onMore() } }
                 }
             }
+        }
+        if (state.senders.isNotEmpty()) {
+            Box(
+                Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(end = 18.dp, bottom = if (state.toast == null) 22.dp else 88.dp).size(56.dp)
+                    .clip(RoundedCornerShape(16.dp)).background(palette.accent).clickable(role = Role.Button, onClick = onCompose),
+                Alignment.Center,
+            ) { Glyph(Icons.Pen, stringResource(R.string.new_message), Modifier.size(24.dp), palette.onAccent) }
         }
     }
 }

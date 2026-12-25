@@ -3,8 +3,17 @@
 
 use hauspost_core::*;
 use serde_json::{Value, json};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 const SERVER: &str = "http://127.0.0.1:8080";
+
+/// The tests share the mailboxes, so they take turns.
+static TURN: Mutex<()> = Mutex::new(());
+
+fn my_turn() -> MutexGuard<'static, ()> {
+    TURN.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 fn jmap(user: &str, calls: Value) -> Value {
     use base64::Engine as _;
@@ -63,6 +72,7 @@ fn subjects(engine: &Engine, account: Option<i64>, section: Section) -> Vec<Stri
 #[test]
 #[ignore = "needs dev/stalwart.sh up"]
 fn unified_inbox_across_two_logins_and_a_shared_mailbox() {
+    let _turn = my_turn();
     let (alice, bob) = (sign_in("alice"), sign_in("bob"));
     assert_eq!(alice.accounts().len(), 2);
     let own = alice.accounts().iter().find(|a| a.personal).unwrap().clone();
@@ -132,6 +142,7 @@ fn unified_inbox_across_two_logins_and_a_shared_mailbox() {
 #[test]
 #[ignore = "needs dev/stalwart.sh up"]
 fn loads_a_large_inbox_page_by_page() {
+    let _turn = my_turn();
     let carol = sign_in("carol");
     let account = carol.accounts()[0].clone();
     let person = Person::start_empty("carol", &account.id);
@@ -158,4 +169,112 @@ fn a_wrong_password_is_reported_as_such() {
     let session = discover("", Some(SERVER)).unwrap();
     let wrong = Credentials::Basic { username: "alice@example.org".into(), password: "wrong".into() };
     assert!(matches!(JmapBackend::connect(&session, &wrong), Err(Error::AuthFailed)));
+}
+
+/// Syncs until the inbox has `count` conversations. Delivery takes a moment.
+fn wait_for_mail(engine: &Engine, account: i64, server: &JmapBackend, count: usize) -> Vec<InboxRow> {
+    let start = Instant::now();
+    loop {
+        sync_all(engine, account, server);
+        let rows = engine.inbox(Some(account), Section::New, 0, 9).unwrap();
+        if rows.len() >= count || start.elapsed() > Duration::from_secs(20) {
+            assert_eq!(rows.len(), count);
+            return rows;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+#[test]
+#[ignore = "needs dev/stalwart.sh up"]
+fn writes_and_replies() {
+    let _turn = my_turn();
+    let (alice, bob, carol) = (sign_in("alice"), sign_in("bob"), sign_in("carol"));
+    let own = alice.accounts().iter().find(|a| a.personal).unwrap().clone();
+    let team = alice.accounts().iter().find(|a| !a.personal).unwrap().clone();
+    let (bobs, carols) = (bob.accounts()[0].clone(), carol.accounts()[0].clone());
+    for (user, account) in [("alice", &own), ("alice", &team), ("bob", &bobs), ("carol", &carols)] {
+        Person::start_empty(user, &account.id);
+    }
+    let engine = Engine::in_memory().unwrap();
+    let a = engine.add_account(SERVER, "alice@example.org", &own).unwrap();
+    let t = engine.add_account(SERVER, "alice@example.org", &team).unwrap();
+    let b = engine.add_account(SERVER, "bob@example.org", &bobs).unwrap();
+    let c = engine.add_account(SERVER, "carol@example.org", &carols).unwrap();
+    for (id, server) in [(a, &alice), (t, &alice), (b, &bob), (c, &carol)] {
+        sync_all(&engine, id, server);
+    }
+    let senders: Vec<_> = engine.senders().unwrap().into_iter().map(|s| (s.account, s.email)).collect();
+    assert_eq!(senders, [(a, "alice@example.org".into()), (t, "team@example.org".into()), (b, "bob@example.org".into()), (c, "carol@example.org".into())]);
+
+    let raw = |user: &str, account: &str| {
+        let got = jmap(user, json!([["Email/query", { "accountId": account }, "0"], ["Email/get", {
+            "accountId": account, "properties": ["subject", "mailboxIds", "keywords", "bcc", "header:Bcc:asRaw", "from"],
+            "#ids": { "resultOf": "0", "name": "Email/query", "path": "/ids" } }, "1"]]));
+        got[1][1]["list"].as_array().unwrap().clone()
+    };
+    let draft = Draft {
+        to: "Bob <bob@example.org>".into(), bcc: "carol@example.org".into(),
+        subject: "Schlüssel 🔑".into(), body: "Grüße\n.\nAlice".into(), ..engine.new_draft(Some(a)).unwrap()
+    };
+    engine.send_later(&draft, Duration::ZERO).unwrap();
+    engine.send_waiting(a, &alice).unwrap();
+    assert_eq!(engine.drafts().unwrap(), []);
+
+    let row = wait_for_mail(&engine, b, &bob, 1).remove(0);
+    assert_eq!((row.subject.as_str(), row.from_name.as_str()), ("Schlüssel 🔑", "Alice Example"));
+    wait_for_mail(&engine, c, &carol, 1);
+    for (user, account) in [("bob", &bobs), ("carol", &carols)] {
+        let got = raw(user, &account.id).remove(0);
+        assert!(got["bcc"].is_null() && got["header:Bcc:asRaw"].is_null(), "{user} sees who got a blind copy: {got}");
+    }
+    // Kept under Sent, with nothing left in Drafts.
+    let kept = raw("alice", &own.id);
+    let sent = alice.mailboxes(&own.id).unwrap().into_iter().find(|m| m.role.as_deref() == Some("sent")).unwrap();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0]["mailboxIds"], json!({ sent.id: true }));
+    assert!(kept[0]["keywords"]["$seen"] == true && kept[0]["keywords"]["$draft"].is_null());
+
+    engine.load_conversation(b, &row.thread, &bob).unwrap();
+    let reply = engine.reply(b, &row.thread, false, |who, _| format!("{who} wrote:")).unwrap();
+    assert_eq!((reply.to.as_str(), reply.subject.as_str()), ("Alice Example <alice@example.org>", "Re: Schlüssel 🔑"));
+    engine.send_later(&Draft { body: "Danke".into(), ..reply }, Duration::ZERO).unwrap();
+    sync_all(&engine, b, &bob);
+    let answer = wait_for_mail(&engine, a, &alice, 1).remove(0);
+    engine.load_conversation(a, &answer.thread, &alice).unwrap();
+    let texts: Vec<_> = engine.conversation(a, &answer.thread).unwrap().into_iter()
+        .map(|m| m.body.unwrap().text.unwrap().replace('\r', "").trim().to_string()).collect();
+    assert_eq!(texts, ["Grüße\n.\nAlice", "Danke\n\nAlice Example wrote:\n> Grüße\n> .\n> Alice"]);
+    assert!(raw("bob", &bobs.id).iter().any(|m| m["keywords"]["$answered"] == true));
+
+    // The connection dropped after sending: asking again finds the message and sends no second one.
+    let boxes = alice.mailboxes(&own.id).unwrap();
+    let role = |r: &str| boxes.iter().find(|m| m.role.as_deref() == Some(r)).unwrap().id.clone();
+    let mut mail = Outgoing {
+        message_id: format!("twice-{}@example.org", std::process::id()),
+        identity: alice.identities(&own.id).unwrap().into_iter().find(|i| i.email == "alice@example.org").unwrap().id,
+        from: Address { name: String::new(), email: "alice@example.org".into() },
+        to: vec![Address { name: String::new(), email: "bob@example.org".into() }],
+        cc: vec![], bcc: vec![], subject: "Once".into(), text: "Once".into(), in_reply_to: vec![], references: vec![], answers: None,
+    };
+    for retry in [false, true, true] {
+        assert_eq!(alice.send(&own.id, &mail, &role("drafts"), &role("sent"), retry).unwrap(), Outcome::Done);
+    }
+    std::thread::sleep(Duration::from_secs(1));
+    sync_all(&engine, b, &bob);
+    assert_eq!(subjects(&engine, Some(b), Section::New).iter().filter(|s| *s == "Once").count(), 1);
+
+    // A refused message leaves no draft behind on the server.
+    mail.message_id = "refused@example.org".into();
+    mail.identity = "nobody".into();
+    let refused = alice.send(&own.id, &mail, &role("drafts"), &role("sent"), false).unwrap();
+    assert!(matches!(&refused, Outcome::Rejected(_)), "{refused:?}");
+    assert!(raw("alice", &own.id).iter().all(|m| m["mailboxIds"][role("drafts")].is_null()));
+
+    // As the shared mailbox.
+    let shared = Draft { to: "bob@example.org".into(), subject: "From us".into(), ..engine.new_draft(Some(t)).unwrap() };
+    engine.send_later(&shared, Duration::ZERO).unwrap();
+    engine.send_waiting(t, &alice).unwrap();
+    let rows = wait_for_mail(&engine, b, &bob, 3);
+    assert_eq!(rows.iter().find(|r| r.subject == "From us").unwrap().from_address, "team@example.org");
 }

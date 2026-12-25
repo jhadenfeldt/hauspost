@@ -62,7 +62,8 @@ class StalwartTest {
         jmap("""["Email/set",{"accountId":"${account()}","create":{"m":{"mailboxIds":{"$inbox":true},"subject":"Grüße","from":[{"email":"nora@example.net"}],"bodyStructure":{"type":"text/plain","partId":"1"},"bodyValues":{"1":{"value":"Schöne Feiertage"}}}}},"0"]""")
 
         val secrets = Memory()
-        val model = MailViewModel(ApplicationProvider.getApplicationContext(), Dispatchers.IO) { Mail.open(folder.root.resolve("mail.db").path, secrets) }
+        var scheduled = 0L
+        val model = MailViewModel(ApplicationProvider.getApplicationContext(), Dispatchers.IO, { scheduled = it }) { Mail.open(folder.root.resolve("mail.db").path, secrets) }
         model.until("start") { it.ready }
         model.startAdding()
         model.edit { it.copy(address = "bob@example.org", server = server) }
@@ -81,6 +82,41 @@ class StalwartTest {
         model.open(row)
         val open = model.until("text") { it.open?.messages?.singleOrNull()?.loaded == true && it.seen.size == 1 }
         assertEquals("Schöne Feiertage", open.open!!.messages.single().text)
+
+        // Reply, close, go on, and take it back before it is sent.
+        model.reply(all = false)
+        model.until("reply") { model.composing != null }
+        model.closeDraft()
+        model.until("nothing left of an empty reply") { model.composing == null && it.drafts.isEmpty() }
+        model.reply(all = false)
+        model.until("reply again") { model.composing != null }
+        model.write { it.copy(to = "bob", body = "Danke!") }
+        model.send()
+        model.until("wrong address") { model.composing?.error is MailException.BadAddress }
+        model.write { it.copy(to = "bob@example.org") }
+        model.closeDraft()
+        val draft = model.until("draft") { it.drafts.singleOrNull()?.body == "Danke!" && model.composing == null }.drafts.single()
+        assertEquals(listOf("Re: Grüße", "Danke!", "Schöne Feiertage"), listOf(draft.subject, draft.body, draft.quote))
+        assertTrue(draft.quoteIntro, draft.quoteIntro.endsWith("nora@example.net wrote:"))
+        model.openDraft(draft.id)
+        model.until("draft open") { model.composing != null }
+        model.send()
+        model.undo(model.until("waiting") { it.toast is Toast.Sending && it.drafts.single().waiting }.toast!!)
+        model.until("back to writing") { model.composing != null && !it.drafts.single().waiting }
+        assertEquals("Danke!", model.composing!!.draft.body)
+        model.send()
+        model.until("waiting again") { it.drafts.singleOrNull()?.waiting == true }
+        assertEquals(MailViewModel.SEND_DELAY, scheduled)
+        shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(8)) // the app's clock
+        Thread.sleep(MailViewModel.SEND_DELAY) // the engine's clock
+        model.syncAll()
+        model.until("sent") { it.drafts.isEmpty() }
+        model.refresh()
+        val answer = model.until("delivered to ourselves") { it.new.size == 1 }.new.single()
+        assertEquals("Re: Grüße", answer.subject)
+        assertEquals(row.thread, answer.thread)
+        model.markSeen(answer)
+        model.until("one read conversation") { it.new.isEmpty() && it.seen.size == 1 }
 
         model.archive(row.account, row.thread)
         val toast = model.until("archived") { it.toast != null && it.seen.isEmpty() && it.open == null }.toast!!

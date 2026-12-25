@@ -4,19 +4,26 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
 import com.github.takahirom.roborazzi.captureRoboImage
 import dev.hadenfeldt.hauspost.ui.AddAccountScreen
+import dev.hadenfeldt.hauspost.ui.ComposeScreen
 import dev.hadenfeldt.hauspost.ui.ConversationScreen
+import dev.hadenfeldt.hauspost.ui.DraftsScreen
 import dev.hadenfeldt.hauspost.ui.Drawer
 import dev.hadenfeldt.hauspost.ui.HauspostTheme
 import dev.hadenfeldt.hauspost.ui.InboxScreen
@@ -32,11 +39,13 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import uniffi.hauspost.Account
+import uniffi.hauspost.Draft
 import uniffi.hauspost.FoundAccount
 import uniffi.hauspost.InboxRow
 import uniffi.hauspost.MailException
 import uniffi.hauspost.Message
 import uniffi.hauspost.NoHandle
+import uniffi.hauspost.Sender
 import uniffi.hauspost.Undo
 import java.time.LocalDate
 import java.time.LocalTime
@@ -74,13 +83,14 @@ class ScreensTest {
     private val inbox = UiState(
         ready = true, accounts = listOf(home, studio, team), new = new, seen = seen,
         counts = mapOf(null to 3, 1L to 1, 2L to 1, 3L to 1),
+        senders = listOf(Sender(1, "a", home.username), Sender(2, "a", studio.username), Sender(3, "a", team.username)),
     )
     private val conversation = OpenConversation(
         1, "t", "Cabin keys for the weekend", loading = false,
         messages = listOf(
-            Message("1", "Alex", home.username, "", "Could we borrow the cabin from Friday to Sunday?", at("10:00", 3), true, "Could we borrow the cabin?", null),
+            Message("1", "Alex", home.username, true, "Nora Lindqvist", false, "", "Could we borrow the cabin from Friday to Sunday?", at("10:00", 3), true, "Could we borrow the cabin?", null),
             Message(
-                "2", "Nora Lindqvist", "nora@lindqvist.example", "", "", at("09:42"), true,
+                "2", "Nora Lindqvist", "nora@lindqvist.example", false, "Alex, Per Dahl", true, "", "", at("09:42"), true,
                 "The spare set is in the blue tin on the porch shelf. The front lock sticks when it is cold, so lift the handle as you turn.\r\n\r\n" +
                     "Here is the way: https://example.org/map.\r\n\r\nNora", null,
             ),
@@ -95,27 +105,28 @@ class ScreensTest {
     }
 
     @Composable
-    private fun Inbox(state: UiState, onOpen: (InboxRow) -> Unit = {}, onArchive: (InboxRow) -> Unit = {}, onSeen: (InboxRow) -> Unit = {}) =
-        InboxScreen(state, {}, {}, {}, {}, onOpen, onArchive, onSeen, {})
+    private fun Inbox(state: UiState, onOpen: (InboxRow) -> Unit = {}, onArchive: (InboxRow) -> Unit = {}, onSeen: (InboxRow) -> Unit = {}, onCompose: () -> Unit = {}) =
+        InboxScreen(state, {}, {}, {}, {}, onOpen, onArchive, onSeen, {}, onCompose, {})
 
     @Test fun inboxDark() = show("inbox-dark") { Inbox(inbox) }
 
     @Test fun inboxLight() = show("inbox-light", dark = false) { Inbox(inbox) }
 
     @Test fun nothingNew() = show("nothing-new") {
-        Inbox(inbox.copy(new = emptyList(), counts = emptyMap(), problems = mapOf(1L to MailException.Offline("x"))))
-        Box(Modifier.fillMaxSize()) { ToastBar(Toast(true, Undo(NoHandle)), {}, {}, Modifier.align(Alignment.BottomCenter)) }
+        val toast = Toast.Moved(true, Undo(NoHandle))
+        Inbox(inbox.copy(new = emptyList(), counts = emptyMap(), problems = mapOf(1L to MailException.Offline("x")), toast = toast))
+        Box(Modifier.fillMaxSize()) { ToastBar(toast, {}, {}, Modifier.align(Alignment.BottomCenter)) }
     }
 
     @Test
     @Config(qualifiers = "w390dp-h844dp-xhdpi", fontScale = 1.6f)
     fun inboxWithLargeText() = show("inbox-large-text") { Inbox(inbox) }
 
-    @Test fun conversationDark() = show("conversation-dark") { ConversationScreen(conversation, home, {}, {}, {}) }
+    @Test fun conversationDark() = show("conversation-dark") { ConversationScreen(conversation, home, {}, {}, {}, {}) }
 
-    @Test fun conversationLight() = show("conversation-light", dark = false) { ConversationScreen(conversation, home, {}, {}, {}) }
+    @Test fun conversationLight() = show("conversation-light", dark = false) { ConversationScreen(conversation, home, {}, {}, {}, {}) }
 
-    @Test fun drawer() = show("drawer") { Drawer(inbox.accounts, 3, {}, {}, {}) }
+    @Test fun drawer() = show("drawer") { Drawer(inbox.accounts, 3, 2, {}, {}, {}, {}) }
 
     @Test fun add1() = show("add-1") {
         AddAccountScreen(AddAccount(address = "sam@garden.example", server = "", error = MailException.ServerNotFound()), true, {}, {}, {}, {})
@@ -131,6 +142,55 @@ class ScreensTest {
     @Test fun add3() = show("add-3") {
         val found = listOf(FoundAccount("a", "sam@garden.example", true), FoundAccount("b", "plot@garden.example", false))
         AddAccountScreen(AddAccount(3, name = "Garden", color = 3, found = found), true, {}, {}, {}, {})
+    }
+
+    private val reply = Draft(
+        1, 1, "a", "Nora Lindqvist <nora@lindqvist.example>", "", "", "Re: Cabin keys for the weekend",
+        "We should be there around seven on Friday. Thank you for the firewood, and for asking Per about the heating.",
+        "On December 25, 2026 at 09:42, Nora Lindqvist wrote:",
+        "The spare set is in the blue tin on the porch shelf. The front lock sticks when it is cold, so lift the handle as you turn.\n\nNora",
+        at("09:50"), false, null,
+    )
+
+    @Composable
+    private fun Compose(composing: Composing) = ComposeScreen(composing, inbox.accounts, inbox.senders, {}, {}, {}, {}, {})
+
+    @Test fun composeReplyDark() = show("compose-reply-dark") { Compose(Composing(reply, untouched = false, saved = true)) }
+
+    @Test fun composeReplyLight() = show("compose-reply-light", dark = false) { Compose(Composing(reply, untouched = false, saved = true)) }
+
+    @Test fun composeSuggestsPeople() = show("compose-new") {
+        val empty = reply.copy(to = "no", subject = "", body = "", quoteIntro = "", quote = "", cc = "per@dahl.example")
+        Compose(Composing(empty.copy(to = ""), untouched = true, people = listOf("Nora Lindqvist <nora@lindqvist.example>", "Noah Berg <noah@berg.example>"), error = MailException.BadAddress("no")))
+    }
+
+    @Test fun drafts() = show("drafts") {
+        DraftsScreen(inbox.copy(drafts = listOf(
+            reply, reply.copy(id = 2, account = 3, to = "petra@vance.example", subject = "Invoice 2041", waiting = true),
+            reply.copy(id = 3, account = 2, to = "", subject = "", error = "message too large"),
+        )), {}, {})
+    }
+
+    @Test fun messageNotSent() = show("inbox-not-sent") { Inbox(inbox.copy(drafts = listOf(reply.copy(error = "message too large")))) }
+
+    @Test fun typingFillsTheDraft() {
+        var draft by mutableStateOf(reply.copy(to = "", body = "", quoteIntro = "", quote = ""))
+        var asked = ""
+        compose.setContent {
+            HauspostTheme {
+                ComposeScreen(
+                    Composing(draft, untouched = false, people = if (asked == "no") listOf("Nora <nora@x.example>") else emptyList()),
+                    inbox.accounts, inbox.senders, { draft = it(draft) }, { asked = it }, {}, {}, {},
+                )
+            }
+        }
+        compose.onNodeWithContentDescription("To").performTextInput("per@x.example, no")
+        compose.onNodeWithText("Nora <nora@x.example>").performClick()
+        assertEquals("per@x.example, Nora <nora@x.example>, ", draft.to)
+        compose.onNodeWithContentDescription("Message").performTextInput("Hi")
+        compose.onNodeWithText("Home").performClick() // choose another sender
+        compose.onNodeWithText("Studio").performClick()
+        assertEquals(listOf("Hi", 2L), listOf(draft.body, draft.account))
     }
 
     @Test fun swipesAndTapsDoWhatTheySay() {
