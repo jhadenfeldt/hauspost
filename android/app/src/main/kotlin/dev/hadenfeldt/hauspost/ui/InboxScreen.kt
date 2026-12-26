@@ -27,12 +27,13 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.systemBarsPadding
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -51,6 +52,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
@@ -66,13 +68,13 @@ import dev.hadenfeldt.hauspost.R
 import dev.hadenfeldt.hauspost.Swipe
 import dev.hadenfeldt.hauspost.Swipes
 import dev.hadenfeldt.hauspost.UiState
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import uniffi.hauspost.Account
 import uniffi.hauspost.Category
 import uniffi.hauspost.InboxRow
 import uniffi.hauspost.MailException
-import kotlin.math.roundToInt
 
 @Composable
 fun InboxScreen(
@@ -88,6 +90,8 @@ fun InboxScreen(
     onGroup: (Category) -> Unit,
     onCompose: () -> Unit,
     onDrafts: () -> Unit,
+    /** To the page of an account whose sign-in was refused. */
+    onAccount: (Long) -> Unit = {},
 ) {
     val palette = LocalPalette.current
     val accounts = state.accounts.associateBy { it.id }
@@ -98,14 +102,9 @@ fun InboxScreen(
                 Text(stringResource(R.string.inbox), Modifier.semantics { heading() }, fontSize = 20.sp, fontWeight = Strong)
             }
             if (state.accounts.size > 1) Tabs(state, onTab)
-            Problem(state)
-            if (state.drafts.any { it.error != null }) {
-                Text(
-                    stringResource(R.string.status_not_sent),
-                    Modifier.fillMaxWidth().clickable(onClick = onDrafts).heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 13.dp),
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
+            val unsent = state.drafts.count { it.error != null }
+            if (unsent > 0) Notice(pluralStringResource(R.plurals.messages_not_sent, unsent, unsent), onDrafts)
+            Problems(state, onAccount)
             PullToRefreshBox(state.refreshing, onRefresh, Modifier.weight(1f)) {
                 val bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
                 LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = bottom + 88.dp)) {
@@ -132,7 +131,7 @@ fun InboxScreen(
                             }
                         }
                     }
-                    items(state.groups.entries.toList(), key = { it.key.name }) { (group, count) -> GroupLine(group, count) { onGroup(group) } }
+                    if (state.groups.isNotEmpty()) item("groups") { Groups(state.groups, onGroup) }
                     if (state.seen.isNotEmpty()) {
                         item("seen") { Section(stringResource(R.string.section_seen)) }
                         items(state.seen, key = { "s${it.account} ${it.thread}" }) { row ->
@@ -163,10 +162,21 @@ val Category.title
         Category.PROMOTIONS -> R.string.promotions
     }
 
-/** Says that there is new mail in another group. */
+/** Says which other groups have new mail. */
+@Composable
+private fun Groups(groups: Map<Category, Int>, onGroup: (Category) -> Unit) {
+    val palette = LocalPalette.current
+    Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp).clip(RoundedCornerShape(10.dp)).background(palette.button)) {
+        groups.entries.forEachIndexed { i, (group, count) ->
+            if (i > 0) HorizontalDivider(Modifier.padding(horizontal = 14.dp), color = palette.background)
+            GroupLine(group, count) { onGroup(group) }
+        }
+    }
+}
+
 @Composable
 private fun GroupLine(group: Category, count: Int, onOpen: () -> Unit) = Row(
-    Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onOpen).heightIn(min = 48.dp).padding(horizontal = 16.dp),
+    Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onOpen).heightIn(min = 48.dp).padding(horizontal = 14.dp),
     horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
 ) {
     val faint = LocalPalette.current.faint
@@ -184,7 +194,7 @@ fun GroupScreen(
     val accounts = state.accounts.associateBy { it.id }
     Column(Modifier.fillMaxSize().systemBarsPadding()) {
         TopBar(group.title, onBack)
-        Problem(state)
+        Problems(state)
         if (state.grouped.isEmpty()) {
             Text(stringResource(R.string.nothing_new), Modifier.padding(16.dp), LocalPalette.current.faint)
         } else {
@@ -212,7 +222,7 @@ private fun SmallButton(text: Int, onClick: () -> Unit) = TextButton(onClick) {
 @Composable
 private fun Tabs(state: UiState, onTab: (Long?) -> Unit) {
     val palette = LocalPalette.current
-    val tabs = listOf(Triple(null, stringResource(R.string.tab_all), palette.ink)) +
+    val tabs = listOf(Triple(null, stringResource(R.string.tab_all), null)) +
         state.accounts.map { Triple(it.id, it.name, palette.account(it.color.toInt())) }
     Row(
         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 12.dp, end = 12.dp, top = 2.dp, bottom = 6.dp),
@@ -220,28 +230,54 @@ private fun Tabs(state: UiState, onTab: (Long?) -> Unit) {
     ) {
         tabs.forEach { (id, name, color) ->
             val on = state.tab == id
+            // Looks lower than the space that can be touched.
             Row(
-                Modifier.clip(RoundedCornerShape(8.dp)).background(if (on) palette.selected else palette.background)
-                    .selectable(on, role = Role.Tab) { onTab(id) }.heightIn(min = 48.dp).padding(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically,
+                Modifier.clip(RoundedCornerShape(8.dp)).selectable(on, role = Role.Tab) { onTab(id) }.heightIn(min = 48.dp).padding(vertical = 6.dp)
+                    .clip(RoundedCornerShape(8.dp)).background(if (on) palette.selected else palette.background)
+                    .heightIn(min = 36.dp).padding(horizontal = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(name, color = color, fontWeight = if (on) Strong else FontWeight.Medium, maxLines = 1)
+                if (color != null) AccountBar(color, Modifier.height(16.dp))
+                Text(name, fontWeight = if (on) Strong else FontWeight.Medium, maxLines = 1)
                 state.counts[id]?.takeIf { it > 0 }?.let { Text("$it", color = palette.faint, fontSize = 12.sp) }
             }
         }
     }
 }
 
+/** What keeps mail from arriving. Being offline is no fault, so it stays quiet. */
 @Composable
-private fun Problem(state: UiState) {
-    val (id, problem) = state.problems.entries.firstOrNull { it.value !is MailException.Offline } ?: state.problems.entries.firstOrNull() ?: return
-    val name = state.accounts.firstOrNull { it.id == id }?.name ?: return
-    val text = when (problem) {
-        is MailException.Offline -> stringResource(R.string.status_offline)
-        is MailException.AuthFailed -> stringResource(R.string.status_auth, name)
-        else -> stringResource(R.string.status_other, name, problem.message.orEmpty())
+private fun Problems(state: UiState, onAccount: ((Long) -> Unit)? = null) {
+    val faults = state.problems.filterValues { it !is MailException.Offline }
+    state.accounts.forEach { account ->
+        when (val problem = faults[account.id]) {
+            null -> Unit
+            is MailException.AuthFailed -> Notice(stringResource(R.string.status_auth, account.name), onAccount?.let { { it(account.id) } })
+            else -> Notice(stringResource(R.string.status_other, account.name, problem.words))
+        }
     }
-    Text(text, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), color = LocalPalette.current.faint, fontSize = 13.sp)
+    if (faults.isEmpty() && state.problems.isNotEmpty()) {
+        Text(
+            stringResource(R.string.status_offline), Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+            LocalPalette.current.faint, fontSize = 13.sp,
+        )
+    }
+}
+
+/** Something that went wrong, and the way to what can be done about it. */
+@Composable
+private fun Notice(text: String, onOpen: (() -> Unit)? = null) {
+    val palette = LocalPalette.current
+    Row(
+        Modifier.fillMaxWidth().background(palette.button).then(if (onOpen != null) Modifier.clickable(role = Role.Button, onClick = onOpen) else Modifier)
+            .heightIn(min = 52.dp).padding(horizontal = 16.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Glyph(Icons.Warning, null, tint = palette.danger)
+        Text(text, Modifier.weight(1f), fontWeight = FontWeight.SemiBold, maxLines = 3, overflow = TextOverflow.Ellipsis)
+        if (onOpen != null) Text(stringResource(R.string.open), color = palette.accent, fontWeight = FontWeight.SemiBold)
+    }
+    HorizontalDivider(color = palette.background)
 }
 
 @Composable
@@ -255,24 +291,27 @@ private fun Section(title: String, action: @Composable () -> Unit = {}) =
 private fun NewRow(row: InboxRow, account: Account, showAccount: Boolean, onOpen: () -> Unit) {
     val palette = LocalPalette.current
     Row(
-        Modifier.fillMaxWidth().background(palette.background).clickable(onClick = onOpen).height(IntrinsicSize.Min).padding(horizontal = 16.dp, vertical = 9.dp),
+        Modifier.fillMaxWidth().background(palette.background).clickable(onClick = onOpen).height(IntrinsicSize.Min).padding(horizontal = 16.dp, vertical = 11.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         AccountBar(palette.account(account.color.toInt()), Modifier.fillMaxHeight())
-        Column(Modifier.weight(1f)) {
+        Column(Modifier.weight(1f), Arrangement.spacedBy(1.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Line(row.sender + if (row.messages > 1u) "  ${row.messages}" else "", Modifier.weight(1f), strong = true)
+                Row(Modifier.weight(1f), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+                    Text(row.sender, Modifier.weight(1f, fill = false), fontSize = 16.sp, fontWeight = Strong, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (row.messages > 1u) Small("${row.messages}")
+                }
                 if (row.hasAttachment) Glyph(Icons.Clip, stringResource(R.string.has_attachment), Modifier.size(14.dp), palette.faint)
                 if (showAccount) Small(account.name)
                 Small(shortTime(LocalContext.current, row.receivedAt))
             }
-            Line(row.subject.ifEmpty { stringResource(R.string.no_subject) }, strong = true)
+            Line(row.subject.ifEmpty { stringResource(R.string.no_subject) })
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (row.possibleSpam) {
                     Glyph(Icons.Spam, null, Modifier.size(16.dp))
                     Line(stringResource(R.string.possible_spam))
                 }
-                Line(row.preview, Modifier.weight(1f), faint = true)
+                Text(row.preview, Modifier.weight(1f), palette.faint, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -286,7 +325,7 @@ fun SpamScreen(state: UiState, spam: List<InboxRow>, onBack: () -> Unit, onOpen:
             IconButton(Icons.Back, stringResource(R.string.back), onBack)
             Text(stringResource(R.string.spam), Modifier.semantics { heading() }, fontSize = 20.sp, fontWeight = Strong)
         }
-        Problem(state)
+        Problems(state)
         if (spam.isEmpty()) Text(stringResource(R.string.no_spam), Modifier.padding(16.dp), LocalPalette.current.faint)
         LazyColumn {
             items(spam, key = { "${it.account} ${it.thread}" }) { row ->
@@ -305,17 +344,18 @@ private fun SeenRow(row: InboxRow, account: Account, onOpen: () -> Unit) {
         horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically,
     ) {
         AccountBar(palette.account(account.color.toInt()), Modifier.height(21.dp))
+        // The same width in every row, so that the subjects line up. Large text gets more, but not all of it.
+        Line(row.sender, Modifier.width(with(LocalDensity.current) { 14.sp.toDp() * 8 }.coerceAtMost(160.dp)))
         if (row.possibleSpam) Glyph(Icons.Spam, stringResource(R.string.possible_spam), Modifier.size(16.dp))
-        Line(row.sender, Modifier.widthIn(max = 160.dp))
         Line(row.subject.ifEmpty { stringResource(R.string.no_subject) }, Modifier.weight(1f), faint = true)
         Small(shortTime(LocalContext.current, row.receivedAt))
     }
 }
 
 @Composable
-private fun Line(text: String, modifier: Modifier = Modifier, strong: Boolean = false, faint: Boolean = false) = Text(
+private fun Line(text: String, modifier: Modifier = Modifier, faint: Boolean = false) = Text(
     text, modifier, if (faint) LocalPalette.current.faint else LocalPalette.current.ink,
-    fontWeight = if (strong) Strong else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis,
+    maxLines = 1, overflow = TextOverflow.Ellipsis,
 )
 
 @Composable

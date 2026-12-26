@@ -3,6 +3,7 @@ package dev.hadenfeldt.hauspost
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -33,6 +34,7 @@ import dev.hadenfeldt.hauspost.ui.InboxScreen
 import dev.hadenfeldt.hauspost.ui.LocalPalette
 import dev.hadenfeldt.hauspost.ui.LogScreen
 import dev.hadenfeldt.hauspost.ui.NotificationsScreen
+import dev.hadenfeldt.hauspost.ui.ReplyBarHeight
 import dev.hadenfeldt.hauspost.ui.SettingsScreen
 import dev.hadenfeldt.hauspost.ui.AccountScreen
 import dev.hadenfeldt.hauspost.ui.SpamScreen
@@ -290,6 +292,41 @@ class ScreensTest {
     }
 
     @Test fun messageNotSent() = show("inbox-not-sent") { Inbox(inbox.copy(drafts = listOf(reply.copy(error = "message too large")))) }
+
+    private val broken = inbox.copy(
+        drafts = listOf(reply.copy(error = "message too large"), reply.copy(id = 2, error = "message too large")),
+        problems = mapOf(1L to MailException.Offline("x"), 2L to MailException.AuthFailed(), 3L to MailException.Other("the server closed the connection")),
+    )
+
+    @Test fun problemsDark() = show("inbox-problems-dark") { Inbox(broken) }
+
+    @Test fun problemsLight() = show("inbox-problems-light", dark = false) { Inbox(broken) }
+
+    @Test fun problemsLeadToWhatHelps() {
+        val did = mutableListOf<String>()
+        compose.setContent { HauspostTheme { InboxScreen(broken, {}, {}, {}, {}, {}, { _, _, _ -> }, {}, {}, {}, { did += "drafts" }, { did += "account $it" }) } }
+        compose.onNodeWithText("2 messages were not sent").performClick()
+        compose.onNodeWithText("Studio: sign-in was refused").performClick()
+        assertEquals(listOf("drafts", "account 2"), did)
+    }
+
+    @Test fun refusedAccountPage() = show("account-refused") { AccountScreen(studio, {}, {}, {}, refused = true) }
+
+    @Test fun replying() {
+        val did = mutableListOf<Boolean>()
+        compose.setContent { HauspostTheme { ConversationScreen(conversation, home, {}, { did += it }, {}, {}, {}, {}, {}) } }
+        compose.onNodeWithText("Reply").performClick()
+        compose.onNodeWithText("Reply to all").performClick()
+        assertEquals(listOf(false, true), did)
+    }
+
+    @Test
+    @Config(qualifiers = "w390dp-h844dp-xhdpi", fontScale = 1.6f)
+    fun conversationWithLargeText() = show("conversation-large-text") {
+        val long = conversation.messages.last().copy(address = "nora.lindqvist@your-bank.example.login.somewhere-else.example")
+        ConversationScreen(conversation.copy(messages = listOf(long)), home, {}, {}, {}, {}, {}, {}, {})
+        Box(Modifier.fillMaxSize()) { ToastBar(Toast.Read(Undo(NoHandle)), {}, {}, Modifier.align(Alignment.BottomCenter).padding(bottom = ReplyBarHeight)) }
+    }
 
     @Test fun typingFillsTheDraft() {
         var draft by mutableStateOf(reply.copy(to = "", body = "", quoteIntro = "", quote = ""))

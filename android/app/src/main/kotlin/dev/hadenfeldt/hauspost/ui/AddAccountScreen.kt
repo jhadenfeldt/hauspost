@@ -1,13 +1,15 @@
 package dev.hadenfeldt.hauspost.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
@@ -17,11 +19,13 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -36,10 +40,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
@@ -49,6 +55,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
@@ -78,14 +85,15 @@ fun AddAccountScreen(
         Modifier.widthIn(max = 520.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 22.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
+        val error = form.error?.let { errorText(it, form) }
+        // Below the field to change, when it is clear which one that is.
+        val atField = form.error is MailException.ServerNotFound || form.error is MailException.AuthFailed
         when (form.step) {
-            1 -> FindServer(form, edit, onNext)
-            2 -> SignInForm(form, edit, onNext)
+            1 -> FindServer(form, edit, onNext, error.takeIf { atField })
+            2 -> SignInForm(form, edit, onNext, error.takeIf { atField })
             else -> Choose(form, edit)
         }
-        form.error?.let { errorText(it, form) }?.let {
-            Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Assertive })
-        }
+        if (error != null && (!atField || form.step == 3)) ErrorLine(error, Modifier.semantics { liveRegion = LiveRegionMode.Assertive })
         val complete = when (form.step) {
             1 -> if (form.server.isNullOrBlank()) form.address.substringAfter('@', "").isNotBlank() else true
             2 -> form.username.isNotBlank() && form.password.isNotEmpty()
@@ -110,29 +118,43 @@ private fun Title(title: Int, text: Int) = Column(verticalArrangement = Arrangem
     Text(stringResource(text), color = LocalPalette.current.faint)
 }
 
+/** Without the name of the field, which [Throwable.message] has in front. */
+internal val MailException.words get() = if (this is MailException.Other) detail else message.orEmpty()
+
+@Composable
+internal fun ErrorLine(text: String, modifier: Modifier = Modifier, maxLines: Int = Int.MAX_VALUE) {
+    val danger = LocalPalette.current.danger
+    Row(modifier, Arrangement.spacedBy(8.dp)) {
+        Glyph(Icons.Warning, null, Modifier.padding(top = 2.dp).size(17.dp), danger)
+        Text(text, color = danger, fontSize = 15.sp, lineHeight = 21.sp, maxLines = maxLines, overflow = TextOverflow.Ellipsis)
+    }
+}
+
 @Composable
 internal fun Field(
     label: Int, value: String, onChange: (String) -> Unit, keyboard: KeyboardOptions, onNext: () -> Unit = {},
-    hint: String? = null, hidden: Boolean = false, trailing: (@Composable () -> Unit)? = null,
+    hint: String? = null, hidden: Boolean = false, error: String? = null, trailing: (@Composable () -> Unit)? = null,
 ) = OutlinedTextField(
     value, onChange, Modifier.fillMaxWidth(), label = { Text(stringResource(label)) }, singleLine = true,
-    placeholder = hint?.let { { Text(it) } }, trailingIcon = trailing, shape = RoundedCornerShape(8.dp),
+    placeholder = hint?.let { { Text(it) } }, trailingIcon = trailing, isError = error != null, shape = RoundedCornerShape(8.dp),
     visualTransformation = if (hidden) PasswordVisualTransformation() else VisualTransformation.None,
     keyboardOptions = keyboard, keyboardActions = KeyboardActions(onGo = { onNext() }),
+    supportingText = error?.let { { ErrorLine(it, Modifier.padding(top = 4.dp).semantics { liveRegion = LiveRegionMode.Assertive }) } },
 )
 
 @Composable
-private fun FindServer(form: AddAccount, edit: ((AddAccount) -> AddAccount) -> Unit, onNext: () -> Unit) {
+private fun FindServer(form: AddAccount, edit: ((AddAccount) -> AddAccount) -> Unit, onNext: () -> Unit, error: String?) {
     Title(R.string.add_title, R.string.add_text)
     val server = form.server
     Field(
         R.string.email_address, form.address, { text -> edit { it.copy(address = text) } },
         KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Email, imeAction = if (server == null) ImeAction.Go else ImeAction.Next), onNext,
+        error = error.takeIf { server == null },
     )
     if (server != null) {
         Field(
             R.string.server, server, { text -> edit { it.copy(server = text) } },
-            KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go), onNext, stringResource(R.string.server_hint),
+            KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go), onNext, stringResource(R.string.server_hint), error = error,
         )
     }
 }
@@ -140,20 +162,25 @@ private fun FindServer(form: AddAccount, edit: ((AddAccount) -> AddAccount) -> U
 private const val APP_PASSWORDS = "https://myaccount.google.com/apppasswords"
 
 @Composable
-private fun SignInForm(form: AddAccount, edit: ((AddAccount) -> AddAccount) -> Unit, onNext: () -> Unit) {
+private fun SignInForm(form: AddAccount, edit: ((AddAccount) -> AddAccount) -> Unit, onNext: () -> Unit, error: String?) {
     val palette = LocalPalette.current
     if (form.isGmail) Title(R.string.google_title, R.string.google_text) else Title(R.string.server_found, R.string.password_text)
-    Row(
+    if (form.isGmail) {
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Glyph(Icons.Check, null, tint = palette.accent)
+            Text(form.address.trim(), fontWeight = FontWeight.SemiBold)
+        }
+    } else Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(palette.button).padding(16.dp),
         horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically,
     ) {
         val url = form.foundServer.toUri()
         Glyph(Icons.Check, null, tint = palette.accent)
         Column {
-            Text(if (form.isGmail) form.address.trim() else url.host.orEmpty(), fontWeight = FontWeight.SemiBold)
+            Text(url.host.orEmpty(), fontWeight = FontWeight.SemiBold)
             if (url.scheme !in listOf("http", "imap")) Text(stringResource(R.string.secure_connection), color = palette.faint)
             // JMAP uses the same server for everything.
-            if (url.scheme.orEmpty().startsWith("imap") && !form.isGmail) {
+            if (url.scheme.orEmpty().startsWith("imap")) {
                 val sending = url.getQueryParameter("smtp")?.toUri()?.host
                 Text(if (sending != null) stringResource(R.string.sends_with, sending) else stringResource(R.string.cannot_send), color = palette.faint)
             }
@@ -162,12 +189,23 @@ private fun SignInForm(form: AddAccount, edit: ((AddAccount) -> AddAccount) -> U
     if (form.isGmail) {
         val browser = LocalUriHandler.current
         var failed by remember { mutableStateOf(false) }
-        OutlinedButton(
-            // Without a browser, this fails.
-            { failed = runCatching { browser.openUri(APP_PASSWORDS) }.isFailure },
-            Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = RoundedCornerShape(8.dp),
-        ) { Text(stringResource(R.string.google_create), fontWeight = FontWeight.SemiBold) }
+        // Without a browser, this fails.
+        val open = { failed = runCatching { browser.openUri(APP_PASSWORDS) }.isFailure }
+        val button = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+        val label = @Composable {
+            Text(stringResource(R.string.google_open), fontWeight = FontWeight.SemiBold)
+            Glyph(Icons.Browser, null, Modifier.padding(start = 8.dp).size(18.dp))
+        }
+        Step(1, R.string.google_create, R.string.google_create_text)
+        // Only the next step is filled.
+        if (form.password.isEmpty()) {
+            Button(open, button, shape = RoundedCornerShape(8.dp)) { label() }
+        } else {
+            val colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.accent)
+            OutlinedButton(open, button, shape = RoundedCornerShape(8.dp), colors = colors, border = BorderStroke(1.dp, palette.faint)) { label() }
+        }
         if (failed) Text(stringResource(R.string.google_no_browser, APP_PASSWORDS))
+        Step(2, R.string.google_paste)
     } else {
         Field(
             R.string.username, form.username, { text -> edit { it.copy(username = text) } },
@@ -177,9 +215,22 @@ private fun SignInForm(form: AddAccount, edit: ((AddAccount) -> AddAccount) -> U
     var visible by remember { mutableStateOf(false) }
     Field(
         if (form.isGmail) R.string.app_password else R.string.password, form.password, { text -> edit { it.copy(password = text) } },
-        KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Password, imeAction = ImeAction.Go), onNext, hidden = !visible,
+        KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Password, imeAction = ImeAction.Go), onNext, hidden = !visible, error = error,
         trailing = { TextButton({ visible = !visible }) { Text(stringResource(if (visible) R.string.hide_password else R.string.show_password)) } },
     )
+}
+
+@Composable
+private fun Step(number: Int, title: Int, text: Int? = null) = Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+    val palette = LocalPalette.current
+    Box(Modifier.size(24.dp).clip(CircleShape).background(palette.selected), Alignment.Center) {
+        // Has room only for its normal size.
+        Text("$number", fontSize = with(LocalDensity.current) { 13.dp.toSp() }, fontWeight = Strong)
+    }
+    Column {
+        Text(stringResource(title), fontWeight = FontWeight.SemiBold)
+        if (text != null) Text(stringResource(text), color = palette.faint)
+    }
 }
 
 @Composable
@@ -202,15 +253,35 @@ internal fun ColorChoice(chosen: Int, onChoose: (Int) -> Unit) {
     val palette = LocalPalette.current
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(stringResource(R.string.color), fontWeight = FontWeight.SemiBold)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp), maxItemsInEachRow = 6) {
-            AccountColor.entries.forEachIndexed { i, color ->
-                val name = stringResource(color.label)
-                Box(
-                    Modifier.size(48.dp).clip(RoundedCornerShape(8.dp)).background(if (chosen == i) palette.selected else palette.background)
-                        .selectable(chosen == i, role = Role.RadioButton) { onChoose(i) }.semantics { contentDescription = name },
-                    Alignment.Center,
-                ) { Box(Modifier.size(24.dp).clip(RoundedCornerShape(6.dp)).background(palette.account(i))) }
+        AccountColor.entries.chunked(6).forEach { colors ->
+            Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
+                colors.forEach { color ->
+                    val i = color.ordinal
+                    val name = stringResource(color.label)
+                    val ring = if (chosen == i) Modifier.border(2.dp, palette.ink, RoundedCornerShape(11.dp)) else Modifier
+                    Box(
+                        Modifier.size(48.dp).clip(RoundedCornerShape(11.dp)).selectable(chosen == i, role = Role.RadioButton) { onChoose(i) }
+                            .semantics { contentDescription = name },
+                        Alignment.Center,
+                    ) {
+                        Box(ring.size(40.dp), Alignment.Center) {
+                            Box(Modifier.size(32.dp).clip(RoundedCornerShape(8.dp)).background(palette.account(i)), Alignment.Center) {
+                                if (chosen == i) Glyph(Icons.Check, null, tint = palette.background)
+                            }
+                        }
+                    }
+                }
             }
+        }
+        // How it looks in the inbox.
+        Row(
+            Modifier.fillMaxWidth().padding(top = 6.dp).clip(RoundedCornerShape(8.dp)).background(palette.button).heightIn(min = 48.dp)
+                .padding(horizontal = 14.dp).clearAndSetSemantics {},
+            Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
+        ) {
+            AccountBar(palette.account(chosen), Modifier.height(21.dp))
+            Text(stringResource(R.string.sample_sender))
+            Text(stringResource(R.string.sample_subject), color = palette.faint, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -238,5 +309,5 @@ private fun errorText(error: MailException, form: AddAccount) = when (error) {
     is MailException.AuthFailed -> stringResource(if (form.isGmail) R.string.error_auth_google else R.string.error_auth)
     is MailException.Insecure -> stringResource(R.string.error_insecure)
     is MailException.Offline -> stringResource(R.string.error_offline)
-    else -> stringResource(R.string.error_other, error.message.orEmpty())
+    else -> stringResource(R.string.error_other, error.words)
 }

@@ -311,6 +311,27 @@ fn a_conversation_is_one_row() {
 }
 
 #[test]
+fn marking_all_as_read_can_be_undone() {
+    let engine = Engine::in_memory().unwrap();
+    let (a, b) = (add(&engine, "a"), add(&engine, "b"));
+    let read_before = Email { thread: "t2".into(), ..mail(1, true) };
+    let server = Fake::with(vec![read_before, mail(2, false), mail(3, false)]);
+    sync_all(&engine, a, &server);
+    let other = Fake::with(vec![mail(4, false)]);
+    sync_all(&engine, b, &other);
+    let undo = engine.mark_all_seen(None).unwrap();
+    assert_eq!(engine.new_count(None).unwrap(), 0);
+    // The servers know already when it is undone.
+    sync_all(&engine, a, &server);
+    sync_all(&engine, b, &other);
+    engine.undo(&undo).unwrap();
+    assert_eq!(engine.new_count(None).unwrap(), 3);
+    sync_all(&engine, a, &server);
+    let seen: Vec<_> = server.mail.lock().unwrap().iter().map(|m| m.seen).collect();
+    assert_eq!(seen, [true, false, false]); // what was read before stays read
+}
+
+#[test]
 fn a_conversation_can_be_read_offline_even_after_it_changes() {
     let engine = Engine::in_memory().unwrap();
     let a = add(&engine, "a");

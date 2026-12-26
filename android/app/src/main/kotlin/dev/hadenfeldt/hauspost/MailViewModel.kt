@@ -92,6 +92,7 @@ data class OpenConversation(
 
 sealed interface Toast {
     data class Moved(val how: Move, val undo: Undo, val conversations: Int = 1) : Toast
+    data class Read(val undo: Undo) : Toast
     data class Sending(val draft: Long, val account: String) : Toast
     class AlreadySent : Toast
 }
@@ -298,7 +299,10 @@ class MailViewModel(
 
     fun markAllSeen() {
         val tab = _state.value.tab
-        act(tab) { mail.markAllSeen(tab) }
+        act(tab) {
+            val undo = mail.markAllSeen(tab)
+            _state.update { it.copy(toast = Toast.Read(undo)) }
+        }
     }
 
     fun showGroup(group: Category?) {
@@ -310,7 +314,10 @@ class MailViewModel(
     fun markGroupSeen() {
         val rows = _state.value.grouped
         showGroup(null)
-        act(null) { rows.forEach { mail.markSeen(it.account, it.thread, true) } }
+        act(null) {
+            val undo = mail.markTheseSeen(rows)
+            _state.update { it.copy(toast = Toast.Read(undo)) }
+        }
     }
 
     fun archiveGroup() {
@@ -353,6 +360,7 @@ class MailViewModel(
         dismiss(toast)
         when (toast) {
             is Toast.Moved -> act(null) { mail.undo(toast.undo) }
+            is Toast.Read -> act(null) { mail.undo(toast.undo) }
             is Toast.Sending -> openDraft(toast.draft)
             is Toast.AlreadySent -> Unit
         }

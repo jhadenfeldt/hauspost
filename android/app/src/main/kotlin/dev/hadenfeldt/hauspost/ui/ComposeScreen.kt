@@ -91,10 +91,7 @@ fun ComposeScreen(
             ) { Text(stringResource(R.string.send), color = if (composing.sending) palette.faint else palette.onAccent, fontWeight = FontWeight.SemiBold) }
         }
         composing.error?.let {
-            Text(
-                errorText(it), Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp).semantics { liveRegion = LiveRegionMode.Polite },
-                fontWeight = FontWeight.SemiBold,
-            )
+            ErrorLine(errorText(it), Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp).semantics { liveRegion = LiveRegionMode.Polite })
         }
         val toFocus = remember { FocusRequester() }
         val bodyFocus = remember { FocusRequester() }
@@ -150,7 +147,7 @@ fun ComposeScreen(
 private fun errorText(error: MailException) = when (error) {
     is MailException.BadAddress -> stringResource(R.string.error_address, error.detail)
     is MailException.NoRecipient -> stringResource(R.string.error_recipient)
-    else -> stringResource(R.string.error_other, error.message.orEmpty())
+    else -> stringResource(R.string.error_other, error.words)
 }
 
 @Composable
@@ -289,7 +286,7 @@ fun DraftsScreen(state: UiState, onBack: () -> Unit, onOpen: (Long) -> Unit) {
                         val error = draft.error
                         when {
                             draft.waiting -> OneLine(stringResource(R.string.waiting_to_send), color = palette.accent)
-                            error != null -> OneLine(stringResource(R.string.not_sent, error), strong = true)
+                            error != null -> ErrorLine(stringResource(R.string.not_sent, error), maxLines = 2)
                             else -> OneLine(draft.body.replace('\n', ' '), color = palette.faint)
                         }
                     }

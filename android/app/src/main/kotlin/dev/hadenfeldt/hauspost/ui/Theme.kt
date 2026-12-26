@@ -82,7 +82,7 @@ fun HauspostTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composable ()
         primary = palette.accent, onPrimary = palette.onAccent,
         background = palette.background, onBackground = palette.ink,
         surface = palette.background, onSurface = palette.ink, onSurfaceVariant = palette.faint,
-        surfaceContainerHigh = palette.button, outline = palette.faint, outlineVariant = palette.line,
+        error = palette.danger, surfaceContainerHigh = palette.button, outline = palette.faint, outlineVariant = palette.line,
     )
     MaterialTheme(scheme) {
         CompositionLocalProvider(
@@ -112,6 +112,8 @@ object Icons {
     val Forward = icon("M9 5l7 7-7 7")
     val Draft = icon("M6 3.5h8l4 4v13H6zM14 3.5v4h4M9 12h6M9 16h4")
     val Spam = icon("M8.5 3.5h7l5 5v7l-5 5h-7l-5-5v-7zM12 8v4.5M12 15.8v.2")
+    val Warning = icon("M12 4.5l8.500 15h-17zM12 10.500v4M12 17v.1")
+    val Browser = icon("M10 5H5v14h14v-5M13.500 4.500h6v6M19.500 4.500l-9 9")
     val Unread = icon("M4 6h16v12.500H4zM4 7l8 6 8-6")
     val Settings = icon("M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4")
     val Clip = icon("M18 11l-6.5 6.5a3.5 3.5 0 0 1-5-5L13.500 5.500a2.300 2.300 0 0 1 3.300 3.300L10 15.500")

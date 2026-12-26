@@ -10,6 +10,9 @@
     <string name="nothing_new_in_primary">Nothing new in Primary</string>
     <string name="empty_inbox">No mail here</string>
     <string name="mark_all_read">Mark all read</string>
+    <string name="marked_read">Marked as read</string>
+    <string name="sample_sender">Sender</string>
+    <string name="sample_subject">Subject of a message</string>
     <string name="primary">Primary</string>
     <string name="updates">Updates</string>
     <string name="promotions">Promotions</string>
@@ -61,7 +64,11 @@
     <string name="no_recipient">(no recipient)</string>
     <string name="waiting_to_send">Waiting to send</string>
     <string name="not_sent">Not sent: %1$s</string>
-    <string name="status_not_sent">A message was not sent. Tap to see it.</string>
+    <plurals name="messages_not_sent">
+        <item quantity="one">%1$d message was not sent</item>
+        <item quantity="other">%1$d messages were not sent</item>
+    </plurals>
+    <string name="open">Open</string>
 
     <string name="spam">Spam</string>
     <string name="mark_spam">Mark as spam</string>
@@ -75,7 +82,7 @@
 
     <string name="you">You</string>
     <string name="to_people">to %1$s</string>
-    <string name="to_account">to %1$s, %2$s</string>
+    <string name="address_to">%1$s to %2$s</string>
     <string name="loading_message">Loading…</string>
     <string name="message_unavailable">This message has not been downloaded yet. Connect to the internet to read it.</string>
     <string name="show_images">Show images</string>
@@ -103,8 +110,11 @@
     <string name="sends_with">Sends with %1$s</string>
     <string name="cannot_send">No server for sending was found. You can only read mail.</string>
     <string name="google_title">Sign in to Google</string>
-    <string name="google_text">Google does not accept your normal password in mail apps. Create an app password and paste it here. If Google offers none, turn on 2-Step Verification first.</string>
+    <string name="google_text">Google does not accept your normal password in mail apps, so you need an app password.</string>
     <string name="google_create">Create an app password</string>
+    <string name="google_create_text">If Google offers none, turn on 2-Step Verification first.</string>
+    <string name="google_open">Open Google</string>
+    <string name="google_paste">Paste its 16 letters here</string>
     <string name="google_no_browser">Open this address in a browser: %1$s</string>
     <string name="app_password">App password</string>
     <string name="username">User name</string>
@@ -188,6 +198,7 @@
     <string name="error_offline">Could not reach the server. Check your connection and try again.</string>
     <string name="error_other">Something went wrong: %1$s</string>
     <string name="status_offline">Offline. Showing saved mail.</string>
-    <string name="status_auth">%1$s: sign-in was refused. Remove the account and add it again.</string>
+    <string name="status_auth">%1$s: sign-in was refused</string>
+    <string name="refused_text">Sign-in was refused, so no new mail arrives. If the password has changed, remove the account and add it again.</string>
     <string name="status_other">%1$s could not be updated: %2$s</string>
 </resources>

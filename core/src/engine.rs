@@ -10,7 +10,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 const PAGE: usize = 100;
 
-/// Puts messages back where they were. Returned by archive and delete.
+/// Takes back what was done to messages, such as archiving them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Undo {
     updates: Vec<(i64, Vec<(String, EmailUpdate)>)>,
@@ -187,11 +187,23 @@ impl Engine {
     }
 
     /// Marks everything under New as seen, for one account or the unified inbox.
-    pub fn mark_all_seen(&self, account: Option<i64>) -> Result<()> {
-        for row in self.inbox(account, Section::New, 0, u32::MAX)? {
-            self.mark_seen(row.account, &row.thread, true)?;
+    pub fn mark_all_seen(&self, account: Option<i64>) -> Result<Undo> {
+        let new = self.inbox(account, Section::New, 0, u32::MAX)?;
+        self.mark_these_seen(&new.into_iter().map(|r| (r.account, r.thread)).collect::<Vec<_>>())
+    }
+
+    /// Undoing it only brings back what was new, so older mail of a conversation stays seen.
+    pub fn mark_these_seen(&self, conversations: &[(i64, String)]) -> Result<Undo> {
+        let mut store = self.store();
+        let mut all = Undo { updates: Vec::new() };
+        for (account, thread) in conversations {
+            let new = store.thread_in(Role::Inbox, *account, thread)?.into_iter().filter(|(_, seen, _)| !seen);
+            let ids: Vec<String> = new.map(|(id, ..)| id).collect();
+            let set = |seen| ids.iter().map(|id| (id.clone(), EmailUpdate::Seen(seen))).collect::<Vec<_>>();
+            store.enqueue(*account, &set(true))?;
+            all.updates.push((*account, set(false)));
         }
-        Ok(())
+        Ok(all)
     }
 
     pub fn archive(&self, account: i64, thread: &str) -> Result<Undo> {

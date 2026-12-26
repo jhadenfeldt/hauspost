@@ -67,6 +67,7 @@ import dev.hadenfeldt.hauspost.UiState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import uniffi.hauspost.Account
+import uniffi.hauspost.MailException
 
 @Composable
 fun HauspostApp(model: MailViewModel) {
@@ -114,7 +115,7 @@ fun HauspostApp(model: MailViewModel) {
                 state.accounts.any { it.id == state.editing } -> {
                     val account = state.accounts.first { it.id == state.editing }
                     BackHandler { model.editAccount(null) }
-                    AccountScreen(account, onBack = { model.editAccount(null) }, model::saveAccount, onRemove = { model.removeAccount(account.id) }, canSort = state.categories.isNotEmpty())
+                    AccountScreen(account, onBack = { model.editAccount(null) }, model::saveAccount, onRemove = { model.removeAccount(account.id) }, canSort = state.categories.isNotEmpty(), refused = state.problems[account.id] is MailException.AuthFailed)
                 }
                 state.delivery != null -> {
                     BackHandler { model.showNotifications(false) }
@@ -149,7 +150,8 @@ fun HauspostApp(model: MailViewModel) {
                 }
             }
             state.toast?.takeIf { composing == null }?.let {
-                ToastBar(it, onUndo = { model.undo(it) }, onGone = { model.dismiss(it) }, Modifier.align(Alignment.BottomCenter))
+                val aboveReply = if (open != null && !open.spam && state.senders.isNotEmpty()) ReplyBarHeight else 0.dp
+                ToastBar(it, onUndo = { model.undo(it) }, onGone = { model.dismiss(it) }, Modifier.align(Alignment.BottomCenter).padding(bottom = aboveReply))
             }
         }
     }
@@ -226,7 +228,7 @@ private fun Home(state: UiState, model: MailViewModel) {
             onMenu = { scope.launch { drawer.open() } },
             onTab = model::showTab, onRefresh = model::refresh, onMore = model::loadMoreSeen,
             onOpen = model::open, onSwipe = model::swipe, onAllSeen = model::markAllSeen, onGroup = model::showGroup,
-            onCompose = model::compose, onDrafts = { model.showDrafts(true) },
+            onCompose = model::compose, onDrafts = { model.showDrafts(true) }, onAccount = model::editAccount,
         )
     }
 }
@@ -312,6 +314,7 @@ fun ToastBar(toast: Toast, onUndo: () -> Unit, onGone: () -> Unit, modifier: Mod
                     Move.NotSpam -> R.string.marked_not_spam
                 },
             )
+            is Toast.Read -> stringResource(R.string.marked_read)
             is Toast.Sending -> stringResource(R.string.sending_from, toast.account)
             is Toast.AlreadySent -> stringResource(R.string.already_sent)
         }

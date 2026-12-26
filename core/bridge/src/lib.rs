@@ -549,8 +549,13 @@ impl Mail {
     }
 
     /// Marks everything under New as seen.
-    pub fn mark_all_seen(&self, account: Option<i64>) -> Result<()> {
-        Ok(self.engine.mark_all_seen(account)?)
+    pub fn mark_all_seen(&self, account: Option<i64>) -> Result<Arc<Undo>> {
+        Ok(Arc::new(Undo(self.engine.mark_all_seen(account)?)))
+    }
+
+    pub fn mark_these_seen(&self, rows: Vec<InboxRow>) -> Result<Arc<Undo>> {
+        let conversations: Vec<_> = rows.into_iter().map(|r| (r.account, r.thread)).collect();
+        Ok(Arc::new(Undo(self.engine.mark_these_seen(&conversations)?)))
     }
 
     pub fn archive(&self, account: i64, thread: String) -> Result<Arc<Undo>> {

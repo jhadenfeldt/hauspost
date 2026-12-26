@@ -4,15 +4,19 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
@@ -26,7 +30,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -69,10 +75,6 @@ fun ConversationScreen(
                 IconButton(Icons.Archive, stringResource(R.string.archive), onArchive)
             }
             IconButton(Icons.Delete, stringResource(R.string.delete), onDelete)
-            if (onReply != null && open.messages.isNotEmpty()) {
-                if (open.messages.last().toOthers) IconButton(Icons.ReplyAll, stringResource(R.string.reply_all)) { onReply(true) }
-                IconButton(Icons.Reply, stringResource(R.string.reply)) { onReply(false) }
-            }
         }
         if (open.spam || open.messages.any { it.possibleSpam }) SpamNotice(open.spam, onNotSpam)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 28.dp)) {
@@ -87,7 +89,30 @@ fun ConversationScreen(
                 if (i == open.messages.lastIndex || expanded) MessageView(message, account, open.loading) else Collapsed(message, account) { expanded = true }
             }
         }
+        if (onReply != null && open.messages.isNotEmpty()) ReplyBar(open.messages.last().toOthers, onReply)
     }
+}
+
+internal val ReplyBarHeight = 65.dp
+
+/** At the bottom, where the thumb is. */
+@Composable
+private fun ReplyBar(toOthers: Boolean, onReply: (all: Boolean) -> Unit) {
+    HorizontalDivider(color = LocalPalette.current.line)
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), Arrangement.spacedBy(8.dp)) {
+        BarButton(Icons.Reply, R.string.reply, Modifier.weight(1f)) { onReply(false) }
+        if (toOthers) BarButton(Icons.ReplyAll, R.string.reply_all, Modifier.weight(1f)) { onReply(true) }
+    }
+}
+
+@Composable
+private fun BarButton(icon: ImageVector, text: Int, modifier: Modifier, onClick: () -> Unit) = Row(
+    modifier.clip(RoundedCornerShape(8.dp)).background(LocalPalette.current.button).clickable(role = Role.Button, onClick = onClick)
+        .heightIn(min = 48.dp).padding(horizontal = 8.dp),
+    Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), Alignment.CenterVertically,
+) {
+    Glyph(icon, null)
+    Text(stringResource(text), fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
 
 /** Shows the group of the conversation, and changes it for the sender. */
@@ -146,20 +171,22 @@ private fun Collapsed(message: Message, account: Account, onOpen: () -> Unit) = 
 @Composable
 private fun MessageView(message: Message, account: Account, loading: Boolean) = Column(Modifier.padding(vertical = 12.dp)) {
     val palette = LocalPalette.current
-    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text(sender(message, account), Modifier.weight(1f), fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(shortTime(LocalContext.current, message.receivedAt), color = palette.faint)
+    // The address too, because anyone can choose a name that looks right.
+    val details = when {
+        isMine(message, account) -> message.recipients.takeIf { it.isNotEmpty() }?.let { stringResource(R.string.to_people, it) }
+        message.address == message.sender -> stringResource(R.string.to_people, account.name)
+        else -> stringResource(R.string.address_to, message.address, account.name)
     }
-    val to = when {
-        !isMine(message, account) -> stringResource(R.string.to_account, account.name, account.username)
-        message.recipients.isNotEmpty() -> stringResource(R.string.to_people, message.recipients)
-        else -> null
-    }
-    if (to != null) {
-        Text(
-            to, Modifier.padding(bottom = 12.dp),
-            palette.faint, maxLines = 1, overflow = TextOverflow.Ellipsis,
-        )
+    Row(Modifier.height(IntrinsicSize.Min).padding(bottom = 14.dp), Arrangement.spacedBy(12.dp)) {
+        AccountBar(palette.account(account.color.toInt()), Modifier.fillMaxHeight())
+        Column(Modifier.weight(1f)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(sender(message, account), Modifier.weight(1f), fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(shortTime(LocalContext.current, message.receivedAt), color = palette.faint)
+            }
+            // Wraps, so that the end of a long address, its domain, is never cut off.
+            if (details != null) Text(details, color = palette.faint, maxLines = 8, overflow = TextOverflow.Ellipsis)
+        }
     }
     val text = message.text
     val html = message.html

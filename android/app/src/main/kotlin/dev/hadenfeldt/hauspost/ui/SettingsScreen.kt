@@ -128,7 +128,7 @@ private val Swipe.title
 
 /** How one account appears in the app. */
 @Composable
-fun AccountScreen(account: Account, onBack: () -> Unit, onSave: (Account) -> Unit, onRemove: () -> Unit, canSort: Boolean = true) {
+fun AccountScreen(account: Account, onBack: () -> Unit, onSave: (Account) -> Unit, onRemove: () -> Unit, canSort: Boolean = true, refused: Boolean = false) {
     var edited by remember(account.id) { mutableStateOf(account) }
     var removing by remember { mutableStateOf(false) }
     val save = { if (edited.name.isNotBlank()) onSave(edited.copy(name = edited.name.trim())) }
@@ -139,6 +139,7 @@ fun AccountScreen(account: Account, onBack: () -> Unit, onSave: (Account) -> Uni
             verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
             Text(account.username, color = LocalPalette.current.faint)
+            if (refused) ErrorLine(stringResource(R.string.refused_text))
             Field(R.string.name, edited.name, { edited = edited.copy(name = it) }, KeyboardOptions(imeAction = ImeAction.Done))
             ColorChoice(edited.color.toInt()) { edited = edited.copy(color = it.toUByte()) }
             SwitchRow(stringResource(R.string.show_in_all), stringResource(R.string.show_in_all_text), edited.inUnified) { edited = edited.copy(inUnified = it) }
