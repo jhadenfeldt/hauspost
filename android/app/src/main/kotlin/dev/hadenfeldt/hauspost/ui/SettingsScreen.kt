@@ -34,6 +34,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
@@ -50,26 +51,59 @@ import dev.hadenfeldt.hauspost.Swipes
 import uniffi.hauspost.Account
 import uniffi.hauspost.Category
 
+/** The first page: one line for each subject, then the accounts. */
 @Composable
 fun SettingsScreen(
-    swipes: Swipes,
     delivery: Delivery,
     accounts: List<Account>,
+    contacts: Boolean,
+    /** Android does not allow it. */
+    contactsRefused: Boolean,
     onBack: () -> Unit,
-    onSwipes: (Swipes) -> Unit,
+    onInbox: () -> Unit,
     onNotifications: () -> Unit,
+    onContacts: (Boolean) -> Unit,
     onAccount: (Account) -> Unit,
     onLog: () -> Unit,
-    categories: List<Category> = listOf(Category.UPDATES, Category.PROMOTIONS),
-    onCategory: (Category, Boolean) -> Unit = { _, _ -> },
-    contacts: Boolean = false,
-    /** Android does not allow it. */
-    contactsRefused: Boolean = false,
-    onContacts: (Boolean) -> Unit = {},
+) = Column(Modifier.fillMaxSize().systemBarsPadding()) {
+    TopBar(R.string.settings, onBack)
+    Column(Modifier.verticalScroll(rememberScrollState())) {
+        SettingRow(stringResource(R.string.inbox), stringResource(R.string.inbox_settings_text), Icons.Inbox, onClick = onInbox)
+        val how = when (delivery) {
+            Delivery.Instant -> R.string.instantly
+            Delivery.Regular -> R.string.regularly
+            Delivery.Off -> R.string.never
+        }
+        SettingRow(stringResource(R.string.notifications), stringResource(how), Icons.Bell, onClick = onNotifications)
+        Row(Modifier.padding(horizontal = 16.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
+            Glyph(Icons.Person, null)
+            SwitchRow(stringResource(R.string.contacts), stringResource(R.string.contacts_text), contacts, onContacts)
+        }
+        if (contactsRefused) {
+            val context = LocalContext.current
+            SettingRow(stringResource(R.string.contacts_refused), stringResource(R.string.open_android_settings), Icons.Warning) {
+                context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${context.packageName}".toUri()))
+            }
+        }
+        SettingRow(stringResource(R.string.log), stringResource(R.string.log_text), Icons.Draft, onClick = onLog)
+        Heading(R.string.accounts)
+        accounts.forEach { account -> SettingRow(account.name, account.username, account = account) { onAccount(account) } }
+    }
+}
+
+/** What the inbox does with mail. */
+@Composable
+fun InboxSettingsScreen(
+    swipes: Swipes,
+    /** The groups that are kept apart from Primary. */
+    categories: List<Category>,
+    onBack: () -> Unit,
+    onSwipes: (Swipes) -> Unit,
+    onCategory: (Category, Boolean) -> Unit,
 ) = Column(Modifier.fillMaxSize().systemBarsPadding()) {
     /** The side being chosen: true for right. */
     var choosing by remember { mutableStateOf<Boolean?>(null) }
-    TopBar(R.string.settings, onBack)
+    TopBar(R.string.inbox, onBack)
     Column(Modifier.verticalScroll(rememberScrollState())) {
         Heading(R.string.swipes)
         SettingRow(stringResource(R.string.swipe_right), stringResource(swipes.right.title)) { choosing = true }
@@ -81,27 +115,6 @@ fun SettingsScreen(
             )) SwitchRow(stringResource(title), stringResource(text), category in categories) { onCategory(category, it) }
             Text(stringResource(R.string.categories_text), Modifier.padding(top = 4.dp), color = LocalPalette.current.faint)
         }
-        Heading(R.string.contacts)
-        Column(Modifier.padding(horizontal = 16.dp)) {
-            SwitchRow(stringResource(R.string.use_contacts), stringResource(R.string.use_contacts_text), contacts, onContacts)
-        }
-        if (contactsRefused) {
-            val context = LocalContext.current
-            SettingRow(stringResource(R.string.contacts_refused), stringResource(R.string.open_android_settings)) {
-                context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${context.packageName}".toUri()))
-            }
-        }
-        Heading(R.string.notifications)
-        val how = when (delivery) {
-            Delivery.Instant -> R.string.instantly
-            Delivery.Regular -> R.string.regularly
-            Delivery.Off -> R.string.never
-        }
-        SettingRow(stringResource(R.string.check_for_mail), stringResource(how), onClick = onNotifications)
-        Heading(R.string.accounts)
-        accounts.forEach { account -> SettingRow(account.name, account.username, account) { onAccount(account) } }
-        Heading(R.string.help)
-        SettingRow(stringResource(R.string.log), stringResource(R.string.log_text), onClick = onLog)
     }
     choosing?.let { right ->
         val title = stringResource(if (right) R.string.swipe_right else R.string.swipe_left)
@@ -193,10 +206,11 @@ internal fun Heading(text: Int) = Text(
 )
 
 @Composable
-private fun SettingRow(title: String, value: String, account: Account? = null, onClick: () -> Unit) = Row(
+private fun SettingRow(title: String, value: String, icon: ImageVector? = null, account: Account? = null, onClick: () -> Unit) = Row(
     Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onClick).heightIn(min = 60.dp).padding(horizontal = 16.dp, vertical = 8.dp),
-    horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically,
+    horizontalArrangement = Arrangement.spacedBy(if (icon == null) 12.dp else 16.dp), verticalAlignment = Alignment.CenterVertically,
 ) {
+    icon?.let { Glyph(it, null) }
     account?.let { AccountBar(LocalPalette.current.account(it.color.toInt()), Modifier.height(32.dp)) }
     Column(Modifier.weight(1f)) {
         Text(title, fontWeight = FontWeight.SemiBold)

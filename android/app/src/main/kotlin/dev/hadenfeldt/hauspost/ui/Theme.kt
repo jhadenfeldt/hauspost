@@ -116,6 +116,8 @@ object Icons {
     val Browser = icon("M10 5H5v14h14v-5M13.500 4.500h6v6M19.500 4.500l-9 9")
     val Unread = icon("M4 6h16v12.500H4zM4 7l8 6 8-6")
     val Settings = icon("M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4")
+    val Bell = icon("M6 16.500v-6a6 6 0 0 1 12 0v6l1.500 1.500h-15zM10 20.500h4")
+    val Person = icon("M12 4.500a3.750 3.750 0 1 0 .01 0zM4.500 20c.5-4 3.500-6 7.500-6s7 2 7.500 6")
     val Clip = icon("M18 11l-6.5 6.5a3.5 3.5 0 0 1-5-5L13.500 5.500a2.300 2.300 0 0 1 3.300 3.300L10 15.500")
 
     private fun icon(path: String) = ImageVector.Builder(defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f)

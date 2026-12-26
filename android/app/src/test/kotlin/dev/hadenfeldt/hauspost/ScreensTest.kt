@@ -32,6 +32,7 @@ import dev.hadenfeldt.hauspost.ui.Drawer
 import dev.hadenfeldt.hauspost.ui.GroupScreen
 import dev.hadenfeldt.hauspost.ui.HauspostTheme
 import dev.hadenfeldt.hauspost.ui.InboxScreen
+import dev.hadenfeldt.hauspost.ui.InboxSettingsScreen
 import dev.hadenfeldt.hauspost.ui.LocalPalette
 import dev.hadenfeldt.hauspost.ui.LogScreen
 import dev.hadenfeldt.hauspost.ui.NotificationsScreen
@@ -452,7 +453,27 @@ class ScreensTest {
         compose.onRoot().captureRoboImage("build/screens/swiping.png")
     }
 
-    @Test fun settings() = show("settings") { SettingsScreen(Swipes(), Delivery.Regular, inbox.accounts, {}, {}, {}, {}, {}) }
+    @Composable
+    private fun Settings(refused: Boolean = false, did: (String) -> Unit = {}) = SettingsScreen(
+        Delivery.Regular, inbox.accounts, !refused, refused, { did("back") }, { did("inbox") }, { did("notifications") }, { did("contacts $it") }, { did(it.name) }, { did("log") },
+    )
+
+    @Test fun settings() = show("settings") { Settings() }
+
+    @Test fun settingsLight() = show("settings-light", dark = false) { Settings(refused = true) }
+
+    @Test
+    @Config(qualifiers = "w390dp-h844dp-xhdpi", fontScale = 1.6f)
+    fun settingsWithLargeText() = show("settings-large-text") { Settings() }
+
+    @Test fun inboxSettings() = show("settings-inbox") { InboxSettingsScreen(Swipes(), listOf(Category.UPDATES), {}, {}, { _, _ -> }) }
+
+    @Test fun settingsLeadToTheirPages() {
+        val did = mutableListOf<String>()
+        compose.setContent { HauspostTheme { Settings { did += it } } }
+        for (line in listOf("Inbox", "Notifications", "Contacts", "Log", "Studio")) compose.onNodeWithText(line).performClick()
+        assertEquals(listOf("inbox", "notifications", "contacts false", "log", "Studio"), did)
+    }
 
     @Test fun logPage() = show("log") {
         LogScreen("12-25 10:00:01.120 ---- Hauspost 0.4.0, Android 16\n12-25 10:00:02.004 imap 1: connect imaps imap.gmail.com None: ok (182 ms)\n12-25 10:00:02.310 imap 1: SELECT [Gmail]/All Mail: ok, 5 lines (98 ms)", {}, {}, {})
@@ -483,7 +504,7 @@ class ScreensTest {
         var categories by mutableStateOf(listOf(Category.UPDATES, Category.PROMOTIONS))
         compose.setContent {
             HauspostTheme(true) {
-                SettingsScreen(Swipes(), Delivery.Regular, inbox.accounts, {}, {}, {}, {}, {}, categories, { c, on -> categories = if (on) categories + c else categories - c })
+                InboxSettingsScreen(Swipes(), categories, {}, {}, { c, on -> categories = if (on) categories + c else categories - c })
             }
         }
         compose.onNodeWithText("Promotions").performClick()
@@ -493,7 +514,7 @@ class ScreensTest {
 
     @Test fun choosingASwipe() {
         var swipes by mutableStateOf(Swipes())
-        compose.setContent { HauspostTheme(true) { SettingsScreen(swipes, Delivery.Regular, inbox.accounts, {}, { swipes = it }, {}, {}, {}) } }
+        compose.setContent { HauspostTheme(true) { InboxSettingsScreen(swipes, emptyList(), {}, { swipes = it }, { _, _ -> }) } }
         compose.onNodeWithText("Swipe left").performClick()
         compose.onNodeWithText("Delete").performClick()
         compose.waitForIdle()

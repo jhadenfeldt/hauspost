@@ -74,6 +74,7 @@ data class UiState(
     /** Whether to offer them while writing. */
     val offerContacts: Boolean = false,
     val showSettings: Boolean = false,
+    val showInboxSettings: Boolean = false,
     /** The text on the page of the log, while that is open. */
     val log: String? = null,
     /** The account whose page is open. */
@@ -434,6 +435,8 @@ class MailViewModel(
     // ---- Settings ----
 
     fun showSettings(show: Boolean) = _state.update { it.copy(showSettings = show) }
+
+    fun showInboxSettings(show: Boolean) = _state.update { it.copy(showInboxSettings = show) }
 
     fun choose(swipes: Swipes) {
         swipes.save(getApplication())
