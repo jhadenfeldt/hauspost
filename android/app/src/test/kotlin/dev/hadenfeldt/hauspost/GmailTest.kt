@@ -83,7 +83,7 @@ class GmailTest {
         model.edit { it.copy(address = " sam@gmail.com ") }
         model.nextStep()
         val found = model.until("Gmail is known") { it.step == 2 }
-        assertTrue(found.isGmail)
+        assertEquals(AppPassword.Google, found.provider)
         assertEquals("sam@gmail.com", found.username)
 
         model.edit { it.copy(foundServer = "imap://127.0.0.1:$imap/?smtp=smtp%3A%2F%2F127.0.0.1%3A$smtp", password = "my normal password") }

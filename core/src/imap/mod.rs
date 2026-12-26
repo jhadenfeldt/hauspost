@@ -22,7 +22,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 use url::Url;
-use wire::{Connection, Item, get, numbers, quote, sets};
+use wire::{Answer, Connection, Item, get, numbers, quote, sets};
 
 /// More changes than this are not worth following one by one.
 const MANY: usize = 2000;
@@ -105,7 +105,7 @@ const ROLES: [(Role, &str, &[&str]); 5] = [
     (Role::Drafts, "\\Drafts", &["drafts", "draft", "entwürfe"]),
     (Role::Sent, "\\Sent", &["sent", "sent items", "sent mail", "sent messages", "gesendet", "gesendete objekte", "gesendete elemente"]),
     (Role::Trash, "\\Trash", &["trash", "deleted", "deleted items", "deleted messages", "papierkorb", "gelöschte objekte", "gelöschte elemente"]),
-    (Role::Junk, "\\Junk", &["junk", "spam", "junk mail", "junk email", "junk e-mail", "bulk mail", "spamverdacht"]),
+    (Role::Junk, "\\Junk", &["junk", "spam", "junk mail", "junk email", "junk e-mail", "bulk mail", "bulk", "spamverdacht"]),
 ];
 
 /// Reads the answers to LIST, and whether this is Gmail with its All Mail folder.
@@ -195,6 +195,8 @@ struct Session {
     connection: Connection,
     used: Instant,
     gmail: bool,
+    /// The server does not count messages, and answers in portions.
+    in_portions: bool,
     folders: Vec<Folder>,
     selected: Option<(String, State)>,
     /// When every message of a mailbox arrived, newest first, for reading it page by page.
@@ -267,8 +269,16 @@ impl Session {
 
     fn search(&mut self, folder: &str, what: &str) -> Result<Vec<u32>> {
         self.enter(folder)?;
-        let answer = self.connection.run(&format!("UID SEARCH {what}"))?;
-        Ok(answer.lines("SEARCH").flatten().filter_map(|n| n.number()).map(|n| n as u32).collect())
+        let (mut found, mut below) = (Vec::new(), None);
+        loop {
+            let rest = older(below).map(|set| format!("UID {set} ")).unwrap_or_default();
+            let answer = self.connection.run(&format!("UID SEARCH {rest}{what}"))?;
+            found.extend(answer.lines("SEARCH").flatten().filter_map(|n| n.number()).map(|n| n as u32));
+            match goes_on(below, answer.stopped_at()) {
+                Some(stop) => below = Some(stop),
+                None => return Ok(found),
+            }
+        }
     }
 
     /// Which of these messages are still there.
@@ -284,19 +294,44 @@ impl Session {
         self.enter(folder)?;
         let mut all = Fetched::new();
         for set in sets(uids) {
-            self.fetch_set(&set, what, "", &mut all)?;
+            if let Some(stop) = self.fetch_set(&set, what, "", &mut all)? {
+                let rest: Vec<u32> = numbers(&set).into_iter().filter(|uid| *uid < stop).collect();
+                all.extend(self.fetch(folder, &rest, what)?);
+            }
         }
         Ok(all)
     }
 
-    fn fetch_set(&mut self, set: &str, what: &str, only: &str, all: &mut Fetched) -> Result<()> {
+    /// Like `fetch`, for every message up to this one.
+    fn fetch_up_to(&mut self, last: u32, what: &str, only: &str, all: &mut Fetched) -> Result<()> {
+        let mut below = None;
+        loop {
+            let set = older(below).unwrap_or_else(|| format!("1:{last}"));
+            match goes_on(below, self.fetch_set(&set, what, only, all)?) {
+                Some(stop) => below = Some(stop),
+                None => return Ok(()),
+            }
+        }
+    }
+
+    /// Reads messages by their place in the open folder, which has `count` of them. 1 is the oldest.
+    fn fetch_places(&mut self, first: u32, last: u32, count: u32, what: &str) -> Result<Answer> {
+        if self.in_portions {
+            let (newest, oldest) = (count - last + 1, count - first + 1);
+            return self.connection.run(&format!("UID FETCH 1:* (UID {what}) (PARTIAL -{newest}:-{oldest})"));
+        }
+        self.connection.run(&format!("FETCH {first}:{last} ({what})"))
+    }
+
+    /// Returns where the server stopped, if it did not get to the end.
+    fn fetch_set(&mut self, set: &str, what: &str, only: &str, all: &mut Fetched) -> Result<Option<u32>> {
         let answer = self.connection.run(&format!("UID FETCH {set} (UID {what}){only}"))?;
         for item in answer.fetched() {
             if let Some(uid) = item.get("UID").and_then(Item::number) {
                 all.entry(uid as u32).or_default().extend_from_slice(item.list());
             }
         }
-        Ok(())
+        Ok(answer.stopped_at())
     }
 
     /// Reads what a list shows of these messages. Those that no longer exist are left out.
@@ -431,8 +466,17 @@ impl Session {
         {
             return Ok((folder, dates.clone()));
         }
-        let uids = self.search(&folder, what)?;
-        let got = self.fetch(&folder, &uids, "INTERNALDATE")?;
+        let mut got = Fetched::new();
+        if self.in_portions {
+            // Half as many commands as searching first.
+            if state.count > 0 {
+                self.fetch_up_to(state.next.saturating_sub(1).max(1), "FLAGS INTERNALDATE", "", &mut got)?;
+            }
+            got.retain(|_, items| !get(items, "FLAGS").is_some_and(|f| f.list().iter().any(|f| f.is("\\Deleted"))));
+        } else {
+            let uids = self.search(&folder, what)?;
+            got = self.fetch(&folder, &uids, "INTERNALDATE")?;
+        }
         let mut dates: Vec<_> = got.iter().filter_map(|(uid, items)| Some((received_at(items)?, *uid))).collect();
         dates.sort_unstable_by(|a, b| b.cmp(a));
         self.dates = Some((mailbox.into(), state, dates.clone()));
@@ -469,7 +513,7 @@ impl Session {
             (Some(then), Some(now)) if then == now => {}
             (Some(then), Some(_)) if before.next > 1 => {
                 let what = if self.gmail { "FLAGS X-GM-LABELS" } else { "FLAGS" };
-                self.fetch_set(&format!("1:{}", before.next - 1), what, &format!(" (CHANGEDSINCE {then})"), &mut got)?;
+                self.fetch_up_to(before.next - 1, what, &format!(" (CHANGEDSINCE {then})"), &mut got)?;
             }
             _ => got = self.fetch(folder, &uids, "FLAGS")?,
         }
@@ -615,10 +659,20 @@ impl Session {
             return Ok(false);
         }
         let first = count.saturating_sub(50).max(1);
-        let answer = self.connection.run(&format!("FETCH {first}:* (BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])"))?;
+        let answer = self.fetch_places(first, count, count, "BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)]")?;
         let has_id = |header: &[u8]| MessageParser::default().parse_headers(header).is_some_and(|m| m.message_id() == Some(message_id));
         Ok(answer.fetched().filter_map(|item| section(item.list(), "HEADER")).any(has_id))
     }
+}
+
+/// The messages that are older than this one.
+fn older(than: Option<u32>) -> Option<String> {
+    than.map(|uid| format!("1:{}", uid - 1))
+}
+
+/// Where to go on after the server stopped, as long as that leads further down.
+fn goes_on(before: Option<u32>, stopped: Option<u32>) -> Option<u32> {
+    stopped.filter(|stop| *stop > 1 && before.is_none_or(|before| *stop < before))
 }
 
 fn received_at(items: &[Item]) -> Option<i64> {
@@ -658,8 +712,8 @@ impl ImapBackend {
     #[doc(hidden)]
     pub fn connect_trusting(server: &Url, address: &str, password: &str, certificates: Vec<Vec<u8>>) -> Result<Self> {
         let smtp = setting(server, "smtp").map(|s| Url::parse(&s)).transpose().map_err(protocol)?;
-        // Google shows app passwords in groups of four.
-        let password = if find::is_gmail(server) { password.split_whitespace().collect() } else { password.to_string() };
+        // App passwords are shown in groups of four.
+        let password = if find::wants_app_password(server) { password.split_whitespace().collect() } else { password.to_string() };
         let backend = Self {
             url: server.clone(),
             smtp,
@@ -682,8 +736,9 @@ impl ImapBackend {
     }
 
     fn open(&self) -> Result<Session> {
-        let connection = self.sign_in()?;
-        let mut session = Session { connection, used: Instant::now(), gmail: false, folders: vec![], selected: None, dates: None };
+        let mut connection = self.sign_in()?;
+        let in_portions = connection.only_lasting_numbers()?;
+        let mut session = Session { connection, used: Instant::now(), gmail: false, in_portions, folders: vec![], selected: None, dates: None };
         session.list_folders()?;
         Ok(session)
     }
@@ -831,7 +886,7 @@ impl Backend for ImapBackend {
             let (mut written, mut last) = (Vec::new(), count);
             while last > count.saturating_sub(limit) {
                 let first = last.saturating_sub(199).max(count.saturating_sub(limit) + 1);
-                let answer = s.connection.run(&format!("FETCH {first}:{last} ({gmail}{SENT_HEADERS})"))?;
+                let answer = s.fetch_places(first, last, count, &format!("{gmail}{SENT_HEADERS}"))?;
                 for items in answer.fetched().map(Item::list) {
                     let Some(message) = section(items, "HEADER").and_then(|h| MessageParser::default().parse_headers(h)) else { continue };
                     written.push(Written {
@@ -895,10 +950,11 @@ impl Backend for ImapBackend {
         if name.is_none() {
             *name = Some(self.with(|s| {
                 let Some(sent) = s.folder(Role::Sent) else { return Ok(String::new()) };
-                if s.select(&sent)?.count == 0 {
+                let count = s.select(&sent)?.count;
+                if count == 0 {
                     return Ok(String::new());
                 }
-                let answer = s.connection.run("FETCH * (BODY.PEEK[HEADER.FIELDS (FROM)])")?;
+                let answer = s.fetch_places(count, count, count, "BODY.PEEK[HEADER.FIELDS (FROM)]")?;
                 let newest = answer.fetched().find_map(|item| section(item.list(), "HEADER"));
                 let newest = newest.and_then(|header| MessageParser::default().parse_headers(header));
                 Ok(newest.and_then(|m| Some(m.from()?.first()?.name()?.to_string())).unwrap_or_default())

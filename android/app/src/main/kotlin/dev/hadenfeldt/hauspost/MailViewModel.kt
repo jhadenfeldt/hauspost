@@ -130,8 +130,19 @@ data class AddAccount(
     val busy: Boolean = false,
     val error: MailException? = null,
 ) {
-    /** Google only accepts app passwords, so it gets its own screen. */
-    val isGmail get() = foundServer.startsWith("imaps://imap.gmail.com/")
+    val provider get() = AppPassword.entries.firstOrNull { foundServer.startsWith("imaps://${it.host}/") }
+}
+
+/** Providers that only accept app passwords, so they get their own screen. */
+enum class AppPassword(val host: String, val page: String, val title: Int, val text: Int, val create: Int, val open: Int, val paste: Int, val refused: Int) {
+    Google(
+        "imap.gmail.com", "https://myaccount.google.com/apppasswords",
+        R.string.google_title, R.string.google_text, R.string.google_create_text, R.string.google_open, R.string.google_paste, R.string.error_auth_google,
+    ),
+    Yahoo(
+        "imap.mail.yahoo.com", "https://login.yahoo.com/account/security",
+        R.string.yahoo_title, R.string.yahoo_text, R.string.yahoo_create_text, R.string.yahoo_open, R.string.yahoo_paste, R.string.error_auth_yahoo,
+    ),
 }
 
 class MailViewModel(

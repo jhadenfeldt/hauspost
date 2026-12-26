@@ -222,6 +222,14 @@ class ScreensTest {
 
     @Test fun addGmail() = show("add-gmail") { AddAccountScreen(gmail, true, {}, {}, {}, {}) }
 
+    private val yahoo = AddAccount(2, "sam.hollis@yahoo.com", foundServer = "imaps://imap.mail.yahoo.com/?smtp=smtps%3A%2F%2Fsmtp.mail.yahoo.com", username = "sam.hollis@yahoo.com")
+
+    @Test fun addYahoo() = show("add-yahoo") { AddAccountScreen(yahoo, true, {}, {}, {}, {}) }
+
+    @Test fun addYahooRefused() = show("add-yahoo-refused", dark = false) {
+        AddAccountScreen(yahoo.copy(password = "secret", error = MailException.AuthFailed()), true, {}, {}, {}, {})
+    }
+
     @Test fun addGmailRefused() = show("add-gmail-refused", dark = false) {
         AddAccountScreen(gmail.copy(password = "secret", error = MailException.AuthFailed()), true, {}, {}, {}, {})
     }

@@ -159,13 +159,12 @@ private fun FindServer(form: AddAccount, edit: ((AddAccount) -> AddAccount) -> U
     }
 }
 
-private const val APP_PASSWORDS = "https://myaccount.google.com/apppasswords"
-
 @Composable
 private fun SignInForm(form: AddAccount, edit: ((AddAccount) -> AddAccount) -> Unit, onNext: () -> Unit, error: String?) {
     val palette = LocalPalette.current
-    if (form.isGmail) Title(R.string.google_title, R.string.google_text) else Title(R.string.server_found, R.string.password_text)
-    if (form.isGmail) {
+    val provider = form.provider
+    if (provider != null) Title(provider.title, provider.text) else Title(R.string.server_found, R.string.password_text)
+    if (provider != null) {
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Glyph(Icons.Check, null, tint = palette.accent)
             Text(form.address.trim(), fontWeight = FontWeight.SemiBold)
@@ -186,17 +185,17 @@ private fun SignInForm(form: AddAccount, edit: ((AddAccount) -> AddAccount) -> U
             }
         }
     }
-    if (form.isGmail) {
+    if (provider != null) {
         val browser = LocalUriHandler.current
         var failed by remember { mutableStateOf(false) }
         // Without a browser, this fails.
-        val open = { failed = runCatching { browser.openUri(APP_PASSWORDS) }.isFailure }
+        val open = { failed = runCatching { browser.openUri(provider.page) }.isFailure }
         val button = Modifier.fillMaxWidth().heightIn(min = 48.dp)
         val label = @Composable {
-            Text(stringResource(R.string.google_open), fontWeight = FontWeight.SemiBold)
+            Text(stringResource(provider.open), fontWeight = FontWeight.SemiBold)
             Glyph(Icons.Browser, null, Modifier.padding(start = 8.dp).size(18.dp))
         }
-        Step(1, R.string.google_create, R.string.google_create_text)
+        Step(1, R.string.create_app_password, provider.create)
         // Only the next step is filled.
         if (form.password.isEmpty()) {
             Button(open, button, shape = RoundedCornerShape(8.dp)) { label() }
@@ -204,8 +203,8 @@ private fun SignInForm(form: AddAccount, edit: ((AddAccount) -> AddAccount) -> U
             val colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.accent)
             OutlinedButton(open, button, shape = RoundedCornerShape(8.dp), colors = colors, border = BorderStroke(1.dp, palette.faint)) { label() }
         }
-        if (failed) Text(stringResource(R.string.google_no_browser, APP_PASSWORDS))
-        Step(2, R.string.google_paste)
+        if (failed) Text(stringResource(R.string.no_browser, provider.page))
+        Step(2, provider.paste)
     } else {
         Field(
             R.string.username, form.username, { text -> edit { it.copy(username = text) } },
@@ -214,7 +213,7 @@ private fun SignInForm(form: AddAccount, edit: ((AddAccount) -> AddAccount) -> U
     }
     var visible by remember { mutableStateOf(false) }
     Field(
-        if (form.isGmail) R.string.app_password else R.string.password, form.password, { text -> edit { it.copy(password = text) } },
+        if (provider != null) R.string.app_password else R.string.password, form.password, { text -> edit { it.copy(password = text) } },
         KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Password, imeAction = ImeAction.Go), onNext, hidden = !visible, error = error,
         trailing = { TextButton({ visible = !visible }) { Text(stringResource(if (visible) R.string.hide_password else R.string.show_password)) } },
     )
@@ -306,7 +305,7 @@ private fun errorText(error: MailException, form: AddAccount) = when (error) {
             else -> R.string.error_no_server_typed
         },
     )
-    is MailException.AuthFailed -> stringResource(if (form.isGmail) R.string.error_auth_google else R.string.error_auth)
+    is MailException.AuthFailed -> stringResource(form.provider?.refused ?: R.string.error_auth)
     is MailException.Insecure -> stringResource(R.string.error_insecure)
     is MailException.Offline -> stringResource(R.string.error_offline)
     else -> stringResource(R.string.error_other, error.words)

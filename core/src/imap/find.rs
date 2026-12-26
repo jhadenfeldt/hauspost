@@ -10,6 +10,7 @@ use std::time::Duration;
 use url::Url;
 
 const GMAIL: &str = "imaps://imap.gmail.com/?smtp=smtps%3A%2F%2Fsmtp.gmail.com";
+const YAHOO: &str = "imaps://imap.mail.yahoo.com/?smtp=smtps%3A%2F%2Fsmtp.mail.yahoo.com";
 /// Mozilla's list of what the large providers use.
 const PROVIDERS: &str = "https://autoconfig.thunderbird.net/v1.1/";
 
@@ -53,6 +54,31 @@ fn gmail() -> Url {
     Url::parse(GMAIL).expect("this address is valid")
 }
 
+fn is_yahoo(server: &Url) -> bool {
+    server.host_str() == Some("imap.mail.yahoo.com")
+}
+
+fn yahoo() -> Url {
+    Url::parse(YAHOO).expect("this address is valid")
+}
+
+/// Yahoo has a domain for each country, such as yahoo.de and yahoo.co.uk. The Japanese one belongs
+/// to another company, with servers of its own.
+fn is_at_yahoo(domain: &str) -> bool {
+    let country = domain.strip_prefix("yahoo.").is_some_and(|end| match end.split('.').collect::<Vec<_>>()[..] {
+        ["com"] => true,
+        ["co", "jp"] | ["jp"] => false,
+        [country] | ["co" | "com", country] => country.len() == 2,
+        _ => false,
+    });
+    country || matches!(domain, "ymail.com" | "rocketmail.com" | "myyahoo.com")
+}
+
+/// Whether the server only takes passwords that it made up itself, which it shows with spaces.
+pub fn wants_app_password(server: &Url) -> bool {
+    is_gmail(server) || is_yahoo(server)
+}
+
 fn domain_of(address: &str) -> Result<String> {
     let domain = address.trim().rsplit_once('@').map(|(_, d)| d.to_ascii_lowercase());
     // Only what can be a host name, because it becomes part of addresses here.
@@ -75,6 +101,9 @@ pub fn find_server(address: &str, server: Option<&str>) -> Result<Url> {
     let domain = domain_of(address)?;
     if matches!(domain.as_str(), "gmail.com" | "googlemail.com") {
         return Ok(gmail());
+    }
+    if is_at_yahoo(&domain) {
+        return Ok(yahoo());
     }
     // At the same time, because either can take a while to fail. JMAP does not wait for the other.
     let published = thread::spawn({
@@ -118,6 +147,9 @@ fn at_host(address: &str, typed: &str) -> Option<Url> {
     let host = url.host_str()?.to_string();
     if host == "imap.gmail.com" {
         return Some(gmail());
+    }
+    if host == "imap.mail.yahoo.com" {
+        return Some(yahoo());
     }
     let mut smtp = vec![host.clone()];
     smtp.extend(host.strip_prefix("imap.").map(|rest| format!("smtp.{rest}")));
@@ -210,7 +242,11 @@ fn read_config(xml: &str, address: &str) -> Option<Url> {
         places.into_iter().next()
     };
     let url = join(&find("incomingServer", "imap")?, find("outgoingServer", "smtp").as_ref())?;
-    Some(if is_gmail(&url) { gmail() } else { url })
+    Some(match url {
+        url if is_gmail(&url) => gmail(),
+        url if is_yahoo(&url) => yahoo(),
+        url => url,
+    })
 }
 
 /// The hosts that receive mail for a domain, best first. Android has no way to look these up,
@@ -274,6 +310,18 @@ mod tests {
         }
         for bad in ["", "me", "me@", "me@a/b", "me@a?b"] {
             assert!(matches!(find_server(bad, None), Err(Error::ServerNotFound(_))), "{bad}");
+        }
+    }
+
+    #[test]
+    fn yahoo_needs_no_questions() {
+        for address in ["someone@yahoo.com", "someone@Yahoo.de", "someone@yahoo.co.uk", "someone@yahoo.com.br", "someone@ymail.com"] {
+            let url = find_server(address, None).unwrap();
+            assert!(is_yahoo(&url) && wants_app_password(&url), "{address}");
+            assert_eq!(setting(&url, "smtp").as_deref(), Some("smtps://smtp.mail.yahoo.com"));
+        }
+        for other in ["yahoo.co.jp", "yahoo.example", "yahoo.com.example.net", "notyahoo.com", "mail.yahoo.com"] {
+            assert!(!is_at_yahoo(other), "{other}");
         }
     }
 

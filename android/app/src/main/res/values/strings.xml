@@ -111,11 +111,16 @@
     <string name="cannot_send">No server for sending was found. You can only read mail.</string>
     <string name="google_title">Sign in to Google</string>
     <string name="google_text">Google does not accept your normal password in mail apps, so you need an app password.</string>
-    <string name="google_create">Create an app password</string>
+    <string name="create_app_password">Create an app password</string>
     <string name="google_create_text">If Google offers none, turn on 2-Step Verification first.</string>
     <string name="google_open">Open Google</string>
     <string name="google_paste">Paste its 16 letters here</string>
-    <string name="google_no_browser">Open this address in a browser: %1$s</string>
+    <string name="yahoo_title">Sign in to Yahoo</string>
+    <string name="yahoo_text">Yahoo does not accept your normal password in mail apps, so you need an app password.</string>
+    <string name="yahoo_create_text">Look for “Create app password” under “External connections”.</string>
+    <string name="yahoo_open">Open Yahoo</string>
+    <string name="yahoo_paste">Paste it here</string>
+    <string name="no_browser">Open this address in a browser: %1$s</string>
     <string name="app_password">App password</string>
     <string name="username">User name</string>
     <string name="password">Password or app password</string>
@@ -194,6 +199,7 @@
     <string name="error_no_server_typed">No mail server answered there. Check the name and try again.</string>
     <string name="error_auth">The user name or password was not accepted.</string>
     <string name="error_auth_google">Google did not accept this. Use an app password with 16 letters, not your normal password.</string>
+    <string name="error_auth_yahoo">Yahoo did not accept this. Use an app password, not your normal password.</string>
     <string name="error_insecure">This server has no encrypted connection, so your password would be readable on the way. It cannot be used.</string>
     <string name="error_offline">Could not reach the server. Check your connection and try again.</string>
     <string name="error_other">Something went wrong: %1$s</string>

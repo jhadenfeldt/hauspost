@@ -4,7 +4,7 @@ A mail client for Mac and Android with one unified inbox, built to work well wit
 [Stalwart](https://stalw.art).
 
 **Status:** early. The Android app can read, write, archive and delete mail on Stalwart and other
-JMAP servers, and on Gmail and other IMAP servers. It shows what the spam filter suspects, and reports spam back to it. New mail is sorted on the
+JMAP servers, and on Gmail, Yahoo and other IMAP servers. It shows what the spam filter suspects, and reports spam back to it. New mail is sorted on the
 phone: people first, with updates (receipts, notices, mailing lists) and promotions kept apart
 below. Gmail's own tabs decide for Gmail. You can correct it for any sender, and turn off either group, or sorting for one account. It notifies you of new mail, at once if
 you like, without Google's services. What swiping does, and the name and color of each account, can
@@ -28,6 +28,9 @@ Stalwart server is used at its best.
   not accept the normal one in mail apps. Everything else is known already. Archiving and deleting
   work as they do in Gmail, and it stores sent mail itself. "All Mail" must be visible to IMAP,
   as it is unless you changed that in Gmail's settings.
+- **Yahoo** needs an [app password](https://login.yahoo.com/account/security) too, which Yahoo does
+  not offer for every account. By default it shows apps only the newest messages of a large folder.
+  Hauspost asks for all of them.
 - **Other addresses:** Hauspost asks the domain itself. If it has no JMAP server and publishes no settings,
   two public services are asked: [Mozilla's list of mail providers](https://github.com/thunderbird/autoconfig),
   and Cloudflare's DNS for the servers that receive mail for the domain. They see the domain, but never

@@ -71,7 +71,13 @@ pub struct Answer {
 impl Answer {
     /// What a `* n NAME (…)` line says, for each of them. FETCH answers look like this.
     pub fn fetched(&self) -> impl Iterator<Item = &Item> {
-        self.data.iter().filter(|l| l.len() > 2 && l[1].is("FETCH")).map(|l| &l[2])
+        self.data.iter().filter(|l| l.len() > 2 && (l[1].is("FETCH") || l[1].is("UIDFETCH"))).map(|l| &l[2])
+    }
+
+    /// The last message that was looked at, when the server stopped at its limit. It goes from
+    /// the newest to the oldest (RFC 9738).
+    pub fn stopped_at(&self) -> Option<u32> {
+        self.code("MESSAGELIMIT").and_then(stopped_at)
     }
 
     /// Lines that start with this word, without it.
@@ -106,6 +112,11 @@ pub struct Connection {
     abilities: HashSet<String>,
     /// Tells connections apart in the log.
     number: u32,
+}
+
+/// The second number of `[MESSAGELIMIT 1000 23221]`. Without it, nothing was done at all.
+fn stopped_at(limits: &str) -> Option<u32> {
+    limits.split_once(' ').and_then(|(_, last)| last.trim().parse().ok())
 }
 
 fn offline(e: impl std::fmt::Display) -> Error {
@@ -232,6 +243,20 @@ impl Connection {
         Ok(())
     }
 
+    /// Yahoo hides all but the newest messages of a folder from apps that count them. It shows
+    /// everything to those that only use the lasting numbers (RFC 9586), so this asks for that.
+    pub fn only_lasting_numbers(&mut self) -> Result<bool> {
+        let limited = self.abilities.iter().any(|a| a.starts_with("MESSAGELIMIT="));
+        if !limited || !["ENABLE", "UIDONLY", "PARTIAL"].iter().all(|a| self.can(a)) {
+            return Ok(false);
+        }
+        match self.run("ENABLE UIDONLY") {
+            Ok(answer) => Ok(answer.lines("ENABLED").flatten().any(|i| i.is("UIDONLY"))),
+            Err(Error::Protocol(_)) => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
     pub fn can(&self, ability: &str) -> bool {
         self.abilities.contains(ability)
     }
@@ -287,6 +312,11 @@ impl Connection {
                 Line::Done { tag, status, text } if tag == format!("h{}", self.tag) => {
                     return match status.as_str() {
                         "OK" => {
+                            answer.notes.push(text);
+                            Ok(answer)
+                        }
+                        // Yahoo calls it a failure when there is more, but what it sent is good.
+                        "NO" if text.strip_prefix("[MESSAGELIMIT ").and_then(|t| stopped_at(t.split(']').next()?)).is_some() => {
                             answer.notes.push(text);
                             Ok(answer)
                         }
@@ -377,7 +407,7 @@ impl Connection {
 }
 
 fn is_change(line: &[Item]) -> bool {
-    line.get(1).is_some_and(|i| ["EXISTS", "EXPUNGE", "FETCH"].iter().any(|w| i.is(w))) || line.first().is_some_and(|i| i.is("VANISHED"))
+    line.get(1).is_some_and(|i| ["EXISTS", "EXPUNGE", "FETCH", "UIDFETCH"].iter().any(|w| i.is(w))) || line.first().is_some_and(|i| i.is("VANISHED"))
 }
 
 /// The number in `{123}` at the end of a line, which says that so many bytes follow.
