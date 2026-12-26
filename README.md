@@ -4,8 +4,7 @@ A mail client for Mac and Android with one unified inbox, built to work well wit
 [Stalwart](https://stalw.art).
 
 **Status:** early. The Android app can read, write, archive and delete mail on Stalwart and other
-JMAP servers, and on Gmail and other IMAP servers. It shows what the spam filter suspects, and reports spam back to it. It can take over
-accounts from a settings file of K-9 Mail or Thunderbird for Android. New mail is sorted on the
+JMAP servers, and on Gmail and other IMAP servers. It shows what the spam filter suspects, and reports spam back to it. New mail is sorted on the
 phone: people first, with updates (receipts, notices, mailing lists) and promotions kept apart
 below. Gmail's own tabs decide for Gmail. You can correct it for any sender, and turn off either group, or sorting for one account. It notifies you of new mail, at once if
 you like, without Google's services. What swiping does, and the name and color of each account, can

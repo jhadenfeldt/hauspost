@@ -15,13 +15,13 @@ const PROVIDERS: &str = "https://autoconfig.thunderbird.net/v1.1/";
 
 /// Where one kind of mail server is, such as `imaps://mail.example.org`.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Place {
-    pub host: String,
-    pub port: Option<u16>,
+struct Place {
+    host: String,
+    port: Option<u16>,
     /// Encryption starts after a first plain exchange, instead of right away.
-    pub starttls: bool,
+    starttls: bool,
     /// The user name, when it is not the email address.
-    pub login: Option<String>,
+    login: Option<String>,
 }
 
 impl Place {
@@ -104,16 +104,6 @@ pub fn find_server(address: &str, server: Option<&str>) -> Result<Url> {
     let own = exchangers.first().unwrap_or(&domain);
     let hosts = |name: &str| [format!("{name}.{domain}"), format!("mail.{domain}"), domain.clone(), own.clone()];
     guess(&hosts("imap"), &hosts("smtp"), None).ok_or(without_jmap)
-}
-
-/// Finds the server for an account from another mail app, which used these servers.
-pub fn find_imported(address: &str, imap: &Place, smtp: Option<&Place>) -> Result<Url> {
-    if matches!(imap.host.as_str(), "imap.gmail.com" | "imap.googlemail.com") {
-        return Ok(gmail());
-    }
-    let not_found = || Error::ServerNotFound(address.to_string());
-    let jmap = discover(address, Some(&imap.host)).or_else(|_| discover(address, None));
-    jmap.or_else(|_| check(join(imap, smtp).ok_or_else(not_found)?))
 }
 
 /// Sees whether there really is a mail server, before anyone is asked for a password.

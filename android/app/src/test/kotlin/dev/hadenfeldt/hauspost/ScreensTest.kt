@@ -206,61 +206,39 @@ class ScreensTest {
     @Test fun drawer() = show("drawer") { Drawer(inbox.accounts, null, 3, 2, {}, {}, {}, {}, {}, {}) }
 
     @Test fun add1() = show("add-1") {
-        AddAccountScreen(AddAccount(address = "sam@garden.example", server = "", error = MailException.ServerNotFound()), true, {}, {}, {}, {}, {}, {})
+        AddAccountScreen(AddAccount(address = "sam@garden.example", server = "", error = MailException.ServerNotFound()), true, {}, {}, {}, {})
     }
 
     @Test fun add2() = show("add-2") {
         AddAccountScreen(
             AddAccount(2, "sam@garden.example", foundServer = "https://mail.garden.example/jmap/session", username = "sam@garden.example", password = "secret"),
-            true, {}, {}, {}, {}, {}, {},
+            true, {}, {}, {}, {},
         )
     }
 
     private val gmail = AddAccount(2, "sam.hollis@gmail.com", foundServer = "imaps://imap.gmail.com/?smtp=smtps%3A%2F%2Fsmtp.gmail.com", username = "sam.hollis@gmail.com")
 
-    @Test fun addGmail() = show("add-gmail") { AddAccountScreen(gmail, true, {}, {}, {}, {}, {}, {}) }
+    @Test fun addGmail() = show("add-gmail") { AddAccountScreen(gmail, true, {}, {}, {}, {}) }
 
     @Test fun addGmailRefused() = show("add-gmail-refused", dark = false) {
-        AddAccountScreen(gmail.copy(password = "secret", error = MailException.AuthFailed()), true, {}, {}, {}, {}, {}, {})
+        AddAccountScreen(gmail.copy(password = "secret", error = MailException.AuthFailed()), true, {}, {}, {}, {})
     }
 
     @Test
     @Config(qualifiers = "w390dp-h844dp-xhdpi", fontScale = 1.6f)
-    fun addGmailWithLargeText() = show("add-gmail-large-text") { AddAccountScreen(gmail, true, {}, {}, {}, {}, {}, {}) }
+    fun addGmailWithLargeText() = show("add-gmail-large-text") { AddAccountScreen(gmail, true, {}, {}, {}, {}) }
 
     @Test fun addImap() = show("add-imap") {
         val server = "imaps://imap.bigmail.example:993/?smtp=smtp%2Bstarttls%3A%2F%2Fsmtp.bigmail.example%3A587%2F"
-        AddAccountScreen(AddAccount(2, "sam@bigmail.example", foundServer = server, username = "sam@bigmail.example"), true, {}, {}, {}, {}, {}, {})
+        AddAccountScreen(AddAccount(2, "sam@bigmail.example", foundServer = server, username = "sam@bigmail.example"), true, {}, {}, {}, {})
     }
 
     @Test fun add3() = show("add-3") {
         val found = listOf(FoundAccount("a", "sam@garden.example", true), FoundAccount("b", "plot@garden.example", false))
-        AddAccountScreen(AddAccount(3, name = "Garden", color = 3, found = found), true, {}, {}, {}, {}, {}, {})
+        AddAccountScreen(AddAccount(3, name = "Garden", color = 3, found = found), true, {}, {}, {}, {})
     }
 
-    private val fromFile = listOf(
-        Imported("Garden", "sam@garden.example", "sam", "mail.garden.example", null),
-        Imported("sam@bigmail.example", "sam@bigmail.example", "sam@bigmail.example", "imap.bigmail.example", null),
-        Imported("Home", "alex@hollis.example", "alex", null, null, selected = false, known = true),
-    )
-
-    @Test fun add() = show("add") { AddAccountScreen(AddAccount(), true, {}, {}, {}, {}, {}, {}) }
-
-    @Test fun import() = show("import") { AddAccountScreen(AddAccount(0, imported = fromFile), true, {}, {}, {}, {}, {}, {}) }
-
-    @Test fun importPassword() = show("import-password") {
-        AddAccountScreen(
-            AddAccount(2, "sam@garden.example", foundServer = "https://mail.garden.example/jmap/session", username = "sam", imported = fromFile.take(2)),
-            true, {}, {}, {}, {}, {}, {},
-        )
-    }
-
-    @Test fun importWithoutJmap() = show("import-no-server", dark = false) {
-        AddAccountScreen(
-            AddAccount(1, "sam@bigmail.example", "imap.bigmail.example", imported = fromFile.take(2), position = 1, error = MailException.ServerNotFound()),
-            true, {}, {}, {}, {}, {}, {},
-        )
-    }
+    @Test fun add() = show("add") { AddAccountScreen(AddAccount(), true, {}, {}, {}, {}) }
 
     @Test fun notifications() = show("notifications") {
         NotificationsScreen(Delivery.Regular, inbox.accounts, true, false, true, {}, {}, {}, {}, {}, {})

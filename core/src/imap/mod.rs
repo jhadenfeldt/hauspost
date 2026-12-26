@@ -8,7 +8,7 @@ mod mime;
 mod smtp;
 mod wire;
 
-pub use find::{Place, find_imported, find_server, with_login};
+pub use find::{find_server, with_login};
 
 use crate::backend::*;
 use crate::category::{Hints, categorize};

@@ -123,14 +123,6 @@
     <string name="add_shared">Add %1$s</string>
     <string name="add_shared_text">Shared mailbox you can open</string>
     <string name="done">Done</string>
-    <string name="import_button">Import from K-9 Mail or Thunderbird</string>
-    <string name="import_title">Import accounts</string>
-    <string name="import_text">The file has no passwords, so you will be asked for each one.</string>
-    <string name="import_known">Already added</string>
-    <string name="import_position">Account %1$d of %2$d</string>
-    <string name="import_looking_title">Find the server</string>
-    <string name="import_looking_text">Hauspost is looking for the mail server of this account.</string>
-    <string name="skip_account">Skip this account</string>
     <string name="color_blue">Blue</string>
     <string name="color_orange">Orange</string>
     <string name="color_teal">Teal</string>
@@ -188,9 +180,6 @@
     <string name="log_clear">Clear</string>
     <string name="log_share">Share log</string>
 
-    <string name="error_import_file">This is not a settings file from K-9 Mail or Thunderbird. In that app, open Settings and choose Export settings first.</string>
-    <string name="error_import_empty">There are no accounts in this file.</string>
-    <string name="error_import_server">No mail server was found for this account. Hauspost cannot use POP3. Check your connection, enter another server, or skip this account.</string>
     <string name="error_no_server">No mail server was found for this address. You can enter the server yourself.</string>
     <string name="error_no_server_typed">No mail server answered there. Check the name and try again.</string>
     <string name="error_auth">The user name or password was not accepted.</string>

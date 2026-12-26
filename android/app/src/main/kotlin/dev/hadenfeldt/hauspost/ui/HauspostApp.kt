@@ -84,13 +84,8 @@ fun HauspostApp(model: MailViewModel) {
                     LaunchedEffect(adding == null) { if (adding == null) model.startAdding() }
                     if (adding != null) {
                         val leave = state.accounts.isNotEmpty()
-                        BackHandler(enabled = leave || adding.importing || adding.step == 2, onBack = model::stepBack)
-                        val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { file -> file?.let(model::importFrom) }
-                        AddAccountScreen(
-                            adding, canClose = leave || adding.importing, model::edit, model::nextStep, model::stepBack, model::stopAdding,
-                            // Android does not know the type of these files, so it cannot filter by it.
-                            onImport = { pick.launch(arrayOf("*/*")) }, onSkip = model::skip,
-                        )
+                        BackHandler(enabled = leave || adding.step == 2, onBack = model::stepBack)
+                        AddAccountScreen(adding, canClose = leave, model::edit, model::nextStep, model::stepBack, model::stopAdding)
                     }
                 }
                 composing != null -> {

@@ -295,15 +295,6 @@ impl SignIn {
     }
 }
 
-/// A mail server in the settings of another app.
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct ImportedServer {
-    pub host: String,
-    pub port: Option<u16>,
-    pub starttls: bool,
-    pub username: String,
-}
-
 /// Starts the log for finding faults. Before this, nothing is written.
 #[uniffi::export]
 pub fn start_log(path: String) {
@@ -329,18 +320,6 @@ pub fn clear_log() {
 #[uniffi::export]
 pub fn find_server(address: String, server: Option<String>) -> Result<String> {
     Ok(core::find_server(&address, server.as_deref())?.to_string())
-}
-
-/// Finds the mail server for an account of another app, which used `incoming` and `outgoing`.
-#[uniffi::export]
-pub fn find_imported(address: String, incoming: ImportedServer, outgoing: Option<ImportedServer>) -> Result<String> {
-    let place = |s: ImportedServer| core::Place {
-        login: Some(s.username).filter(|u| !u.is_empty() && !u.eq_ignore_ascii_case(&address)),
-        host: s.host,
-        port: s.port,
-        starttls: s.starttls,
-    };
-    Ok(core::find_imported(&address, &place(incoming), outgoing.map(place).as_ref())?.to_string())
 }
 
 /// Signs in, and makes sure that sending works too.

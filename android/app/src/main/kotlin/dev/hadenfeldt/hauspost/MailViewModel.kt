@@ -2,7 +2,6 @@ package dev.hadenfeldt.hauspost
 
 import android.app.Application
 import android.content.Context
-import android.net.Uri
 import android.text.format.DateFormat
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -35,10 +34,8 @@ import uniffi.hauspost.Sender
 import uniffi.hauspost.SignIn
 import uniffi.hauspost.Sorting
 import uniffi.hauspost.Undo
-import uniffi.hauspost.findImported
 import uniffi.hauspost.findServer
 import uniffi.hauspost.signIn
-import java.io.IOException
 import java.util.Date
 
 data class UiState(
@@ -114,7 +111,7 @@ data class Composing(
 )
 
 data class AddAccount(
-    /** From 1 to 3, or 0 while choosing accounts from a settings file. */
+    /** From 1 to 3. */
     val step: Int = 1,
     val address: String = "",
     /** Null until the user chooses to type it. */
@@ -131,15 +128,7 @@ data class AddAccount(
     val shared: Set<String> = emptySet(),
     val busy: Boolean = false,
     val error: MailException? = null,
-    /** While importing: the accounts to choose from, and then the chosen ones. */
-    val imported: List<Imported> = emptyList(),
-    /** Which of [imported] this form is for. */
-    val position: Int = 0,
-    /** A message about the settings file. */
-    val fileError: Int? = null,
 ) {
-    val importing get() = imported.isNotEmpty()
-
     /** Google only accepts app passwords, so it gets its own screen. */
     val isGmail get() = foundServer.startsWith("imaps://imap.gmail.com/")
 }
@@ -625,7 +614,7 @@ class MailViewModel(
 
     private fun usedColors() = _state.value.accounts.map { it.color.toInt() }
 
-    fun startAdding() = _state.update { it.copy(adding = AddAccount(color = AccountColor.free(null, usedColors())), toast = null) }
+    fun startAdding() = _state.update { it.copy(adding = AddAccount(color = AccountColor.free(usedColors())), toast = null) }
 
     fun stopAdding() {
         stopWaiting()
@@ -644,87 +633,34 @@ class MailViewModel(
     fun stepBack() {
         stopWaiting()
         when (_state.value.adding?.step) {
-            0 -> startAdding()
             2 -> edit { it.copy(step = 1, password = "", error = null, busy = false) }
             else -> stopAdding()
         }
     }
 
-    /** Reads a settings file of K-9 Mail or Thunderbird. */
-    fun importFrom(file: Uri) {
-        stopWaiting()
-        edit { it.copy(busy = true, error = null, fileError = null) }
-        signingIn = viewModelScope.launch {
-            val found = withContext(io) {
-                try {
-                    getApplication<Application>().contentResolver.openInputStream(file)?.use(::readSettingsFile)
-                } catch (_: IOException) {
-                    null
-                } catch (_: SecurityException) {
-                    null
-                }
-            }
-            val own = _state.value.accounts.filter { it.personal }.map { it.username.lowercase() }
-            val accounts = found.orEmpty().map { account ->
-                val known = account.username.lowercase() in own || account.address.lowercase() in own
-                account.copy(known = known, selected = !known)
-            }
-            edit {
-                when {
-                    found == null -> it.copy(busy = false, fileError = R.string.error_import_file)
-                    accounts.isEmpty() -> it.copy(busy = false, fileError = R.string.error_import_empty)
-                    else -> AddAccount(step = 0, imported = accounts)
-                }
-            }
-        }
-    }
-
-    /** Leaves out one account from the settings file. */
-    fun skip() {
-        val form = _state.value.adding?.takeUnless { it.step == 3 && it.busy } ?: return
-        signingIn?.cancel()
-        startImport(form.imported, form.position + 1)
-    }
-
-    private fun startImport(accounts: List<Imported>, position: Int) {
-        val account = accounts.getOrNull(position) ?: return stopAdding()
-        edit {
-            AddAccount(
-                address = account.address, server = account.host, username = account.username,
-                // Many people leave the address as the name, which is too long for a tab.
-                name = account.name.takeUnless { '@' in it }.orEmpty(),
-                color = AccountColor.free(account.color, usedColors()),
-                imported = accounts, position = position,
-            )
-        }
-        nextStep()
-    }
-
     fun nextStep() {
         val form = _state.value.adding?.takeUnless { it.busy } ?: return
-        if (form.step == 0) return startImport(form.imported.filter { it.selected }, 0)
-        edit { it.copy(busy = true, error = null, fileError = null) }
+        edit { it.copy(busy = true, error = null) }
         signingIn = viewModelScope.launch {
             try {
                 when (form.step) {
                     1 -> {
-                        val server = withContext(io) { if (form.importing) findFor(form) else findServer(form.address.trim(), form.server) }
+                        val server = withContext(io) { findServer(form.address.trim(), form.server) }
                         // Some providers use another name than the address, and say so.
                         val username = server.toUri().getQueryParameter("login")
-                        edit { it.copy(step = 2, foundServer = server, username = username ?: if (form.importing) form.username else form.address.trim()) }
+                        edit { it.copy(step = 2, foundServer = server, username = username ?: form.address.trim()) }
                     }
                     2 -> {
                         val login = withContext(io) { signIn(form.address.trim(), form.foundServer, form.username.trim(), form.password) }
                         val name = form.address.substringAfter('@').substringBefore('.').replaceFirstChar { it.uppercase() }
-                        edit { it.copy(step = 3, password = "", signIn = login, found = login.accounts(), name = form.name.ifEmpty { name }) }
+                        edit { it.copy(step = 3, password = "", signIn = login, found = login.accounts(), name = name) }
                     }
                     else -> {
                         withContext(io) { save(form) }
                         reload()
                         syncAll()
                         arrangeDelivery()
-                        // Null when the screen was closed in the meantime.
-                        if (_state.value.adding != null) startImport(form.imported, form.position + 1)
+                        stopAdding()
                         return@launch
                     }
                 }
@@ -736,19 +672,6 @@ class MailViewModel(
         }
     }
 
-    /** The settings in the file may be out of date, so the domain of the address gets a chance too. */
-    private fun findFor(form: AddAccount): String {
-        val address = form.address.trim()
-        val old = form.imported[form.position]
-        try {
-            // Not when the user has typed another server.
-            if (old.incoming != null && form.server == old.host) return findImported(address, old.incoming, old.outgoing)
-            if (!form.server.isNullOrBlank()) return findServer(address, form.server)
-        } catch (_: MailException) {
-        }
-        return findServer(address, null)
-    }
-
     private fun save(form: AddAccount) {
         val login = checkNotNull(form.signIn)
         val (own, shared) = form.found.partition { it.personal }
@@ -757,7 +680,7 @@ class MailViewModel(
         }
         val used = (usedColors() + form.color).toMutableList()
         for (account in shared.filter { it.remoteId in form.shared }) {
-            val color = AccountColor.free(null, used).also { used += it }
+            val color = AccountColor.free(used).also { used += it }
             val name = account.name.substringBefore('@').replaceFirstChar { it.uppercase() }
             mail.addAccount(login, account.remoteId, name, color.toUByte(), form.inAll)
         }

@@ -14,7 +14,7 @@ mod text;
 
 pub use backend::{Backend, Body, Category, Change, Email, EmailUpdate, Envelope, Identity, Known, Listen, Mailbox, Outcome, Outgoing, Page, RemoteAccount, Role, Server, Written};
 pub use engine::{Engine, Undo};
-pub use imap::{ImapBackend, Place, find_imported, find_server, with_login};
+pub use imap::{ImapBackend, find_server, with_login};
 pub use jmap::{Credentials, JmapBackend, discover};
 pub use store::{Account, Draft, DraftState, InboxRow, Message, Notice, Section, Sender, Sorting};
 pub use text::{Address, parse_addresses};
