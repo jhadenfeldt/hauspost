@@ -456,7 +456,7 @@ impl Backend for JmapBackend {
         Ok(Page { cursor: text(&answers[0].1["state"]), emails: parse_emails(&answers[2].1)? })
     }
 
-    fn changes(&self, account: &str, cursor: &str, _: &[Known]) -> Result<Change> {
+    fn changes(&self, account: &str, cursor: &str, _: &[Known], _: Option<i64>) -> Result<Change> {
         let mut cursor = cursor.to_string();
         let (mut changed, mut removed) = (Vec::new(), Vec::new());
         loop {
@@ -484,7 +484,7 @@ impl Backend for JmapBackend {
         changed.sort();
         changed.dedup();
         changed.retain(|id| !removed.contains(id));
-        Ok(Change { cursor, changed: self.emails(account, &changed)?, removed })
+        Ok(Change { cursor, changed: self.emails(account, &changed)?, flags: vec![], removed })
     }
 
     fn conversation(&self, account: &str, thread: &str, _: &[String]) -> Result<Vec<(Email, Body)>> {

@@ -488,7 +488,7 @@ impl Session {
     }
 
     /// What changed in one folder. Adds to `change` and returns the new state.
-    fn changes_in(&mut self, folder: &str, before: Option<&State>, known: &[(Id, &Known)], change: &mut Change) -> Result<State> {
+    fn changes_in(&mut self, folder: &str, before: Option<&State>, known: &[(Id, &Known)], loaded_to: Option<i64>, change: &mut Change) -> Result<State> {
         let now = self.select(folder)?;
         let start = State { next: 1, count: 0, ..now.clone() }; // a folder that did not exist before
         let before = before.unwrap_or(&start);
@@ -512,7 +512,7 @@ impl Session {
         match (before.changes, now.changes) {
             (Some(then), Some(now)) if then == now => {}
             (Some(then), Some(_)) if before.next > 1 => {
-                let what = if self.gmail { "FLAGS X-GM-LABELS" } else { "FLAGS" };
+                let what = if self.gmail { "FLAGS INTERNALDATE X-GM-LABELS" } else { "FLAGS INTERNALDATE" };
                 self.fetch_up_to(before.next - 1, what, &format!(" (CHANGEDSINCE {then})"), &mut got)?;
             }
             _ => got = self.fetch(folder, &uids, "FLAGS")?,
@@ -523,19 +523,26 @@ impl Session {
             let flag = |name: &str| flags.iter().any(|f| f.is(name));
             match old.get(uid) {
                 Some((_, k)) if flag("\\Deleted") => change.removed.push(k.id.clone()),
-                // Labels may have changed, and those are not in `known`.
-                Some((_, k)) if self.gmail || (flag("\\Seen"), flag("\\Flagged")) != (k.seen, k.flagged) => changed.push(*uid),
+                Some((_, k)) if self.gmail && !same_places(&self.mailboxes_of(folder, items), &k.mailboxes) => changed.push(*uid),
+                Some((_, k)) => {
+                    let (seen, flagged) = (flag("\\Seen"), flag("\\Flagged"));
+                    if (seen, flagged) != (k.seen, k.flagged) {
+                        change.flags.push((k.id.clone(), seen, flagged));
+                    }
+                }
+                // The next pages will bring it.
+                None if loaded_to.is_some_and(|to| received_at(items).is_some_and(|at| at < to)) => {}
                 // Someone moved older mail back to the inbox.
                 None if self.has_inbox(&self.mailboxes_of(folder, items)) => changed.push(*uid),
                 _ => {}
             }
         }
         note!("  {} new, {} reported, {} of them to read again", new.len(), got.len(), changed.len());
+        let (again, unknown): (Vec<u32>, Vec<u32>) = changed.iter().partition(|uid| old.contains_key(uid));
         // Old mail that is new here is rare. Without this, a change to all mail would load all of it.
-        if changed.len() > MANY {
+        if unknown.len() > MANY {
             return Err(Error::CursorExpired);
         }
-        let (again, unknown): (Vec<u32>, Vec<u32>) = changed.iter().partition(|uid| old.contains_key(uid));
         for (uids, preview) in [(again, false), (unknown, true)] {
             change.changed.extend(self.read(folder, &uids, preview)?.into_iter().map(|(_, email, _)| email));
         }
@@ -663,6 +670,10 @@ impl Session {
         let has_id = |header: &[u8]| MessageParser::default().parse_headers(header).is_some_and(|m| m.message_id() == Some(message_id));
         Ok(answer.fetched().filter_map(|item| section(item.list(), "HEADER")).any(has_id))
     }
+}
+
+fn same_places(a: &[String], b: &[String]) -> bool {
+    a.iter().all(|m| b.contains(m)) && b.iter().all(|m| a.contains(m))
 }
 
 /// The messages that are older than this one.
@@ -810,10 +821,10 @@ impl Backend for ImapBackend {
         })
     }
 
-    fn changes(&self, _: &str, cursor: &str, known: &[Known]) -> Result<Change> {
+    fn changes(&self, _: &str, cursor: &str, known: &[Known], loaded_to: Option<i64>) -> Result<Change> {
         let before: Cursor = serde_json::from_str(cursor).map_err(|_| Error::CursorExpired)?;
         self.with(|s| {
-            let mut change = Change { cursor: String::new(), changed: vec![], removed: vec![] };
+            let mut change = Change { cursor: String::new(), changed: vec![], flags: vec![], removed: vec![] };
             let mut now = Cursor::new();
             let mut folders: HashMap<String, Vec<(Id, &Known)>> = HashMap::new();
             for k in known {
@@ -823,7 +834,7 @@ impl Backend for ImapBackend {
             }
             for folder in s.watched() {
                 let known = folders.remove(&folder).unwrap_or_default();
-                now.insert(folder.clone(), s.changes_in(&folder, before.get(&folder), &known, &mut change)?);
+                now.insert(folder.clone(), s.changes_in(&folder, before.get(&folder), &known, loaded_to, &mut change)?);
             }
             change.cursor = serde_json::to_string(&now).map_err(protocol)?;
             Ok(change)

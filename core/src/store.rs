@@ -6,6 +6,7 @@ use crate::text::Address;
 use crate::{Error, Result};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::Path;
 
 /// Stands for an archive mailbox that does not exist on the server yet.
@@ -490,6 +491,12 @@ impl Store {
             }
         }
         save_emails(&tx, account, &change.changed)?;
+        let waiting = waiting(&tx, account)?;
+        for (id, seen, flagged) in &change.flags {
+            let sql = "UPDATE email SET seen = ?, flagged = ? WHERE account = ? AND id = ?";
+            tx.prepare_cached(sql)?.execute(params![seen, flagged, account, id])?;
+            waiting.get(id).into_iter().flatten().try_for_each(|update| apply(&tx, account, id, update))?;
+        }
         for email in arrived {
             set_fresh(&tx, account, email)?;
         }
@@ -604,8 +611,16 @@ impl Store {
 
     pub fn known(&self, account: i64) -> Result<Vec<Known>> {
         let mut q = self.0.prepare_cached("SELECT id, seen, flagged FROM email WHERE account = ?")?;
-        let rows = q.query_map([account], |r| Ok(Known { id: r.get(0)?, seen: r.get(1)?, flagged: r.get(2)? }))?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let rows = q.query_map([account], |r| Ok(Known { id: r.get(0)?, seen: r.get(1)?, flagged: r.get(2)?, mailboxes: Vec::new() }))?;
+        let mut known: Vec<Known> = rows.collect::<rusqlite::Result<_>>()?;
+        let mut boxes: HashMap<String, Vec<String>> = HashMap::new();
+        let mut q = self.0.prepare_cached("SELECT email, mailbox FROM email_mailbox WHERE account = ?")?;
+        let mut rows = q.query([account])?;
+        while let Some(r) = rows.next()? {
+            boxes.entry(r.get(0)?).or_default().push(r.get(1)?);
+        }
+        known.iter_mut().for_each(|k| k.mailboxes = boxes.remove(&k.id).unwrap_or_default());
+        Ok(known)
     }
 
     pub fn ids_in(&self, account: i64, thread: &str) -> Result<Vec<String>> {
@@ -641,29 +656,38 @@ impl Store {
 
     /// Applies updates locally and queues them for the server.
     pub fn enqueue(&mut self, account: i64, updates: &[(String, EmailUpdate)]) -> Result<()> {
+        self.enqueue_all(updates.iter().map(|(email, update)| (account, email.as_str(), update)))
+    }
+
+    /// The same for several accounts. All at once, because every commit waits for the disk.
+    pub fn enqueue_all<'a>(&mut self, updates: impl IntoIterator<Item = (i64, &'a str, &'a EmailUpdate)>) -> Result<()> {
         let tx = self.0.transaction()?;
-        for (email, update) in updates {
+        for (account, email, update) in updates {
             apply(&tx, account, email, update)?;
-            tx.execute("INSERT INTO pending (account, email, action) VALUES (?, ?, ?)", params![account, email, json(update)])?;
+            tx.prepare_cached("INSERT INTO pending (account, email, action) VALUES (?, ?, ?)")?.execute(params![account, email, json(update)])?;
         }
         Ok(tx.commit()?)
     }
 
     pub fn pending(&self, account: i64) -> Result<Vec<Pending>> {
-        pending(&self.0, account, None)
+        pending(&self.0, account)
     }
 
-    pub fn finish(&self, pending: i64) -> Result<()> {
-        self.0.execute("DELETE FROM pending WHERE id = ?", [pending])?;
-        Ok(())
+    pub fn finish(&mut self, pending: &[i64]) -> Result<()> {
+        let tx = self.0.transaction()?;
+        for id in pending {
+            tx.prepare_cached("DELETE FROM pending WHERE id = ?")?.execute([id])?;
+        }
+        Ok(tx.commit()?)
     }
 
     /// Messages of a conversation that are in one mailbox: id, seen, and all their mailboxes.
     pub fn thread_in(&self, role: Role, account: i64, thread: &str) -> Result<Vec<(String, bool, Vec<String>)>> {
         let mut q = self.0.prepare_cached(
-            "SELECT e.id, e.seen FROM email e
-             JOIN email_mailbox em ON em.account = e.account AND em.email = e.id
-             JOIN mailbox m ON m.account = em.account AND m.id = em.mailbox AND m.role = ?
+            // Left to choose, SQLite goes through the whole mailbox each time.
+            "SELECT e.id, e.seen FROM email e INDEXED BY email_thread
+             CROSS JOIN email_mailbox em ON em.account = e.account AND em.email = e.id
+             CROSS JOIN mailbox m ON m.account = em.account AND m.id = em.mailbox AND m.role = ?
              WHERE e.account = ? AND e.thread = ?",
         )?;
         let emails: Vec<(String, bool)> =
@@ -909,11 +933,18 @@ fn from_json<T: serde::de::DeserializeOwned>(r: &Row, column: usize) -> rusqlite
     serde_json::from_str(&text).map(Some).map_err(bad)
 }
 
-fn pending(db: &Connection, account: i64, email: Option<&str>) -> Result<Vec<Pending>> {
-    let mut q = db.prepare_cached(
-        "SELECT id, email, action FROM pending WHERE account = ?1 AND (?2 IS NULL OR email = ?2) ORDER BY id",
-    )?;
-    let rows = q.query_map(params![account, email], |r| {
+/// Actions the server has not seen yet, by message.
+fn waiting(db: &Connection, account: i64) -> Result<HashMap<String, Vec<EmailUpdate>>> {
+    let mut waiting: HashMap<String, Vec<EmailUpdate>> = HashMap::new();
+    for p in pending(db, account)? {
+        waiting.entry(p.email).or_default().push(p.update);
+    }
+    Ok(waiting)
+}
+
+fn pending(db: &Connection, account: i64) -> Result<Vec<Pending>> {
+    let mut q = db.prepare_cached("SELECT id, email, action FROM pending WHERE account = ? ORDER BY id")?;
+    let rows = q.query_map([account], |r| {
         let update = from_json(r, 2)?.ok_or(rusqlite::Error::InvalidQuery)?;
         Ok(Pending { id: r.get(0)?, email: r.get(1)?, update })
     })?;
@@ -949,15 +980,14 @@ fn save_emails(db: &Connection, account: i64, emails: &[Email]) -> Result<()> {
          ON CONFLICT DO UPDATE SET thread = excluded.thread, seen = excluded.seen, flagged = excluded.flagged,
              possible_spam = excluded.possible_spam, category = excluded.category",
     )?;
+    let waiting = waiting(db, account)?;
     for e in emails {
         insert.execute(params![
             account, e.id, e.thread, e.from_name, e.from_address, e.subject, e.preview,
             e.received_at, e.seen, e.flagged, e.has_attachment, e.possible_spam, e.category as i64
         ])?;
         set_mailboxes_of(db, account, &e.id, &e.mailboxes)?;
-        for p in pending(db, account, Some(&e.id))? {
-            apply(db, account, &e.id, &p.update)?;
-        }
+        waiting.get(&e.id).into_iter().flatten().try_for_each(|update| apply(db, account, &e.id, update))?;
     }
     Ok(())
 }
@@ -974,7 +1004,7 @@ fn set_mailboxes_of(db: &Connection, account: i64, email: &str, mailboxes: &[Str
 fn apply(db: &Connection, account: i64, email: &str, update: &EmailUpdate) -> Result<()> {
     match update {
         EmailUpdate::Seen(on) => {
-            db.execute("UPDATE email SET seen = ? WHERE account = ? AND id = ?", params![on, account, email])?;
+            db.prepare_cached("UPDATE email SET seen = ? WHERE account = ? AND id = ?")?.execute(params![on, account, email])?;
         }
         EmailUpdate::Flagged(on) => {
             db.execute("UPDATE email SET flagged = ? WHERE account = ? AND id = ?", params![on, account, email])?;

@@ -143,6 +143,7 @@ class StalwartTest {
         val named = model.state.value.accounts.single()
         model.editAccount(named.id)
         model.saveAccount(named.copy(name = "Büro", color = 2u, inUnified = false))
+        assertEquals(2.toUByte(), model.state.value.accounts.single().color) // without waiting
         model.until("renamed") { it.accounts.single().name == "Büro" && it.editing == null && it.seen.isEmpty() } // not in All
         model.saveAccount(named)
         model.until("named back") { it.accounts.single() == named && it.seen.size == 1 }
@@ -166,6 +167,17 @@ class StalwartTest {
         model.removeAccount(row.account)
         model.until("removed") { it.accounts.isEmpty() }
         assertTrue(secrets.saved.isEmpty())
+    }
+
+    @Test fun showsTheLog() {
+        Log.start(ApplicationProvider.getApplicationContext())
+        repeat(3000) { Log.write("line $it") }
+        val model = MailViewModel(ApplicationProvider.getApplicationContext(), Dispatchers.IO) { Mail.open(folder.root.resolve("mail.db").path, Memory()) }
+        model.showLog(true)
+        val text = model.until("log") { it.log.orEmpty().isNotEmpty() }.log!!
+        assertTrue(text, "---- Hauspost" in text && "line 2999" in text)
+        model.clearLog()
+        model.until("cleared") { it.log != null && "line 2999" !in it.log }
     }
 
     /** [headers] are more JMAP properties of the message, each with a comma at the end. */

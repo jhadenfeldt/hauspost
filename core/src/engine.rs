@@ -25,6 +25,9 @@ impl Undo {
 pub struct Engine {
     /// Held only for short local work, never while waiting for the network.
     store: Mutex<Store>,
+    /// Another connection for showing mail, which need not wait while a sync stores some.
+    /// Missing when nothing is on disk.
+    reader: Option<Mutex<Store>>,
     /// One exchange at a time for each account, so an older answer cannot overwrite a
     /// newer one. Separate, so that a slow server does not hold up the others.
     syncing: Mutex<HashMap<i64, Arc<Mutex<()>>>>,
@@ -47,7 +50,8 @@ fn same(a: &str, b: &str) -> bool {
 
 impl Engine {
     pub fn open(path: &Path) -> Result<Self> {
-        Ok(Self::with(Store::open(path)?))
+        let store = Store::open(path)?; // first, because it may change the tables
+        Ok(Self { reader: Some(Mutex::new(Store::open(path)?)), ..Self::with(store) })
     }
 
     pub fn in_memory() -> Result<Self> {
@@ -55,11 +59,15 @@ impl Engine {
     }
 
     fn with(store: Store) -> Self {
-        Self { store: Mutex::new(store), syncing: Mutex::default(), moved: Mutex::default() }
+        Self { store: Mutex::new(store), reader: None, syncing: Mutex::default(), moved: Mutex::default() }
     }
 
     fn store(&self) -> MutexGuard<'_, Store> {
         lock(&self.store)
+    }
+
+    fn reader(&self) -> MutexGuard<'_, Store> {
+        lock(self.reader.as_ref().unwrap_or(&self.store))
     }
 
     /// Adds an account, or returns the existing one. The app keeps the password itself.
@@ -68,7 +76,7 @@ impl Engine {
     }
 
     pub fn accounts(&self) -> Result<Vec<Account>> {
-        self.store().accounts()
+        self.reader().accounts()
     }
 
     pub fn update_account(&self, id: i64, name: &str, color: u8, in_unified: bool) -> Result<()> {
@@ -82,7 +90,7 @@ impl Engine {
 
     /// The groups that are kept apart from Primary, in all accounts that are sorted.
     pub fn categories(&self) -> Result<Vec<Category>> {
-        self.store().categories()
+        self.reader().categories()
     }
 
     /// Keeps a group apart or not. When not, its mail is in Primary. Nothing is forgotten.
@@ -97,7 +105,7 @@ impl Engine {
 
     /// The group a conversation in the inbox is in. `None` when its account is not sorted.
     pub fn sorting(&self, account: i64, thread: &str) -> Result<Option<Sorting>> {
-        self.store().sorting(account, thread)
+        self.reader().sorting(account, thread)
     }
 
     /// Removes the account from this device. Nothing changes on the server.
@@ -106,7 +114,7 @@ impl Engine {
     }
 
     pub fn inbox(&self, account: Option<i64>, section: Section, offset: u32, limit: u32) -> Result<Vec<InboxRow>> {
-        self.store().inbox(account, section, offset, limit)
+        self.reader().inbox(account, section, offset, limit)
     }
 
     /// The number on an account's tab, or on the All tab for `None`. Counts Primary mail only.
@@ -115,7 +123,7 @@ impl Engine {
     }
 
     pub fn new_count_in(&self, account: Option<i64>, category: Category) -> Result<u32> {
-        self.store().new_count(account, category)
+        self.reader().new_count(account, category)
     }
 
     /// New mail to notify the user of, in every group. Mail read or moved in the meantime is not in it, so whatever
@@ -135,17 +143,17 @@ impl Engine {
 
     /// What is stored of a conversation, oldest message first.
     pub fn conversation(&self, account: i64, thread: &str) -> Result<Vec<Message>> {
-        self.store().conversation(account, thread, false)
+        self.reader().conversation(account, thread, false)
     }
 
     /// The messages of a conversation that are in Junk.
     pub fn spam_conversation(&self, account: i64, thread: &str) -> Result<Vec<Message>> {
-        self.store().conversation(account, thread, true)
+        self.reader().conversation(account, thread, true)
     }
 
     /// What is stored of the Junk mailboxes, newest first.
     pub fn spam(&self, account: Option<i64>) -> Result<Vec<InboxRow>> {
-        self.store().spam(account, 500)
+        self.reader().spam(account, 500)
     }
 
     /// Downloads the newest messages in Junk. A sync keeps them up to date from then on.
@@ -194,15 +202,16 @@ impl Engine {
 
     /// Undoing it only brings back what was new, so older mail of a conversation stays seen.
     pub fn mark_these_seen(&self, conversations: &[(i64, String)]) -> Result<Undo> {
+        let start = Instant::now();
         let mut store = self.store();
         let mut all = Undo { updates: Vec::new() };
         for (account, thread) in conversations {
             let new = store.thread_in(Role::Inbox, *account, thread)?.into_iter().filter(|(_, seen, _)| !seen);
-            let ids: Vec<String> = new.map(|(id, ..)| id).collect();
-            let set = |seen| ids.iter().map(|id| (id.clone(), EmailUpdate::Seen(seen))).collect::<Vec<_>>();
-            store.enqueue(*account, &set(true))?;
-            all.updates.push((*account, set(false)));
+            all.updates.push((*account, new.map(|(id, ..)| (id, EmailUpdate::Seen(false))).collect()));
         }
+        let ids = all.updates.iter().flat_map(|(account, updates)| updates.iter().map(|(id, _)| (*account, id.as_str(), &EmailUpdate::Seen(true))));
+        store.enqueue_all(ids)?;
+        note!("marked {} conversations as read ({} ms)", conversations.len(), start.elapsed().as_millis());
         Ok(all)
     }
 
@@ -278,10 +287,9 @@ impl Engine {
 
     pub fn undo(&self, undo: &Undo) -> Result<()> {
         let mut store = self.store();
-        undo.updates.iter().try_for_each(|(account, updates)| {
-            let updates: Vec<_> = updates.iter().map(|(id, u)| (self.id_now(*account, id), u.clone())).collect();
-            store.enqueue(*account, &updates)
-        })
+        let all = undo.updates.iter().flat_map(|(account, updates)| updates.iter().map(|(id, u)| (*account, self.id_now(*account, id), u)));
+        let all: Vec<_> = all.collect();
+        store.enqueue_all(all.iter().map(|(account, id, update)| (*account, id.as_str(), *update)))
     }
 
     fn id_now(&self, account: i64, id: &str) -> String {
@@ -297,7 +305,7 @@ impl Engine {
 
     /// Every address the user can write from. The first one of an account is its own.
     pub fn senders(&self) -> Result<Vec<Sender>> {
-        let store = self.store();
+        let store = self.reader();
         let (accounts, mut senders) = (store.accounts()?, store.identities()?);
         drop(store);
         // The user name when it is an address, and otherwise the first one the server lists.
@@ -417,7 +425,7 @@ impl Engine {
 
     /// Newest first, with the messages that wait to be sent.
     pub fn drafts(&self) -> Result<Vec<Draft>> {
-        Ok(self.store().drafts()?.into_iter().map(|(d, _)| d.draft).collect())
+        Ok(self.reader().drafts()?.into_iter().map(|(d, _)| d.draft).collect())
     }
 
     pub fn save_draft(&self, draft: &Draft) -> Result<()> {
@@ -575,7 +583,7 @@ impl Engine {
         let mut state = self.store().sync_state(account)?;
         if let Some(cursor) = &state.cursor {
             let known = self.store().known(account)?;
-            match backend.changes(&remote, cursor, &known) {
+            match backend.changes(&remote, cursor, &known, state.oldest.filter(|_| !state.complete)) {
                 Ok(change) => {
                     note!("  {} changed, {} gone", change.changed.len(), change.removed.len());
                     self.store().save_change(account, &change)?;
@@ -668,16 +676,16 @@ impl Engine {
         }
         let updates: Vec<_> = pending.iter().map(|p| (p.email.clone(), p.update.clone())).collect();
         let outcomes = backend.update(remote, &updates)?;
-        let mut rejected = Vec::new();
+        let (mut rejected, mut done) = (Vec::new(), Vec::new());
         note!("  sent {} changes", updates.len());
         for (p, outcome) in pending.iter().zip(outcomes) {
             match outcome {
                 Outcome::Later => break, // keep the order: later actions wait too
-                Outcome::Done => self.store().finish(p.id)?,
+                Outcome::Done => done.push(p.id),
                 Outcome::Moved(to) => {
                     let mut store = self.store(); // held, so that an undo has the right id
                     let from = self.id_now(account, &p.email);
-                    store.finish(p.id)?;
+                    store.finish(&[p.id])?;
                     if from != to {
                         store.rename_email(account, &from, &to)?;
                         lock(&self.moved).insert((account, from), to);
@@ -685,11 +693,12 @@ impl Engine {
                 }
                 Outcome::Rejected(why) => {
                     note!("  a change was refused: {why}");
-                    self.store().finish(p.id)?;
+                    done.push(p.id);
                     rejected.push(self.id_now(account, &p.email));
                 }
             }
         }
+        self.store().finish(&done)?;
         // We showed the result early, so show what is really there.
         rejected.sort();
         rejected.dedup();

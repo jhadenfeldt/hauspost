@@ -253,9 +253,14 @@ class MailViewModel(
         syncs[account]?.takeIf { it.isActive }?.let { return it }
         return viewModelScope.launch {
             val problem = try {
+                var shown = 0L
                 do {
                     val more = withContext(io) { mail.sync(account) }
-                    reload()
+                    // Reading a large inbox takes a while, so not after every page of it.
+                    if (!more || System.nanoTime() - shown > 2_000_000_000) {
+                        reload()
+                        shown = System.nanoTime()
+                    }
                 } while (more)
                 null
             } catch (e: MailException) {
@@ -271,6 +276,7 @@ class MailViewModel(
             try {
                 withContext(io) { change() }
             } catch (e: MailException) {
+                Log.write("an action failed: ${e.javaClass.simpleName}")
                 if (account != null) _state.update { it.copy(problems = it.problems + (account to e)) }
                 return@launch
             }
@@ -439,11 +445,17 @@ class MailViewModel(
     fun editAccount(id: Long?) = _state.update { it.copy(editing = id) }
 
     fun saveAccount(account: Account) {
-        editAccount(null)
+        // Shown at once, even while a sync keeps the storage busy.
+        _state.update { now -> now.copy(editing = null, accounts = now.accounts.map { if (it.id == account.id) account else it }) }
         viewModelScope.launch {
-            withContext(io) { 
-                mail.updateAccount(account.id, account.name, account.color, account.inUnified)
-                mail.setSorting(account.id, account.sorting)
+            try {
+                withContext(io) {
+                    mail.updateAccount(account.id, account.name, account.color, account.inUnified)
+                    mail.setSorting(account.id, account.sorting)
+                }
+                Log.write("account ${account.id} saved, color ${account.color}")
+            } catch (e: MailException) {
+                Log.write("account ${account.id} not saved: ${e.javaClass.simpleName}")
             }
             reload()
             arrangeDelivery() // Android shows the name too

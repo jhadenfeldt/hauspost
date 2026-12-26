@@ -32,6 +32,7 @@ fun LogScreen(text: String, onBack: () -> Unit, onShare: () -> Unit, onClear: ()
     val lines = remember(text) { text.lines().filter { it.isNotBlank() }.asReversed() }
     TopBar(R.string.log, onBack)
     Text(stringResource(R.string.log_about), Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = palette.faint)
+    if (lines.isEmpty()) Text(stringResource(R.string.log_empty), Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
     LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp), reverseLayout = true) {
         items(lines) { Text(it, Modifier.padding(vertical = 2.dp), fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 15.sp) }
     }

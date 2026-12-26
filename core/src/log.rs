@@ -52,9 +52,9 @@ fn open(path: &Path) -> std::io::Result<Log> {
 
 /// Adds a line with the time. A log that cannot be written must not stop anything.
 pub fn write(text: &str) {
+    let line = format!("{} {}\n", jiff::Zoned::now().strftime("%m-%d %H:%M:%S%.3f"), without_addresses(text.trim_end()));
     let mut log = log();
     let Some(l) = log.as_mut() else { return };
-    let line = format!("{} {}\n", jiff::Zoned::now().strftime("%m-%d %H:%M:%S%.3f"), without_addresses(text.trim_end()));
     if l.file.write_all(line.as_bytes()).is_ok() {
         l.size += line.len() as u64;
     }
@@ -71,7 +71,12 @@ pub fn write(text: &str) {
 }
 
 pub fn read() -> String {
-    log().as_ref().and_then(|l| fs::read(&l.path).ok()).map(|text| String::from_utf8_lossy(&text).into_owned()).unwrap_or_default()
+    let path = log().as_ref().map(|l| l.path.clone());
+    match path.map(fs::read) {
+        Some(Ok(text)) => String::from_utf8_lossy(&text).into_owned(),
+        Some(Err(e)) => format!("The log cannot be read: {}", e.kind()),
+        None => "The log could not be started.".into(),
+    }
 }
 
 pub fn clear() {

@@ -76,11 +76,12 @@ impl Gmail {
     }
 
     fn imap(&self, stream: TcpStream) -> std::io::Result<()> {
-        let mut out = stream.try_clone()?;
+        let mut out = std::io::BufWriter::new(stream.try_clone()?);
         let mut lines = BufReader::new(stream);
         let mut folder = String::new();
         write!(out, "* OK Gimap ready for requests from 127.0.0.1\r\n")?;
         loop {
+            out.flush()?;
             let mut line = String::new();
             if lines.read_line(&mut line)? == 0 {
                 return Ok(());
@@ -126,7 +127,7 @@ impl Gmail {
                     let uids: Vec<_> = s.mail.iter().filter(|m| shows(m, &folder)).filter(|m| match (words[2], *words.get(3).unwrap_or(&"")) {
                         ("X-GM-RAW", _) => { assert_eq!(what, "X-GM-RAW \"in:inbox\""); shows(m, "INBOX") }
                         // The tab a message is in, written into it by the test.
-                        ("UID", set) if words.len() > 4 => in_set(m.uid, set) && m.raw.lines().find_map(|l| l.strip_prefix("Tab: ")).is_some_and(|tab| what.contains(&format!("category:{tab}"))),
+                        ("UID", set) if what.contains("category:") => in_set(m.uid, set) && m.raw.lines().find_map(|l| l.strip_prefix("Tab: ")).is_some_and(|tab| what.contains(&format!("category:{tab}"))),
                         ("X-GM-MSGID", id) => m.msgid.to_string() == id,
                         ("X-GM-THRID", id) => m.thrid.to_string() == id,
                         ("UID", set) => in_set(m.uid, set),
@@ -411,4 +412,31 @@ fn sends_once_and_leaves_the_copy_to_gmail() {
     assert!(sent[0].raw.contains("From: \"M. E.\" <me@gmail.com>") && sent[0].raw.contains("In-Reply-To: <question@example.net>"), "{}", sent[0].raw);
     engine.sync(a, &server).unwrap();
     assert_eq!(engine.conversation(a, "500").unwrap().len(), 2);
+}
+
+#[test]
+fn many_changes_at_once_do_not_start_over() {
+    let gmail = Gmail::start();
+    for n in 0..2300u32 {
+        gmail.receive(ALL, &["\\Inbox"], 1000 + u64::from(n), n % 60, raw(&format!("mail{n}"), ""));
+    }
+    let (engine, a, server) = start(&gmail);
+    let undo = engine.mark_all_seen(None).unwrap();
+    assert_eq!(engine.new_count(None).unwrap(), 0);
+    gmail.state().commands.clear();
+    engine.sync(a, &server).unwrap();
+    assert!(!engine.has_unsent_actions(a).unwrap() && gmail.state().mail.iter().all(|m| m.seen));
+    engine.sync(a, &server).unwrap();
+    assert_eq!(engine.new_count(None).unwrap(), 0);
+    assert!(gmail.state().commands.iter().all(|c| !c.contains("BODY")), "nothing had to be read again");
+
+    // The same from another device, and back again from here.
+    gmail.state().mail.iter_mut().for_each(|m| m.seen = false);
+    engine.sync(a, &server).unwrap();
+    assert_eq!(engine.new_count(None).unwrap(), 2300);
+    engine.mark_all_seen(None).unwrap();
+    engine.undo(&undo).unwrap();
+    engine.sync(a, &server).unwrap();
+    assert_eq!(engine.new_count(None).unwrap(), 2300);
+    assert!(gmail.state().commands.iter().all(|c| !c.contains("BODY")));
 }

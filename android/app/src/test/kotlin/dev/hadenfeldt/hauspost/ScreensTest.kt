@@ -383,6 +383,14 @@ class ScreensTest {
         LogScreen("12-25 10:00:01.120 ---- Hauspost 0.4.0, Android 16\n12-25 10:00:02.004 imap 1: connect imaps imap.gmail.com None: ok (182 ms)\n12-25 10:00:02.310 imap 1: SELECT [Gmail]/All Mail: ok, 5 lines (98 ms)", {}, {}, {})
     }
 
+    @Test fun aLongLogOpensAtItsEnd() {
+        var text by mutableStateOf("")
+        compose.setContent { HauspostTheme { LogScreen(text, {}, {}, {}) } }
+        compose.onNodeWithText("Nothing in the log yet.").assertExists()
+        text = (0..6000).joinToString("\n") { "12-25 10:00:01.120 line $it" }
+        compose.onNodeWithText("line 6000", substring = true).assertIsDisplayed()
+    }
+
     @Test fun colors() = show("colors") {
         val many = AccountColor.entries.map { Account(it.ordinal + 1L, it.name, "x", true, it.ordinal.toUByte(), true) }
         Inbox(UiState(ready = true, accounts = many, seen = many.map { row(it, it.name, "Hello", "", at("08:00")) }))

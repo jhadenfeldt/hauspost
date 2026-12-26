@@ -74,10 +74,10 @@ impl Backend for Fake {
         emails.truncate(self.page_size.unwrap_or(limit));
         Ok(Page { cursor: "1".into(), emails })
     }
-    fn changes(&self, account: &str, _: &str, _: &[Known]) -> Result<Change> {
+    fn changes(&self, account: &str, _: &str, _: &[Known], _: Option<i64>) -> Result<Change> {
         self.check()?;
         let ids = self.changed.lock().unwrap().clone().ok_or(Error::CursorExpired)?;
-        Ok(Change { cursor: "2".into(), changed: self.emails(account, &ids)?, removed: vec![] })
+        Ok(Change { cursor: "2".into(), changed: self.emails(account, &ids)?, flags: vec![], removed: vec![] })
     }
     fn conversation(&self, _: &str, thread: &str, _: &[String]) -> Result<Vec<(Email, Body)>> {
         self.check()?;

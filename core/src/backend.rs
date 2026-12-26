@@ -145,11 +145,14 @@ pub struct Known {
     pub id: String,
     pub seen: bool,
     pub flagged: bool,
+    pub mailboxes: Vec<String>,
 }
 
 pub struct Change {
     pub cursor: String,
     pub changed: Vec<Email>,
+    /// Messages where only this is different: id, seen and flagged.
+    pub flags: Vec<(String, bool, bool)>,
     pub removed: Vec<String>,
 }
 
@@ -182,7 +185,7 @@ pub trait Backend: Send + Sync {
     fn page(&self, account: &str, mailbox: &str, until: Option<i64>, limit: usize) -> Result<Page>;
     /// Everything that changed since `cursor`, or `Error::CursorExpired`. Servers that do not
     /// remember what they deleted need the messages that are `known` here.
-    fn changes(&self, account: &str, cursor: &str, known: &[Known]) -> Result<Change>;
+    fn changes(&self, account: &str, cursor: &str, known: &[Known], loaded_to: Option<i64>) -> Result<Change>;
     /// Every message of a conversation, including replies in other mailboxes. The ones that are
     /// `known` here help servers that cannot search for them.
     fn conversation(&self, account: &str, thread: &str, known: &[String]) -> Result<Vec<(Email, Body)>>;
