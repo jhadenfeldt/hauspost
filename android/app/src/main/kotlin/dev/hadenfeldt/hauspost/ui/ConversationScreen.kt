@@ -57,6 +57,8 @@ fun ConversationScreen(
     onSpam: () -> Unit, onNotSpam: () -> Unit, onArchive: () -> Unit, onDelete: () -> Unit,
     /** Where to put mail from this sender. Null leaves it to the app. */
     onSort: (Category?) -> Unit,
+    /** The groups that are kept apart from Primary. */
+    categories: List<Category> = listOf(Category.UPDATES, Category.PROMOTIONS),
 ) {
     Column(Modifier.fillMaxSize().systemBarsPadding()) {
         Row(Modifier.padding(horizontal = 6.dp, vertical = 8.dp)) {
@@ -78,7 +80,7 @@ fun ConversationScreen(
                 open.subject.ifEmpty { stringResource(R.string.no_subject) }, Modifier.padding(bottom = if (open.sorting == null) 18.dp else 0.dp).semantics { heading() },
                 fontSize = 22.sp, lineHeight = 28.sp, fontWeight = Strong,
             )
-            open.sorting?.let { SortingLine(it, onSort) }
+            open.sorting?.let { SortingLine(it, categories, onSort) }
             open.messages.forEachIndexed { i, message ->
                 HorizontalDivider(color = LocalPalette.current.line)
                 var expanded by rememberSaveable(message.id) { mutableStateOf(false) }
@@ -90,7 +92,7 @@ fun ConversationScreen(
 
 /** Shows the group of the conversation, and changes it for the sender. */
 @Composable
-private fun SortingLine(sorting: Sorting, onSort: (Category?) -> Unit) {
+private fun SortingLine(sorting: Sorting, categories: List<Category>, onSort: (Category?) -> Unit) {
     var choosing by remember { mutableStateOf(false) }
     val faint = LocalPalette.current.faint
     Row(
@@ -101,7 +103,7 @@ private fun SortingLine(sorting: Sorting, onSort: (Category?) -> Unit) {
         Glyph(Icons.Down, null, Modifier.size(16.dp), faint)
     }
     if (choosing) {
-        val choices = Category.entries.map { it to stringResource(it.title) } + (null to stringResource(R.string.sort_automatically))
+        val choices = (listOf(Category.PRIMARY) + categories).map { it to stringResource(it.title) } + (null to stringResource(R.string.sort_automatically))
         ChooseOne(stringResource(R.string.always_put_in), sorting.sender, choices, sorting.rule, onClose = { choosing = false }) {
             choosing = false
             onSort(it)

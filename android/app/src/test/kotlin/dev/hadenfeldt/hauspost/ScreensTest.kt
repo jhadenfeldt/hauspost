@@ -373,6 +373,18 @@ class ScreensTest {
 
     @Test fun accountPage() = show("account", dark = false) { AccountScreen(studio, {}, {}, {}) }
 
+    @Test fun turningOffACategory() {
+        var categories by mutableStateOf(listOf(Category.UPDATES, Category.PROMOTIONS))
+        compose.setContent {
+            HauspostTheme(true) {
+                SettingsScreen(Swipes(), Delivery.Regular, inbox.accounts, {}, {}, {}, {}, {}, categories, { c, on -> categories = if (on) categories + c else categories - c })
+            }
+        }
+        compose.onNodeWithText("Promotions").performClick()
+        compose.waitForIdle()
+        assertEquals(listOf(Category.UPDATES), categories)
+    }
+
     @Test fun choosingASwipe() {
         var swipes by mutableStateOf(Swipes())
         compose.setContent { HauspostTheme(true) { SettingsScreen(swipes, Delivery.Regular, inbox.accounts, {}, { swipes = it }, {}, {}, {}) } }

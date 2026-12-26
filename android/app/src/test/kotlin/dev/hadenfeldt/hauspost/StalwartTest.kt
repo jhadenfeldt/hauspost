@@ -261,6 +261,12 @@ class StalwartTest {
         model.undo(toast)
         model.until("back") { it.groups[Category.UPDATES] == 2 }
 
+        // Without Updates, its mail is in Primary.
+        model.showCategory(Category.UPDATES, false)
+        model.until("off") { it.categories == listOf(Category.PROMOTIONS) && it.new.size == 3 && Category.UPDATES !in it.groups }
+        model.showCategory(Category.UPDATES, true)
+        model.until("on again") { it.new.size == 1 && it.groups[Category.UPDATES] == 2 }
+
         // Always put a sender in Primary, and leave it to the app again.
         model.showGroup(Category.PROMOTIONS)
         val spring = model.until("promotions") { it.grouped.size == 1 }.grouped.single()

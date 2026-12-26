@@ -490,6 +490,7 @@ fn an_update_keeps_accounts_and_mail() {
     keeps_accounts_and_mail("0.1.0", include_str!("version-0.1.0.sql"), 0);
     keeps_accounts_and_mail("0.2.0", include_str!("version-0.2.0.sql"), 1);
     keeps_accounts_and_mail("0.3.0", include_str!("version-0.3.0.sql"), 1);
+    keeps_accounts_and_mail("0.4.0", include_str!("version-0.4.0.sql"), 1);
 }
 
 fn stored_by(version: &str, database: &str) -> std::path::PathBuf {
@@ -573,6 +574,18 @@ fn new_mail_is_in_three_groups() {
     assert_eq!(show(None), ["t4 t3 t2 t1", "", "t9", "t6"]);
     assert_eq!((engine.sorting(a, "t3").unwrap(), engine.new_count(None).unwrap()), (None, 4));
     engine.set_sorting(a, true).unwrap();
+
+    // One group off, in every account.
+    engine.show_category(Category::Promotions, false).unwrap();
+    assert_eq!(engine.categories().unwrap(), [Category::Updates]);
+    assert_eq!(show(None), ["t9 t4 t3 t1", "t2", "", "t6"]);
+    assert_eq!(engine.sorting(a, "t3").unwrap().unwrap().category, Category::Primary);
+    engine.show_category(Category::Updates, false).unwrap();
+    assert_eq!(show(None), ["t9 t4 t3 t2 t1", "", "", "t6"]);
+    assert_eq!(engine.sorting(a, "t3").unwrap(), None); // nothing to choose from
+    for group in [Category::Updates, Category::Promotions] {
+        engine.show_category(group, true).unwrap();
+    }
 
     // Marking New as read leaves the other groups alone.
     engine.mark_all_seen(None).unwrap();

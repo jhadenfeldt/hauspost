@@ -62,7 +62,7 @@ PRAGMA user_version = 1;
 ";
 
 /// Steps from each released version to the next. Never change one that has been released.
-const MIGRATIONS: [&str; 3] = ["
+const MIGRATIONS: [&str; 4] = ["
 ALTER TABLE email ADD COLUMN possible_spam INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE body ADD COLUMN envelope TEXT; -- null for messages downloaded before this version
 CREATE TABLE identity (
@@ -112,6 +112,11 @@ CREATE TABLE sender_rule ( -- what the user chose
     category INTEGER NOT NULL
 ) WITHOUT ROWID;
 PRAGMA user_version = 4;
+", "
+-- Which group mail of each group appears in: Primary, for one that the user turned off.
+CREATE TABLE shown_category (category INTEGER PRIMARY KEY, shown_as INTEGER NOT NULL);
+INSERT INTO shown_category VALUES (0, 0), (1, 1), (2, 2);
+PRAGMA user_version = 5;
 "];
 
 #[derive(Debug, Clone, PartialEq)]
@@ -340,6 +345,19 @@ impl Store {
         Ok(())
     }
 
+    /// The groups that are kept apart from Primary.
+    pub fn categories(&self) -> Result<Vec<Category>> {
+        let mut q = self.0.prepare_cached("SELECT category FROM shown_category WHERE shown_as > 0 ORDER BY category")?;
+        let rows = q.query_map([], |r| Ok(category(r.get(0)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn show_category(&self, category: Category, on: bool) -> Result<()> {
+        let shown_as = if on { category as i64 } else { 0 };
+        self.0.execute("UPDATE shown_category SET shown_as = ? WHERE category = ?", params![shown_as, category as i64])?;
+        Ok(())
+    }
+
     /// Says where mail from an address belongs, or with `None` leaves that to the other rules.
     pub fn set_rule(&self, address: &str, category: Option<Category>) -> Result<()> {
         match category {
@@ -349,12 +367,12 @@ impl Store {
         Ok(())
     }
 
-    /// `None` when the account is not sorted, or when nobody else wrote in the conversation.
+    /// `None` when the account is not sorted, when every group is off, or when nobody else wrote in the conversation.
     pub fn sorting(&self, account: i64, thread: &str) -> Result<Option<Sorting>> {
         let mut q = self.0.prepare_cached(&format!(
             "SELECT {}, from_address, (SELECT category FROM sender_rule WHERE address = from_address)
              FROM email WHERE account = ?1 AND thread = ?2 AND {IN_INBOX} AND from_address <> ''
-                 AND (SELECT sorting FROM account WHERE id = ?1)
+                 AND (SELECT sorting FROM account WHERE id = ?1) AND EXISTS (SELECT 1 FROM shown_category WHERE shown_as > 0)
                  AND NOT EXISTS (SELECT 1 FROM identity i WHERE i.account = ?1 AND i.email = from_address COLLATE NOCASE)
              ORDER BY received_at DESC, id LIMIT 1",
             thread_category()
@@ -818,12 +836,12 @@ impl Store {
 }
 
 /// The group of one message `e`: what the user chose for the sender, then Primary for people and
-/// conversations they have written to, then what the message says.
-const CATEGORY: &str = "CASE WHEN (SELECT sorting FROM account WHERE id = e.account) THEN coalesce(
+/// conversations they have written to, then what the message says. Primary, if that group is off.
+const CATEGORY: &str = "CASE WHEN (SELECT sorting FROM account WHERE id = e.account) THEN (SELECT shown_as FROM shown_category WHERE category = coalesce(
     (SELECT category FROM sender_rule WHERE address = e.from_address),
     CASE WHEN EXISTS (SELECT 1 FROM written_to w WHERE w.address = e.from_address)
         OR EXISTS (SELECT 1 FROM written_in w WHERE w.account = e.account AND w.thread = e.thread) THEN 0 END,
-    e.category, 0) ELSE 0 END";
+    e.category, 0)) ELSE 0 END";
 
 /// The group of the conversation of `email`: that of its most important message in the inbox.
 fn thread_category() -> String {

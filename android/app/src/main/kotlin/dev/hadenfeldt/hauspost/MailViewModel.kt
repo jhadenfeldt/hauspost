@@ -69,6 +69,8 @@ data class UiState(
     /** What is chosen on the Notifications screen, while that is open. */
     val delivery: Delivery? = null,
     val onlyPrimary: Boolean = true,
+    /** The groups that are kept apart from Primary. */
+    val categories: List<Category> = listOf(Category.UPDATES, Category.PROMOTIONS),
     val swipes: Swipes = Swipes(),
     val showSettings: Boolean = false,
     /** The text on the page of the log, while that is open. */
@@ -191,6 +193,7 @@ class MailViewModel(
             val shown = tab.takeIf { id -> accounts.any { it.id == id } }
             _state.value.copy(
                 accounts = accounts,
+                categories = mail.categories(),
                 tab = shown,
                 counts = (accounts.map { it.id } + null).associateWith { mail.newCount(it).toInt() },
                 new = mail.inbox(shown, false, 0u, 1000u),
@@ -214,6 +217,7 @@ class MailViewModel(
             now.copy(
                 ready = true,
                 accounts = inbox.accounts,
+                categories = inbox.categories,
                 counts = inbox.counts,
                 senders = inbox.senders,
                 drafts = inbox.drafts,
@@ -395,6 +399,13 @@ class MailViewModel(
     fun choose(swipes: Swipes) {
         swipes.save(getApplication())
         _state.update { it.copy(swipes = swipes) }
+    }
+
+    fun showCategory(category: Category, on: Boolean) {
+        viewModelScope.launch {
+            withContext(io) { mail.showCategory(category, on) }
+            reload()
+        }
     }
 
     fun showLog(show: Boolean) {

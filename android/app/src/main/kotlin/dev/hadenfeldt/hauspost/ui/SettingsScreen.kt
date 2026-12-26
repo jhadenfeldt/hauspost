@@ -44,6 +44,7 @@ import dev.hadenfeldt.hauspost.R
 import dev.hadenfeldt.hauspost.Swipe
 import dev.hadenfeldt.hauspost.Swipes
 import uniffi.hauspost.Account
+import uniffi.hauspost.Category
 
 @Composable
 fun SettingsScreen(
@@ -55,6 +56,8 @@ fun SettingsScreen(
     onNotifications: () -> Unit,
     onAccount: (Account) -> Unit,
     onLog: () -> Unit,
+    categories: List<Category> = listOf(Category.UPDATES, Category.PROMOTIONS),
+    onCategory: (Category, Boolean) -> Unit = { _, _ -> },
 ) = Column(Modifier.fillMaxSize().systemBarsPadding()) {
     /** The side being chosen: true for right. */
     var choosing by remember { mutableStateOf<Boolean?>(null) }
@@ -63,6 +66,13 @@ fun SettingsScreen(
         Heading(R.string.swipes)
         SettingRow(stringResource(R.string.swipe_right), stringResource(swipes.right.title)) { choosing = true }
         SettingRow(stringResource(R.string.swipe_left), stringResource(swipes.left.title)) { choosing = false }
+        Heading(R.string.categories)
+        Column(Modifier.padding(horizontal = 16.dp)) {
+            for ((category, title, text) in listOf(
+                Triple(Category.UPDATES, R.string.updates, R.string.updates_text), Triple(Category.PROMOTIONS, R.string.promotions, R.string.promotions_text),
+            )) SwitchRow(stringResource(title), stringResource(text), category in categories) { onCategory(category, it) }
+            Text(stringResource(R.string.categories_text), Modifier.padding(top = 4.dp), color = LocalPalette.current.faint)
+        }
         Heading(R.string.notifications)
         val how = when (delivery) {
             Delivery.Instant -> R.string.instantly
@@ -118,7 +128,7 @@ private val Swipe.title
 
 /** How one account appears in the app. */
 @Composable
-fun AccountScreen(account: Account, onBack: () -> Unit, onSave: (Account) -> Unit, onRemove: () -> Unit) {
+fun AccountScreen(account: Account, onBack: () -> Unit, onSave: (Account) -> Unit, onRemove: () -> Unit, canSort: Boolean = true) {
     var edited by remember(account.id) { mutableStateOf(account) }
     var removing by remember { mutableStateOf(false) }
     val save = { if (edited.name.isNotBlank()) onSave(edited.copy(name = edited.name.trim())) }
@@ -132,7 +142,7 @@ fun AccountScreen(account: Account, onBack: () -> Unit, onSave: (Account) -> Uni
             Field(R.string.name, edited.name, { edited = edited.copy(name = it) }, KeyboardOptions(imeAction = ImeAction.Done))
             ColorChoice(edited.color.toInt()) { edited = edited.copy(color = it.toUByte()) }
             SwitchRow(stringResource(R.string.show_in_all), stringResource(R.string.show_in_all_text), edited.inUnified) { edited = edited.copy(inUnified = it) }
-            SwitchRow(stringResource(R.string.sort_inbox), stringResource(R.string.sort_inbox_text), edited.sorting) { edited = edited.copy(sorting = it) }
+            if (canSort) SwitchRow(stringResource(R.string.sort_inbox), stringResource(R.string.sort_inbox_text), edited.sorting) { edited = edited.copy(sorting = it) }
             Button(save, Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled = edited.name.isNotBlank(), shape = RoundedCornerShape(8.dp)) {
                 Text(stringResource(R.string.save), fontWeight = FontWeight.SemiBold)
             }

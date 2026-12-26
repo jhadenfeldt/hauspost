@@ -119,7 +119,7 @@
     <string name="show_in_all">Show in All</string>
     <string name="show_in_all_text">Include this mail in the combined list</string>
     <string name="sort_inbox">Sort new mail</string>
-    <string name="sort_inbox_text">Keeps receipts, notices and newsletters apart, under Updates and Promotions</string>
+    <string name="sort_inbox_text">Keeps receipts, notices and newsletters apart, in the categories chosen in Settings</string>
     <string name="add_shared">Add %1$s</string>
     <string name="add_shared_text">Shared mailbox you can open</string>
     <string name="done">Done</string>
@@ -177,6 +177,10 @@
         <item quantity="other">%1$d new messages</item>
     </plurals>
 
+    <string name="categories">Categories</string>
+    <string name="updates_text">Receipts, notices and mailing lists</string>
+    <string name="promotions_text">Offers and newsletters</string>
+    <string name="categories_text">Mail of a category that is off appears with your other new mail.</string>
     <string name="help">Help</string>
     <string name="log">Log</string>
     <string name="log_text">What the app did, for finding faults</string>

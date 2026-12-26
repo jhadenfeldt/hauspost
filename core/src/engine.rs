@@ -80,6 +80,16 @@ impl Engine {
         self.store().set_sorting(account, on)
     }
 
+    /// The groups that are kept apart from Primary, in all accounts that are sorted.
+    pub fn categories(&self) -> Result<Vec<Category>> {
+        self.store().categories()
+    }
+
+    /// Keeps a group apart or not. When not, its mail is in Primary. Nothing is forgotten.
+    pub fn show_category(&self, category: Category, on: bool) -> Result<()> {
+        self.store().show_category(category, on)
+    }
+
     /// Always puts mail from an address in one group, also what is here already. `None` ends that.
     pub fn sort_sender(&self, address: &str, category: Option<Category>) -> Result<()> {
         self.store().set_rule(address, category)

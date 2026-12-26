@@ -109,7 +109,7 @@ fun HauspostApp(model: MailViewModel) {
                         onNotSpam = { model.markNotSpam(open.account, open.thread) },
                         onArchive = { model.archive(open.account, open.thread) },
                         onDelete = { model.delete(open.account, open.thread) },
-                        onSort = model::sortSender,
+                        onSort = model::sortSender, state.categories,
                     )
                 }
                 spam != null -> {
@@ -119,7 +119,7 @@ fun HauspostApp(model: MailViewModel) {
                 state.accounts.any { it.id == state.editing } -> {
                     val account = state.accounts.first { it.id == state.editing }
                     BackHandler { model.editAccount(null) }
-                    AccountScreen(account, onBack = { model.editAccount(null) }, model::saveAccount, onRemove = { model.removeAccount(account.id) })
+                    AccountScreen(account, onBack = { model.editAccount(null) }, model::saveAccount, onRemove = { model.removeAccount(account.id) }, canSort = state.categories.isNotEmpty())
                 }
                 state.delivery != null -> {
                     BackHandler { model.showNotifications(false) }
@@ -134,7 +134,7 @@ fun HauspostApp(model: MailViewModel) {
                     SettingsScreen(
                         state.swipes, Delivery.of(LocalContext.current), state.accounts, onBack = { model.showSettings(false) },
                         onSwipes = model::choose, onNotifications = { model.showNotifications(true) }, onAccount = { model.editAccount(it.id) },
-                        onLog = { model.showLog(true) },
+                        onLog = { model.showLog(true) }, state.categories, model::showCategory,
                     )
                 }
                 state.showDrafts -> {
@@ -184,7 +184,7 @@ private fun Notifications(state: UiState, model: MailViewModel) {
     @SuppressLint("BatteryLife") // the user has chosen a connection that stays open
     fun unrestrict() = context.startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, "package:${context.packageName}".toUri()))
     NotificationsScreen(
-        state.delivery ?: return, state.accounts, allowed, unrestricted, state.onlyPrimary,
+        state.delivery ?: return, if (state.categories.isEmpty()) state.accounts.map { it.copy(sorting = false) } else state.accounts, allowed, unrestricted, state.onlyPrimary,
         onBack = { model.showNotifications(false) },
         onChoose = {
             model.choose(it)

@@ -451,6 +451,16 @@ impl Mail {
         Ok(self.engine.set_sorting(account, on)?)
     }
 
+    /// The groups that are kept apart from Primary.
+    pub fn categories(&self) -> Result<Vec<Category>> {
+        Ok(self.engine.categories()?.into_iter().map(Into::into).collect())
+    }
+
+    /// Keeps a group apart or not. When not, its mail is in Primary.
+    pub fn show_category(&self, category: Category, on: bool) -> Result<()> {
+        Ok(self.engine.show_category(category.into(), on)?)
+    }
+
     /// Always puts mail from an address in one group. Null leaves it to the app again.
     pub fn sort_sender(&self, address: String, category: Option<Category>) -> Result<()> {
         Ok(self.engine.sort_sender(&address, category.map(Into::into))?)
