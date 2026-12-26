@@ -165,7 +165,7 @@ fun HauspostApp(model: MailViewModel) {
                 fun and(act: () -> Unit) = { model.closePeek(); act() }
                 PeekCard(
                     peek, account, model::closePeek, onOpen = { model.open(row) },
-                    onReply = and { model.replyTo(row.account, row.thread, all = false) }.takeIf { state.senders.isNotEmpty() && peek.message != null },
+                    onReply = and { model.replyTo(row.account, row.thread, all = false) }.takeIf { state.senders.isNotEmpty() },
                     onArchive = and { model.archive(row.account, row.thread) }, onRead = and { model.markSeen(row, !peek.seen) },
                     onPriority = { model.closePeek(); model.choosePriority(row.account, row.thread, it) },
                 )

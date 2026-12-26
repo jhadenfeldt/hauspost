@@ -8,6 +8,8 @@ import android.view.ViewGroup
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -15,16 +17,20 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import dev.hadenfeldt.hauspost.R
+import kotlinx.coroutines.delay
 
 private val REMOTE = Regex("(src|background)\\s*=\\s*[\"']?https?:|url\\(\\s*[\"']?https?:", RegexOption.IGNORE_CASE)
 
@@ -47,13 +53,17 @@ fun HtmlBody(html: String) {
     val palette = LocalPalette.current
     var images by rememberSaveable { mutableStateOf(false) }
     var dark by rememberSaveable { mutableStateOf(false) }
+    // An empty white panel would flash before the page is drawn. The delay is for a page that never says it is ready.
+    var drawn by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { delay(1000); drawn = true }
+    val alpha by animateFloatAsState(if (drawn) 1f else 0f, tween(150))
     Column {
         Row {
             if (!images && REMOTE.containsMatchIn(html)) TextButton({ images = true }) { Text(stringResource(R.string.show_images)) }
             if (palette.dark) TextButton({ dark = !dark }) { Text(stringResource(if (dark) R.string.lighten else R.string.darken)) }
         }
         AndroidView(
-            factory = ::mailView,
+            factory = { context -> mailView(context) { drawn = true } },
             update = { view ->
                 val page = htmlPage(html, images, dark)
                 if (view.tag != page) {
@@ -63,13 +73,13 @@ fun HtmlBody(html: String) {
                 }
             },
             onRelease = WebView::destroy,
-            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)),
+            modifier = Modifier.fillMaxWidth().graphicsLayer { this.alpha = alpha }.clip(RoundedCornerShape(10.dp)),
         )
     }
 }
 
 @SuppressLint("SetJavaScriptEnabled") // it is turned off
-private fun mailView(context: android.content.Context) = WebView(context).apply {
+private fun mailView(context: android.content.Context, onDrawn: () -> Unit) = WebView(context).apply {
     layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
     setBackgroundColor(Color.WHITE)
     settings.javaScriptEnabled = false
@@ -77,6 +87,8 @@ private fun mailView(context: android.content.Context) = WebView(context).apply 
     settings.allowFileAccess = false
     settings.allowContentAccess = false
     webViewClient = object : WebViewClient() {
+        override fun onPageCommitVisible(view: WebView, url: String?) = onDrawn()
+
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
             // Links open in the browser, and only when tapped. The message itself never navigates.
             if (request.hasGesture() && request.url.scheme?.lowercase() in setOf("http", "https", "mailto")) {

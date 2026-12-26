@@ -123,12 +123,12 @@ fun InboxScreen(
                         Text(stringResource(R.string.sorting_mail), Modifier.padding(horizontal = 16.dp, vertical = 8.dp), palette.faint, fontSize = 13.sp)
                     }
                     if (state.new.isEmpty()) {
-                        item("nothing") {
+                        // The switch above already says that a page has nothing new. Only an empty screen needs words.
+                        if (state.halves == null || state.seen.isEmpty() && state.groups.isEmpty()) item("nothing") {
                             Row(Modifier.heightIn(min = 52.dp).padding(horizontal = 16.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
                                 Glyph(Icons.Check, null, tint = palette.faint)
                                 val nothing = when {
-                                    state.halves != null && state.seen.isEmpty() && state.groups.isEmpty() && state.halves.run { priority + other } == 0 -> R.string.empty_inbox
-                                    state.halves != null -> if (state.other) R.string.nothing_new_in_other else R.string.nothing_new_in_priority
+                                    state.halves != null -> if (state.halves.run { priority + other } == 0) R.string.empty_inbox else R.string.nothing_new
                                     state.groups.isNotEmpty() -> R.string.nothing_new_in_primary
                                     state.seen.isEmpty() -> R.string.empty_inbox
                                     else -> R.string.nothing_new

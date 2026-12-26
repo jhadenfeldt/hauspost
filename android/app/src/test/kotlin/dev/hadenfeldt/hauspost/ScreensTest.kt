@@ -11,6 +11,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.junit4.v2.createComposeRule
@@ -280,6 +281,8 @@ class ScreensTest {
 
     @Test fun nothingInPriority() = show("priority-nothing") { Inbox(halves.copy(new = emptyList(), halves = Halves(0, 6), counts = emptyMap())) }
 
+    @Test fun priorityEmpty() = show("priority-empty") { Inbox(halves.copy(new = emptyList(), seen = emptyList(), groups = emptyMap(), halves = Halves(0, 6), counts = emptyMap())) }
+
     @Test
     @Config(qualifiers = "w390dp-h844dp-xhdpi", fontScale = 1.6f)
     fun priorityWithLargeText() = show("priority-large-text") { Inbox(halves) }
@@ -316,6 +319,20 @@ class ScreensTest {
     @Test
     @Config(qualifiers = "w390dp-h844dp-xhdpi", fontScale = 1.6f)
     fun peekWithLargeText() = card("peek-large-text", peek = peek.copy(message = peek.message!!.copy(text = "A long line about the cabin. ".repeat(80))))
+
+    @Test fun peekLoading() = card("peek-loading", peek = peek.copy(message = null, loading = true))
+
+    @Test fun peekKeepsItsSizeWhileLoading() {
+        var now by mutableStateOf(peek.copy(message = null, loading = true, priority = null))
+        compose.setContent { HauspostTheme { Peeking(now) } }
+        fun place() = compose.onNode(isDialog()).fetchSemanticsNode().size to compose.onNodeWithContentDescription("Archive").getUnclippedBoundsInRoot().top
+        val before = place()
+        for (next in listOf(peek.copy(message = peek.message!!.copy(loaded = false), loading = true), peek, peek.copy(message = peek.message!!.copy(text = "Long. ".repeat(900))))) {
+            now = next
+            compose.waitForIdle()
+            assertEquals(before, place())
+        }
+    }
 
     @Test fun peekActions() {
         val did = mutableListOf<String>()

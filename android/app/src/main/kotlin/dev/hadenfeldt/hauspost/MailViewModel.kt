@@ -227,6 +227,7 @@ class MailViewModel(
     private val writing = Mutex()
     private var autosave: Job? = null
     private var lookup: Job? = null
+    private var peeking: Job? = null
     private var signingIn: Job? = null
 
     private val priority by lazy { openPriority(mail) }
@@ -397,25 +398,35 @@ class MailViewModel(
 
     /** Shows a conversation without marking it as read. */
     fun peek(row: InboxRow, seen: Boolean) {
-        _state.update { it.copy(peek = Peek(row, seen)) }
-        fun update(change: (Peek) -> Peek) = _state.update { now -> if (now.peek?.row == row) now.copy(peek = change(now.peek)) else now }
-        suspend fun read() {
-            val (message, priority) = withContext(io) { mail.conversation(row.account, row.thread, false).lastOrNull() to mail.priority(row.account, row.thread) }
-            update { it.copy(message = message, priority = priority.takeIf { _ -> _state.value.priority.ready }) }
-        }
-        viewModelScope.launch {
+        peeking?.cancel()
+        peeking = viewModelScope.launch {
+            var peek = Peek(row, seen)
+            fun show() = _state.update { it.copy(peek = peek) }
+            suspend fun read() {
+                val (message, priority) = withContext(io) { mail.conversation(row.account, row.thread, false).lastOrNull() to mail.priority(row.account, row.thread) }
+                peek = peek.copy(message = message, priority = priority.takeIf { _state.value.priority.ready })
+            }
+            // What is stored is there in a moment, so the card opens with it. If a sync is in the way, it opens without.
+            val late = launch { delay(150); show() }
             try {
                 read()
+                late.cancel()
+                show()
                 withContext(io) { mail.loadConversation(row.account, row.thread) }
                 read()
             } catch (_: MailException) {
                 // What is stored stays on screen. The sync reports the problem.
             }
-            update { it.copy(loading = false) }
+            late.cancel()
+            peek = peek.copy(loading = false)
+            show()
         }
     }
 
-    fun closePeek() = _state.update { it.copy(peek = null) }
+    fun closePeek() {
+        peeking?.cancel()
+        _state.update { it.copy(peek = null) }
+    }
 
     // ---- Unsubscribing ----
 
@@ -744,6 +755,7 @@ class MailViewModel(
 
     private fun open(account: Long, thread: String, subject: String) {
         val spam = _state.value.spam != null
+        peeking?.cancel()
         _state.update { it.copy(open = OpenConversation(account, thread, subject, spam), peek = null, toast = null) }
         if (!spam) act(account) { mail.markSeen(account, thread, true) }
         viewModelScope.launch {

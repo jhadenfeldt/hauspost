@@ -192,8 +192,6 @@
     <string name="move_to_other">Move to Other</string>
     <string name="moved_to_priority">Moved to Priority</string>
     <string name="moved_to_other">Moved to Other</string>
-    <string name="nothing_new_in_priority">Nothing new in Priority</string>
-    <string name="nothing_new_in_other">Nothing new in Other</string>
     <string name="sorting_mail">Sorting your mail…</string>
     <string name="priority_about">Keeps mail that matters to you apart from the rest. A small language model on this phone decides, so no mail leaves it. It is downloaded once from huggingface.co. Keep the app open meanwhile.</string>
     <string name="priority_on">New mail is sorted into Priority and Other, on this phone. When something is in the wrong place, press and hold it to move it. Similar mail in the same account then follows.\n\nYou can turn this off for an account on its page.</string>

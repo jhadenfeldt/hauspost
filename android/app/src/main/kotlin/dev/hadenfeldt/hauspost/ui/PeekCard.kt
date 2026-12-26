@@ -5,6 +5,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -34,7 +35,7 @@ import dev.hadenfeldt.hauspost.Peek
 import dev.hadenfeldt.hauspost.R
 import uniffi.hauspost.Account
 
-/** The newest message of a conversation, over the inbox. It stays unread. */
+/** The newest message of a conversation, over the inbox. It stays unread. The size is always the same, so that nothing moves while it loads. */
 @Composable
 fun PeekCard(
     peek: Peek, account: Account, onClose: () -> Unit, onOpen: () -> Unit,
@@ -44,8 +45,8 @@ fun PeekCard(
 ) = Dialog(onClose, DialogProperties(usePlatformDefaultWidth = false)) {
     val palette = LocalPalette.current
     val row = peek.row
-    Column(Modifier.padding(16.dp).widthIn(max = 520.dp).fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(palette.background)) {
-        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(start = 18.dp, end = 18.dp, top = 18.dp, bottom = 8.dp)) {
+    Column(Modifier.padding(16.dp).widthIn(max = 520.dp).fillMaxWidth().fillMaxHeight(0.85f).clip(RoundedCornerShape(16.dp)).background(palette.background)) {
+        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 18.dp, end = 18.dp, top = 18.dp, bottom = 8.dp)) {
             Text(
                 row.subject.ifEmpty { stringResource(R.string.no_subject) }, Modifier.semantics { heading() },
                 fontSize = 18.sp, lineHeight = 24.sp, fontWeight = Strong, maxLines = 4, overflow = TextOverflow.Ellipsis,
@@ -56,7 +57,9 @@ fun PeekCard(
                     Text(stringResource(R.string.possible_spam))
                 }
             }
-            peek.message?.let { MessageView(it, account, peek.loading, spam = row.possibleSpam) }
+            val message = peek.message
+            if (message != null) MessageView(message, account, peek.loading, spam = row.possibleSpam)
+            else if (peek.loading) Text(stringResource(R.string.loading_message), Modifier.padding(vertical = 12.dp), color = palette.faint)
         }
         HorizontalDivider(color = palette.line)
         Row(Modifier.padding(4.dp)) {
