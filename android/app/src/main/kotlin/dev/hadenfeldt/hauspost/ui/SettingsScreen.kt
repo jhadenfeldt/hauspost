@@ -100,6 +100,7 @@ fun InboxSettingsScreen(
     onBack: () -> Unit,
     onSwipes: (Swipes) -> Unit,
     onCategory: (Category, Boolean) -> Unit,
+    onTrial: () -> Unit = {},
 ) = Column(Modifier.fillMaxSize().systemBarsPadding()) {
     /** The side being chosen: true for right. */
     var choosing by remember { mutableStateOf<Boolean?>(null) }
@@ -115,6 +116,7 @@ fun InboxSettingsScreen(
             )) SwitchRow(stringResource(title), stringResource(text), category in categories) { onCategory(category, it) }
             Text(stringResource(R.string.categories_text), Modifier.padding(top = 4.dp), color = LocalPalette.current.faint)
         }
+        SettingRow(stringResource(R.string.priority_trial), stringResource(R.string.priority_trial_text), onClick = onTrial)
     }
     choosing?.let { right ->
         val title = stringResource(if (right) R.string.swipe_right else R.string.swipe_left)

@@ -4,7 +4,7 @@
 use hauspost_core as core;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 uniffi::setup_scaffolding!();
 
@@ -295,6 +295,121 @@ impl SignIn {
             personal: a.personal,
         };
         self.backend.accounts().iter().map(found).collect()
+    }
+}
+
+/// A trial of telling what matters from the rest, on the phone. It shows how it would sort the
+/// mail that is there, and changes nothing in the inbox.
+#[derive(uniffi::Object)]
+pub struct Trial {
+    mail: Arc<Mail>,
+    folder: std::path::PathBuf,
+    model: Mutex<Option<core::priority::Priority>>,
+}
+
+#[derive(uniffi::Record)]
+pub struct TrialRow {
+    pub row: InboxRow,
+    pub priority: bool,
+    /// The user decided it.
+    pub chosen: bool,
+}
+
+/// What one run took.
+#[derive(uniffi::Record)]
+pub struct TrialRun {
+    pub rows: Vec<TrialRow>,
+    /// Milliseconds.
+    pub opening: u32,
+    pub sorting: u32,
+}
+
+fn no_model(e: std::io::Error) -> MailError {
+    MailError::Other { detail: e.to_string() }
+}
+
+#[uniffi::export]
+impl Trial {
+    #[uniffi::constructor]
+    pub fn new(mail: Arc<Mail>, folder: String) -> Arc<Self> {
+        Arc::new(Self { mail, folder: folder.into(), model: Mutex::default() })
+    }
+
+    /// In bytes.
+    pub fn size(&self) -> u64 {
+        core::priority::DOWNLOAD_SIZE
+    }
+
+    pub fn downloaded(&self) -> u64 {
+        core::priority::downloaded(&self.folder)
+    }
+
+    /// Uses the network, for as long as it takes.
+    pub fn download(&self) -> Result<()> {
+        Ok(core::priority::download(&self.folder)?)
+    }
+
+    /// Also forgets what it learned.
+    pub fn remove(&self) -> Result<()> {
+        self.unload();
+        core::priority::remove(&self.folder).map_err(no_model)
+    }
+
+    /// Gives back the memory. It opens again when needed.
+    pub fn unload(&self) {
+        *self.open_model() = None;
+    }
+
+    /// Sorts the newest mail of Primary, up to `limit` conversations. What was read before is quick.
+    pub fn sort(&self, limit: u32) -> Result<TrialRun> {
+        let mut rows = self.mail.engine.inbox(None, core::Section::New, 0, limit)?;
+        rows.extend(self.mail.engine.inbox(None, core::Section::Seen, 0, limit - rows.len() as u32)?);
+        let mail = rows.iter().map(|r| self.message(r)).collect::<Result<Vec<_>>>()?;
+        let mut model = self.open_model();
+        let start = Instant::now();
+        let opened = match &mut *model {
+            Some(opened) => opened,
+            none => none.insert(core::priority::Priority::open(&self.folder).map_err(no_model)?),
+        };
+        let opening = start.elapsed().as_millis() as u32;
+        let start = Instant::now();
+        let sorted = opened.sort(&mail).map_err(no_model)?;
+        let row = |(r, s): (core::InboxRow, core::priority::Sorted)| TrialRow { row: r.into(), priority: s.priority, chosen: s.chosen };
+        let sorting = start.elapsed().as_millis() as u32;
+        core::log::write(&format!("priority: {} conversations, opened in {opening} ms, sorted in {sorting} ms", mail.len()));
+        Ok(TrialRun { rows: rows.into_iter().zip(sorted).map(row).collect(), opening, sorting })
+    }
+
+    /// Learns where the user wants a conversation.
+    pub fn choose(&self, account: i64, thread: String, priority: bool) -> Result<()> {
+        let mut shown = Vec::new();
+        for section in [core::Section::New, core::Section::Seen] {
+            shown.extend(self.mail.engine.inbox([account], section, 0, 1000)?);
+        }
+        // Archived or read elsewhere in the meantime: nothing to learn.
+        let Some(row) = shown.iter().find(|r| r.thread == thread) else { return Ok(()) };
+        let message = self.message(row)?;
+        match &mut *self.open_model() {
+            Some(model) => model.choose(&message, priority).map_err(no_model),
+            None => Ok(()),
+        }
+    }
+}
+
+impl Trial {
+    fn open_model(&self) -> std::sync::MutexGuard<'_, Option<core::priority::Priority>> {
+        self.model.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn message(&self, r: &core::InboxRow) -> Result<core::priority::Mail> {
+        Ok(core::priority::Mail {
+            account: r.account,
+            thread: r.thread.clone(),
+            sender: if r.from_name.is_empty() { r.from_address.clone() } else { r.from_name.clone() },
+            subject: r.subject.clone(),
+            preview: r.preview.clone(),
+            known: self.mail.engine.has_written_to(&r.from_address)?,
+        })
     }
 }
 

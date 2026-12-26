@@ -65,6 +65,7 @@ import dev.hadenfeldt.hauspost.Move
 import dev.hadenfeldt.hauspost.Notifier
 import dev.hadenfeldt.hauspost.R
 import dev.hadenfeldt.hauspost.Toast
+import dev.hadenfeldt.hauspost.TrialState
 import dev.hadenfeldt.hauspost.UiState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -129,9 +130,13 @@ fun HauspostApp(model: MailViewModel) {
                     BackHandler { model.showLog(false) }
                     LogScreen(state.log.orEmpty(), onBack = { model.showLog(false) }, model::shareLog, model::clearLog)
                 }
+                state.trial != null -> {
+                    BackHandler { model.showTrial(false) }
+                    TrialScreen(state.trial ?: TrialState(), state.accounts, onBack = { model.showTrial(false) }, model::downloadModel, model::removeModel, model::choosePriority)
+                }
                 state.showInboxSettings -> {
                     BackHandler { model.showInboxSettings(false) }
-                    InboxSettingsScreen(state.swipes, state.categories, onBack = { model.showInboxSettings(false) }, model::choose, model::showCategory)
+                    InboxSettingsScreen(state.swipes, state.categories, onBack = { model.showInboxSettings(false) }, model::choose, model::showCategory, onTrial = { model.showTrial(true) })
                 }
                 state.showSettings -> {
                     BackHandler { model.showSettings(false) }

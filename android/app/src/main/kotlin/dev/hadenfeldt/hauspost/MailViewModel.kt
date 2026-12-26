@@ -1,6 +1,7 @@
 package dev.hadenfeldt.hauspost
 
 import android.app.Application
+import android.os.Debug
 import android.content.Context
 import android.text.format.DateFormat
 import androidx.compose.runtime.getValue
@@ -34,6 +35,8 @@ import uniffi.hauspost.Sender
 import uniffi.hauspost.SignIn
 import uniffi.hauspost.Sorting
 import uniffi.hauspost.Undo
+import uniffi.hauspost.Trial
+import uniffi.hauspost.TrialRun
 import uniffi.hauspost.findServer
 import uniffi.hauspost.signIn
 import java.util.Date
@@ -75,6 +78,8 @@ data class UiState(
     val offerContacts: Boolean = false,
     val showSettings: Boolean = false,
     val showInboxSettings: Boolean = false,
+    /** Null while that page is closed. */
+    val trial: TrialState? = null,
     /** The text on the page of the log, while that is open. */
     val log: String? = null,
     /** The account whose page is open. */
@@ -103,6 +108,25 @@ sealed interface Toast {
 }
 
 enum class Move { Archived, Deleted, Spam, NotSpam }
+
+/** The page that tries out sorting mail into Priority and Other. */
+data class TrialState(
+    /** Of the model, in bytes. */
+    val size: Long = 0,
+    val downloaded: Long = 0,
+    val downloading: Boolean = false,
+    val sortingNow: Boolean = false,
+    val priority: List<InboxRow> = emptyList(),
+    val other: List<InboxRow> = emptyList(),
+    /** How many conversations were read, and what that took: milliseconds and bytes. */
+    val read: Int = 0,
+    val sorting: Int = 0,
+    val opening: Int = 0,
+    val memory: Long = 0,
+    val error: MailException? = null,
+) {
+    val ready get() = size > 0 && downloaded == size
+}
 
 /** The message on the compose screen. */
 data class Composing(
@@ -235,6 +259,98 @@ class MailViewModel(
                 seen = if (now.tabs == tabs) inbox.seen else now.seen,
                 open = if (current != null && conversation != null) current.copy(messages = conversation.messages, sorting = conversation.sorting) else now.open,
             )
+        }
+    }
+
+    // ---- Trial of Priority ----
+
+    private val trial by lazy { Trial(mail, getApplication<Application>().noBackupFilesDir.resolve("priority").path) }
+    private var trying: Job? = null
+    private var downloading: Job? = null
+
+    private fun updateTrial(change: (TrialState) -> TrialState) = _state.update { it.copy(trial = it.trial?.let(change)) }
+
+    fun showTrial(show: Boolean) {
+        trying?.cancel()
+        _state.update { it.copy(trial = if (show) TrialState(downloading = downloading?.isActive == true) else null) }
+        if (show) tryPriority() else viewModelScope.launch { withContext(io) { trial.unload() } }
+    }
+
+    /** In small steps, so that something is on screen soon. */
+    private fun tryPriority() {
+        trying = viewModelScope.launch {
+            val (size, downloaded) = withContext(io) { trial.size().toLong() to trial.downloaded().toLong() }
+            updateTrial { it.copy(size = size, downloaded = downloaded, sortingNow = downloaded == size, error = null) }
+            if (downloaded != size) return@launch
+            val before = Debug.getNativeHeapAllocatedSize()
+            try {
+                for (limit in 10..60 step 10) {
+                    val run = withContext(io) { trial.sort(limit.toUInt()) }
+                    val used = Debug.getNativeHeapAllocatedSize() - before
+                    updateTrial {
+                        it.sorted(run).copy(read = run.rows.size, sorting = it.sorting + run.sorting.toInt(), opening = it.opening + run.opening.toInt(), memory = maxOf(it.memory, used))
+                    }
+                    if (run.rows.size < limit) break
+                }
+            } catch (e: MailException) {
+                updateTrial { it.copy(error = e) }
+            }
+            updateTrial { it.copy(sortingNow = false) }
+        }
+    }
+
+    private fun TrialState.sorted(run: TrialRun): TrialState {
+        val (priority, other) = run.rows.partition { it.priority }
+        return copy(priority = priority.map { it.row }, other = other.map { it.row })
+    }
+
+    fun downloadModel() {
+        if (downloading?.isActive == true) return
+        downloading = viewModelScope.launch {
+            updateTrial { it.copy(downloading = true, error = null) }
+            val progress = launch {
+                while (true) {
+                    val downloaded = withContext(io) { trial.downloaded().toLong() }
+                    updateTrial { it.copy(downloaded = downloaded) }
+                    delay(500)
+                }
+            }
+            val error = try {
+                withContext(io) { trial.download() }
+                null
+            } catch (e: MailException) {
+                e
+            }
+            progress.cancel()
+            updateTrial { it.copy(downloading = false, error = error) }
+            if (error == null && _state.value.trial != null) tryPriority()
+        }
+    }
+
+    fun removeModel() {
+        trying?.cancel()
+        viewModelScope.launch {
+            try {
+                withContext(io) { trial.remove() }
+                if (_state.value.trial != null) showTrial(true)
+            } catch (e: MailException) {
+                updateTrial { it.copy(error = e) }
+            }
+        }
+    }
+
+    fun choosePriority(row: InboxRow, priority: Boolean) {
+        viewModelScope.launch {
+            try {
+                trying?.join() // the steps would otherwise show an older answer
+                val run = withContext(io) {
+                    trial.choose(row.account, row.thread, priority)
+                    trial.sort(60u)
+                }
+                updateTrial { it.sorted(run) }
+            } catch (e: MailException) {
+                updateTrial { it.copy(error = e) }
+            }
         }
     }
 

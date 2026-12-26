@@ -272,6 +272,41 @@ class StalwartTest {
         return (0..<boxes.length()).map(boxes::getJSONObject).first { it.optString("role") == "inbox" }.getString("id")
     }
 
+    /** Set HAUSPOST_MODEL to a folder that has the model. See `core/src/priority`. */
+    @Test fun triesOutPriority() {
+        val files = System.getenv("HAUSPOST_MODEL").orEmpty()
+        assumeTrue(server.isNotEmpty() && files.isNotEmpty())
+        deleteAllMail()
+        receive("Kannst du bis Freitag antworten?")
+        receive("Newsletter: Angebote im Januar", "news@example.net")
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        val installed = context.noBackupFilesDir.resolve("priority").apply { mkdirs() }
+        java.io.File(files).listFiles()!!.filter { it.name != "choices.json" }.forEach { java.nio.file.Files.createSymbolicLink(installed.toPath().resolve(it.name), it.toPath()) }
+        val database = folder.root.resolve("mail.db").path
+        val mail = Mail.open(database, Memory())
+        val bob = mail.addAccount(signIn("bob@example.org", findServer("", server), "bob@example.org", "hauspost-bob-pw"), account(), "Work", 1u, true)
+        listOf(Category.UPDATES, Category.PROMOTIONS).forEach { mail.showCategory(it, false) }
+        while (mail.sync(bob)) Unit
+
+        val model = MailViewModel(context, Dispatchers.IO) { mail }
+        model.until("start") { it.ready }
+        model.showTrial(true)
+        fun TrialState.subjects() = priority.map { it.subject } to other.map { it.subject }
+        val sorted = model.until("sorted") { it.trial?.run { read == 2 && !sortingNow } == true }.trial!!
+        assertEquals(listOf("Kannst du bis Freitag antworten?") to listOf("Newsletter: Angebote im Januar"), sorted.subjects())
+        model.choosePriority(sorted.other.single(), true)
+        model.until("moved") { it.trial?.priority?.size == 2 }
+
+        // It remembers, until it is removed.
+        model.showTrial(false)
+        model.showTrial(true)
+        model.until("remembered") { it.trial?.run { read == 2 && !sortingNow && priority.size == 2 } == true }
+        assertEquals("the inbox stays as it is", 2, model.state.value.new.size)
+        model.removeModel()
+        model.until("removed") { it.trial?.run { size > 0 && downloaded == 0L } == true }
+        assertTrue(java.io.File(files).listFiles()!!.isNotEmpty())
+    }
+
     @Test fun notifiesOfNewMail() {
         assumeTrue(server.isNotEmpty())
         deleteAllMail()

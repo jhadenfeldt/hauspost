@@ -495,6 +495,11 @@ impl Engine {
         self.send_due(account, &self.remote_id(account)?, backend)
     }
 
+    /// Whether the user has written to this address before.
+    pub fn has_written_to(&self, address: &str) -> Result<bool> {
+        self.reader().has_written_to(address)
+    }
+
     /// People the user has mail from, for completing an address.
     pub fn people(&self, start: &str) -> Result<Vec<Address>> {
         let start = start.trim();

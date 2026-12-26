@@ -287,14 +287,14 @@ private fun Notice(text: String, onOpen: (() -> Unit)? = null) {
 }
 
 @Composable
-private fun Section(title: String, action: @Composable () -> Unit = {}) =
+internal fun Section(title: String, action: @Composable () -> Unit = {}) =
     Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(title, Modifier.weight(1f).semantics { heading() }, LocalPalette.current.faint, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
         action()
     }
 
 @Composable
-private fun NewRow(row: InboxRow, account: Account, showAccount: Boolean, onOpen: () -> Unit) {
+internal fun NewRow(row: InboxRow, account: Account, showAccount: Boolean, onOpen: () -> Unit) {
     val palette = LocalPalette.current
     Row(
         Modifier.fillMaxWidth().background(palette.background).clickable(onClick = onOpen).height(IntrinsicSize.Min).padding(horizontal = 16.dp, vertical = 11.dp),
@@ -344,8 +344,9 @@ fun SpamScreen(state: UiState, spam: List<InboxRow>, onBack: () -> Unit, onOpen:
     }
 }
 
+/** One line. Mail that is [new] stands out by its weight. */
 @Composable
-private fun SeenRow(row: InboxRow, account: Account, suspicious: Boolean = row.possibleSpam, onOpen: () -> Unit) {
+internal fun SeenRow(row: InboxRow, account: Account, suspicious: Boolean = row.possibleSpam, new: Boolean = false, onOpen: () -> Unit) {
     val palette = LocalPalette.current
     Row(
         Modifier.fillMaxWidth().background(palette.background).clickable(onClick = onOpen).heightIn(min = 48.dp).padding(horizontal = 16.dp),
@@ -353,17 +354,17 @@ private fun SeenRow(row: InboxRow, account: Account, suspicious: Boolean = row.p
     ) {
         AccountBar(palette.account(account.color.toInt()), Modifier.height(21.dp))
         // The same width in every row, so that the subjects line up. Large text gets more, but not all of it.
-        Line(knownName(row.sender, row.address, suspicious), Modifier.width(with(LocalDensity.current) { 14.sp.toDp() * 8 }.coerceAtMost(160.dp)))
+        Line(knownName(row.sender, row.address, suspicious), Modifier.width(with(LocalDensity.current) { 14.sp.toDp() * 8 }.coerceAtMost(160.dp)), strong = new)
         if (row.possibleSpam) Glyph(Icons.Spam, stringResource(R.string.possible_spam), Modifier.size(16.dp))
-        Line(row.subject.ifEmpty { stringResource(R.string.no_subject) }, Modifier.weight(1f), faint = true)
+        Line(row.subject.ifEmpty { stringResource(R.string.no_subject) }, Modifier.weight(1f), faint = !new)
         Small(shortTime(LocalContext.current, row.receivedAt))
     }
 }
 
 @Composable
-private fun Line(text: String, modifier: Modifier = Modifier, faint: Boolean = false) = Text(
+private fun Line(text: String, modifier: Modifier = Modifier, faint: Boolean = false, strong: Boolean = false) = Text(
     text, modifier, if (faint) LocalPalette.current.faint else LocalPalette.current.ink,
-    maxLines = 1, overflow = TextOverflow.Ellipsis,
+    fontWeight = if (strong) Strong else null, maxLines = 1, overflow = TextOverflow.Ellipsis,
 )
 
 @Composable

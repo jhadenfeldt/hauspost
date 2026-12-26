@@ -6,6 +6,7 @@ rust-version = "1.98"
 publish = false
 
 [dependencies]
+aws-lc-rs = { version = "1", default-features = false }
 base64 = "0.22"
 jiff = "0.2"
 lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "rustls", "aws-lc-rs", "webpki-roots"] }
@@ -17,6 +18,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 ureq = { version = "3.6", features = ["json"] }
+unicode-normalization = "0.1"
 url = "2.5"
 webpki-roots = "1"
 
@@ -26,3 +28,7 @@ members = ["bridge"]
 [profile.release]
 strip = true
 lto = "thin"
+
+# The priority model takes many times longer without.
+[profile.dev.package.hauspost-core]
+opt-level = 2

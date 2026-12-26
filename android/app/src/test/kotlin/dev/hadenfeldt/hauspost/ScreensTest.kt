@@ -41,6 +41,7 @@ import dev.hadenfeldt.hauspost.ui.SettingsScreen
 import dev.hadenfeldt.hauspost.ui.AccountScreen
 import dev.hadenfeldt.hauspost.ui.SpamScreen
 import dev.hadenfeldt.hauspost.ui.ToastBar
+import dev.hadenfeldt.hauspost.ui.TrialScreen
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -196,6 +197,30 @@ class ScreensTest {
         tab("Studio").performClick()
         compose.waitForIdle()
         assertEquals(setOf(2L), tabs)
+    }
+
+    private val tried get() = TrialState(size = 123_000_000, downloaded = 123_000_000, read = 60, sorting = 9_100, opening = 640, memory = 41_000_000, priority = new, other = updates + seen.take(2))
+
+    @Test fun trialDark() = show("trial-dark") { TrialScreen(tried, inbox.accounts, {}, {}, {}, { _, _ -> }) }
+
+    @Test fun trialLight() = show("trial-light", dark = false) { WithContacts { TrialScreen(tried, inbox.accounts, {}, {}, {}, { _, _ -> }) } }
+
+    @Test fun trialBefore() = show("trial-before") { TrialScreen(TrialState(size = 123_000_000), inbox.accounts, {}, {}, {}, { _, _ -> }) }
+
+    @Test fun trialDownloading() = show("trial-downloading") {
+        TrialScreen(TrialState(size = 123_000_000, downloaded = 50_000_000, downloading = true), inbox.accounts, {}, {}, {}, { _, _ -> })
+    }
+
+    @Test
+    @Config(qualifiers = "w390dp-h844dp-xhdpi", fontScale = 1.6f)
+    fun trialWithLargeText() = show("trial-large-text") { TrialScreen(tried, inbox.accounts, {}, {}, {}, { _, _ -> }) }
+
+    @Test fun trialMovesMail() {
+        val moved = mutableListOf<String>()
+        compose.setContent { HauspostTheme { TrialScreen(tried.copy(priority = new.take(1), other = updates.take(1)), inbox.accounts, {}, {}, {}, { row, up -> moved += "${row.sender} $up" }) } }
+        compose.onNodeWithContentDescription("Move to Other").performClick()
+        compose.onNodeWithContentDescription("Move to Priority").performClick()
+        assertEquals(listOf("Nora Lindqvist false", "Parcel Post true"), moved)
     }
 
     @Test fun inboxLight() = show("inbox-light", dark = false) { Inbox(inbox) }

@@ -184,6 +184,18 @@
         <item quantity="other">%1$d new messages</item>
     </plurals>
 
+    <string name="priority">Priority</string>
+    <string name="other">Other</string>
+    <string name="move_to_priority">Move to Priority</string>
+    <string name="move_to_other">Move to Other</string>
+    <string name="priority_trial">Priority (trial)</string>
+    <string name="priority_trial_text">See how a model on this phone would sort your mail</string>
+    <string name="trial_about">A small language model can tell mail that matters to you from the rest. It runs on this phone, so no mail leaves it. This page only shows how it would sort. Your inbox stays as it is.\n\nThe model is downloaded once from huggingface.co. Keep the app open meanwhile.</string>
+    <string name="trial_try">Your newest mail, sorted by the model. Move what is in the wrong place, and it learns from that. Your inbox stays as it is.</string>
+    <string name="trial_download">Download the model (%1$s)</string>
+    <string name="trial_downloading">%1$s of %2$s</string>
+    <string name="trial_cost">On this phone: %1$d conversations in %2$.1f s (%3$d ms each), %4$.1f s to start, %5$s of memory</string>
+    <string name="trial_remove">Remove the model and what it learned</string>
     <string name="contacts">Contacts</string>
     <string name="contacts_text">Shows names and pictures from this phone, and suggests people</string>
     <string name="inbox_settings_text">Swiping and categories</string>

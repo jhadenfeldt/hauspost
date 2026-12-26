@@ -852,6 +852,11 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    pub fn has_written_to(&self, address: &str) -> Result<bool> {
+        let mut q = self.0.prepare_cached("SELECT EXISTS (SELECT 1 FROM written_to WHERE address = ?)")?;
+        Ok(q.query_row([address], |r| r.get(0))?)
+    }
+
     /// How many conversations with new mail are in a group.
     pub fn new_count(&self, accounts: impl IntoIterator<Item = i64>, category: Category) -> Result<u32> {
         let sql = format!("{} SELECT count(*) FROM threads WHERE position = 1 AND all_seen = 0 AND thread_category = ?2", threads());

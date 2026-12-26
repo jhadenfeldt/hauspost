@@ -9,6 +9,7 @@ mod engine;
 mod imap;
 mod jmap;
 pub mod log;
+pub mod priority;
 mod store;
 mod text;
 

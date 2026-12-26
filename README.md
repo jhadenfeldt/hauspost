@@ -20,6 +20,14 @@ from the phone's contacts, which stay on the phone. It has no attachments yet. T
 - No central service: the apps talk only to your own servers, apart from
   [finding them](#adding-an-account).
 
+## Trial: what matters, and the rest
+
+**Settings > Inbox > Priority (trial)** shows how a small language model would sort your newest mail
+into Priority and Other, and what that costs on your phone. The inbox does not use it. The model is
+[multilingual-e5-small](https://huggingface.co/intfloat/multilingual-e5-small) (MIT licence), in a
+[smaller form](https://huggingface.co/Xenova/multilingual-e5-small). It is downloaded once, when you ask
+for it, and runs on the phone. It learns from what you move, and keeps numbers for that, not the text.
+
 ## Adding an account
 
 Type your address and Hauspost finds the servers for reading and sending. JMAP is preferred, so a

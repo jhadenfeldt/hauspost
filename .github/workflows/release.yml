@@ -8,6 +8,10 @@ on:
       version:
         description: Version, for example 0.1.0
         required: true
+      trial:
+        description: Only for trying out, and not offered as the latest version
+        type: boolean
+        default: false
   push:
     tags: ["v*"]
 
@@ -82,6 +86,7 @@ jobs:
       - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
+          TRIAL: ${{ inputs.trial && '--prerelease' || '' }}
         run: |
           gh release create "v$VERSION" "hauspost-$VERSION.apk" "hauspost-$VERSION.apk.sha256" \
-            --target "$GITHUB_SHA" --title "Hauspost $VERSION" --generate-notes
+            --target "$GITHUB_SHA" --title "Hauspost $VERSION" --generate-notes $TRIAL
