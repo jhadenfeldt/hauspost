@@ -227,7 +227,15 @@ class MailViewModel(
     private val writing = Mutex()
     private var autosave: Job? = null
     private var lookup: Job? = null
+    private var signingIn: Job? = null
 
+    private val priority by lazy { openPriority(mail) }
+    private var sorting: Job? = null
+    private var sortAgain = false
+    private var unloading: Job? = null
+    private var downloading: Job? = null
+
+    // Everything above is in place before other threads use it, which can be at once. Nothing may be declared below.
     init {
         _state.update { it.copy(swipes = Swipes.of(app)) }
         viewModelScope.launch {
@@ -297,12 +305,6 @@ class MailViewModel(
     }
 
     // ---- Priority and Other ----
-
-    private val priority by lazy { openPriority(mail) }
-    private var sorting: Job? = null
-    private var sortAgain = false
-    private var unloading: Job? = null
-    private var downloading: Job? = null
 
     private fun updatePriority(change: (PriorityState) -> PriorityState) = _state.update { it.copy(priority = change(it.priority)) }
 
@@ -900,8 +902,6 @@ class MailViewModel(
     private fun stopWaiting() {
         if (_state.value.adding?.step != 3) signingIn?.cancel()
     }
-
-    private var signingIn: Job? = null
 
     fun edit(change: (AddAccount) -> AddAccount) = _state.update { it.copy(adding = it.adding?.let(change)) }
 
