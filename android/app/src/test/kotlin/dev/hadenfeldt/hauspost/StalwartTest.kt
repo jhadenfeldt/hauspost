@@ -22,6 +22,7 @@ import uniffi.hauspost.Mail
 import uniffi.hauspost.MailException
 import uniffi.hauspost.Secrets
 import uniffi.hauspost.findServer
+import uniffi.hauspost.Unsubscribe
 import uniffi.hauspost.signIn
 import java.net.HttpURLConnection
 import java.net.URI
@@ -273,38 +274,96 @@ class StalwartTest {
     }
 
     /** Set HAUSPOST_MODEL to a folder that has the model. See `core/src/priority`. */
-    @Test fun triesOutPriority() {
+    @Test fun whatMattersIsApart() {
         val files = System.getenv("HAUSPOST_MODEL").orEmpty()
         assumeTrue(server.isNotEmpty() && files.isNotEmpty())
         deleteAllMail()
         receive("Kannst du bis Freitag antworten?")
         receive("Newsletter: Angebote im Januar", "news@example.net")
         val context = ApplicationProvider.getApplicationContext<Application>()
-        val installed = context.noBackupFilesDir.resolve("priority").apply { mkdirs() }
+        val installed = App.priorityFolder(context).apply { mkdirs() }
         java.io.File(files).listFiles()!!.filter { it.name != "choices.json" }.forEach { java.nio.file.Files.createSymbolicLink(installed.toPath().resolve(it.name), it.toPath()) }
-        val database = folder.root.resolve("mail.db").path
-        val mail = Mail.open(database, Memory())
+        val mail = Mail.open(folder.root.resolve("mail.db").path, Memory())
         val bob = mail.addAccount(signIn("bob@example.org", findServer("", server), "bob@example.org", "hauspost-bob-pw"), account(), "Work", 1u, true)
         listOf(Category.UPDATES, Category.PROMOTIONS).forEach { mail.showCategory(it, false) }
         while (mail.sync(bob)) Unit
+        val asked = "Kannst du bis Freitag antworten?"
+        val news = "Newsletter: Angebote im Januar"
 
         val model = MailViewModel(context, Dispatchers.IO) { mail }
-        model.until("start") { it.ready }
-        model.showTrial(true)
-        fun TrialState.subjects() = priority.map { it.subject } to other.map { it.subject }
-        val sorted = model.until("sorted") { it.trial?.run { read == 2 && !sortingNow } == true }.trial!!
-        assertEquals(listOf("Kannst du bis Freitag antworten?") to listOf("Newsletter: Angebote im Januar"), sorted.subjects())
-        model.choosePriority(sorted.other.single(), true)
-        model.until("moved") { it.trial?.priority?.size == 2 }
+        fun shows(state: UiState, vararg subjects: String) = state.new.map { it.subject }.toSet() == subjects.toSet()
+        model.until("sorted") { shows(it, asked) && it.halves == Halves(1, 1) && it.counts[bob] == 1 && !it.priority.sorting }
+        model.showOther(true)
+        val row = model.until("the rest") { it.other && shows(it, news) }.new.single()
 
-        // It remembers, until it is removed.
-        model.showTrial(false)
-        model.showTrial(true)
-        model.until("remembered") { it.trial?.run { read == 2 && !sortingNow && priority.size == 2 } == true }
-        assertEquals("the inbox stays as it is", 2, model.state.value.new.size)
+        // A look at it leaves it unread, and offers to move it.
+        model.peek(row, seen = false)
+        val peek = model.until("preview") { it.peek?.run { !loading && message?.loaded == true } == true }.peek!!
+        assertEquals("Text of $news" to false, peek.message!!.text to peek.priority)
+        assertEquals(1, model.state.value.new.size)
+        model.closePeek()
+        model.choosePriority(row.account, row.thread, true)
+        val toast = model.until("moved") { it.new.isEmpty() && it.halves == Halves(2, 0) && it.toast != null }.toast!!
+        model.undo(toast)
+        model.until("moved back") { shows(it, news) && it.toast == null }
+
+        // Marks only this page as read. The open conversation can be moved too.
+        model.markAllSeen()
+        model.until("read") { it.halves == Halves(1, 0) && it.seen.size == 1 }
+        model.open(row)
+        model.until("open") { it.open?.priority == false && it.peek == null }
+        model.choosePriority(row.account, row.thread, true, tell = false)
+        model.until("in Priority") { it.open?.priority == true }
+        model.closeConversation()
+        model.showOther(false)
+
+        // Notifications can be only for what matters.
+        val notifier = Notifier(context, mail)
+        val manager = context.getSystemService(NotificationManager::class.java)
+        fun shown() = manager.activeNotifications.filter { "/" in it.tag }.map { it.notification.extras.getString("android.text") }.toSet()
+        receive("Können wir morgen kurz telefonieren?")
+        receive("20 % Rabatt auf alles, nur heute", "sale@example.net")
+        while (mail.sync(bob)) Unit
+        val sorter = uniffi.hauspost.Priority(mail, installed.path)
+        while (sorter.sort(20u)) Unit
+        notifier.update()
+        assertEquals(setOf("Können wir morgen kurz telefonieren?", "20 % Rabatt auf alles, nur heute"), shown())
+        Delivery.setOnlyPriority(context, true)
+        notifier.update()
+        assertEquals(setOf("Können wir morgen kurz telefonieren?"), shown())
+
+        // Off for the account, and then altogether.
+        val account = model.state.value.accounts.single()
+        model.saveAccount(account.copy(priority = false))
+        model.until("one list") { it.halves == null && it.new.size == 3 }
+        model.saveAccount(account)
+        model.until("two again") { it.halves != null }
         model.removeModel()
-        model.until("removed") { it.trial?.run { size > 0 && downloaded == 0L } == true }
+        model.until("removed") { !it.priority.ready && it.halves == null && it.new.size == 3 && it.counts[bob] == 3 }
         assertTrue(java.io.File(files).listFiles()!!.isNotEmpty())
+    }
+
+    @Test fun unsubscribes() {
+        assumeTrue(server.isNotEmpty())
+        deleteAllMail()
+        receive("Spring", "garden@example.net", """"header:List-Unsubscribe:asRaw":" <mailto:bob@example.org?subject=leave%20garden>",""")
+        val mail = Mail.open(folder.root.resolve("mail.db").path, Memory())
+        val bob = mail.addAccount(signIn("bob@example.org", findServer("", server), "bob@example.org", "hauspost-bob-pw"), account(), "Work", 1u, true)
+        while (mail.sync(bob)) Unit
+        val model = MailViewModel(ApplicationProvider.getApplicationContext(), Dispatchers.IO) { mail }
+        model.until("start") { it.ready }
+        model.showGroup(Category.PROMOTIONS)
+        model.open(model.until("newsletter") { it.grouped.size == 1 }.grouped.single())
+        val message = model.until("open") { it.open?.loading == false && it.open.messages.singleOrNull()?.loaded == true }.open!!.messages.single()
+        assertEquals(Unsubscribe.Ask("bob@example.org", null), message.unsubscribe)
+        model.unsubscribe(message.id)
+        model.until("asked") { it.open?.unsubscribing == mapOf(message.id to Unsubscribing.Asked) && it.drafts.isEmpty() }
+        val end = System.nanoTime() + 20_000_000_000
+        while (mail.inbox(emptyList(), false, 0u, 9u).none { it.subject == "leave garden" }) {
+            check(System.nanoTime() < end) { "The message to unsubscribe did not arrive" }
+            Thread.sleep(200)
+            mail.sync(bob)
+        }
     }
 
     @Test fun notifiesOfNewMail() {

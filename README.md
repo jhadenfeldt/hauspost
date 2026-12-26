@@ -20,13 +20,26 @@ from the phone's contacts, which stay on the phone. It has no attachments yet. T
 - No central service: the apps talk only to your own servers, apart from
   [finding them](#adding-an-account).
 
-## Trial: what matters, and the rest
+## Priority and Other
 
-**Settings > Inbox > Priority (trial)** shows how a small language model would sort your newest mail
-into Priority and Other, and what that costs on your phone. The inbox does not use it. The model is
+Turn it on in **Settings > Inbox**. The inbox then has two pages for new mail: Priority, for what matters
+to you, and Other. A small language model on the phone decides, so no mail leaves it. It is
 [multilingual-e5-small](https://huggingface.co/intfloat/multilingual-e5-small) (MIT licence), in a
-[smaller form](https://huggingface.co/Xenova/multilingual-e5-small). It is downloaded once, when you ask
-for it, and runs on the phone. It learns from what you move, and keeps numbers for that, not the text.
+[smaller form](https://huggingface.co/Xenova/multilingual-e5-small), and is downloaded once.
+
+- Press and hold a mail to look at it without marking it as read, and to move it to the other page.
+  Similar mail follows. What you move counts most in its own account, and only a little in the others.
+- An account can be left out on its page. All its mail is then in Priority.
+- Mail in Updates and Promotions stays there.
+- Of the unread mail in each account, the newest 200 messages of the last 30 days are sorted. Older mail is in Other.
+- For learning, the app keeps numbers that stand for a mail, not its text. Turning Priority off deletes them.
+
+## Unsubscribing
+
+Newsletters and mailing lists that say how to leave them get an **Unsubscribe** button in the open mail.
+It asks first. Then the app does what the sender offers: one request to their server, a message to their
+address, or their web page in your browser. There is no button on mail that may be spam, because an answer would
+only show that somebody reads it.
 
 ## Adding an account
 

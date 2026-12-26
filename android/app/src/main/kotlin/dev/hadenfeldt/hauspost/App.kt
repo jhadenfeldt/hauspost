@@ -1,6 +1,7 @@
 package dev.hadenfeldt.hauspost
 
 import android.app.Application
+import android.content.Context
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -9,10 +10,13 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
 import uniffi.hauspost.Mail
 import uniffi.hauspost.MailException
+import uniffi.hauspost.Priority
+import java.io.File
 
 class App : Application() {
     /** Opened on first use, which must be on a background thread. */
     val mail: Mail by lazy { Mail.open(getDatabasePath("mail.db").apply { parentFile?.mkdirs() }.path, KeystoreSecrets(this)) }
+    val priority by lazy { Priority(mail, priorityFolder(this).path) }
     val notifier by lazy { Notifier(this, mail) }
 
     /** For work that goes on when the screen that started it is gone. */
@@ -32,9 +36,21 @@ class App : Application() {
                 if (e is MailException.Offline) reached = false
             }
         }
+        sortByPriority()
         notifier.update()
         changes.tryEmit(Unit)
         return reached
+    }
+
+    /** Only the newest, because the phone may go back to sleep soon. The open app does the rest. */
+    private fun sortByPriority() {
+        try {
+            if (priority.downloaded() != priority.size() || !priority.waiting()) return
+            priority.sort(20u)
+            priority.unload()
+        } catch (e: MailException) {
+            Log.write("priority: failed in the background: ${e.javaClass.simpleName}")
+        }
     }
 
     override fun onCreate() {
@@ -45,5 +61,10 @@ class App : Application() {
     /** While the inbox is on screen, there is no need to notify of what is in it. */
     fun setVisible(visible: Boolean) {
         scope.launch { notifier.setVisible(visible) }
+    }
+
+    companion object {
+        /** Not part of backups, because it can be downloaded again. */
+        fun priorityFolder(context: Context): File = context.noBackupFilesDir.resolve("priority")
     }
 }

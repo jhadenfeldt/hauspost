@@ -1,6 +1,7 @@
 //! What the engine needs from a mail server. JMAP is the first implementation;
 //! IMAP and others can be added behind the same trait.
 
+use crate::unsubscribe::Unsubscribe;
 use crate::Result;
 use crate::text::Address;
 use serde::{Deserialize, Serialize};
@@ -96,6 +97,9 @@ pub struct Envelope {
     pub cc: Vec<Address>,
     pub message_id: Vec<String>,
     pub references: Vec<String>,
+    /// How to get no more of this mail. Missing in what earlier versions stored.
+    #[serde(default)]
+    pub unsubscribe: Option<Unsubscribe>,
 }
 
 /// A message the user has sent.

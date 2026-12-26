@@ -1,12 +1,13 @@
 //! Local storage. Holds the server's state with pending actions already applied,
 //! so the screens never wait for the network.
 
+use crate::priority::{Choice, OldChoice, Priority, Understood};
 use crate::backend::*;
 use crate::text::Address;
 use crate::{Error, Result};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 /// Stands for an archive mailbox that does not exist on the server yet.
@@ -63,7 +64,7 @@ PRAGMA user_version = 1;
 ";
 
 /// Steps from each released version to the next. Never change one that has been released.
-const MIGRATIONS: [&str; 4] = ["
+const MIGRATIONS: [&str; 5] = ["
 ALTER TABLE email ADD COLUMN possible_spam INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE body ADD COLUMN envelope TEXT; -- null for messages downloaded before this version
 CREATE TABLE identity (
@@ -118,7 +119,34 @@ PRAGMA user_version = 4;
 CREATE TABLE shown_category (category INTEGER PRIMARY KEY, shown_as INTEGER NOT NULL);
 INSERT INTO shown_category VALUES (0, 0), (1, 1), (2, 2);
 PRAGMA user_version = 5;
+", "
+-- Priority and Other. What is not in here yet counts as Other.
+CREATE TABLE meaning (
+    account INTEGER NOT NULL, email TEXT NOT NULL,
+    numbers BLOB NOT NULL,   -- what the model made of the message
+    priority INTEGER NOT NULL,
+    PRIMARY KEY (account, email),
+    FOREIGN KEY (account, email) REFERENCES email ON DELETE CASCADE
+) WITHOUT ROWID;
+CREATE TABLE priority_choice ( -- what the user chose, to learn from
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account INTEGER NOT NULL REFERENCES account ON DELETE CASCADE,
+    thread TEXT NOT NULL,
+    priority INTEGER NOT NULL,
+    known INTEGER NOT NULL,
+    numbers BLOB,            -- null until the model has read it
+    UNIQUE (account, thread)
+);
+ALTER TABLE account ADD COLUMN priority INTEGER NOT NULL DEFAULT 1;
+PRAGMA user_version = 6;
 "];
+
+/// How many choices to learn from.
+const MOST_CHOICES: u32 = 300;
+/// How much of the unread mail of each account the model reads: the newest messages, and none
+/// that is much older than the newest. An inbox can have thousands, and reading takes power.
+const MOST_READ: u32 = 200;
+const READ_DAYS: i64 = 30;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Account {
@@ -135,12 +163,17 @@ pub struct Account {
     pub in_unified: bool,
     /// Whether Updates and Promotions are kept apart. Otherwise all its mail is Primary.
     pub sorting: bool,
+    /// Whether what matters is told apart from the rest. Otherwise all its mail counts as Priority.
+    pub priority: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Section {
     /// Primary mail only.
     New,
+    /// The part of `New` that matters, and the rest of it.
+    Priority,
+    Other,
     /// New mail in Updates.
     Updates,
     /// New mail in Promotions.
@@ -182,6 +215,8 @@ pub struct Notice {
     /// Something arrived since the last time this was asked.
     pub alert: bool,
     pub category: Category,
+    /// Whether it matters. `None` until the model has read it.
+    pub priority: Option<bool>,
 }
 
 /// Where a conversation is, and what the user can change about it.
@@ -317,7 +352,7 @@ impl Store {
 
     pub fn accounts(&self) -> Result<Vec<Account>> {
         let mut q = self.0.prepare(
-            "SELECT id, session_url, username, remote_id, name, personal, color, in_unified, sorting FROM account ORDER BY id",
+            "SELECT id, session_url, username, remote_id, name, personal, color, in_unified, sorting, priority FROM account ORDER BY id",
         )?;
         let rows = q.query_map([], |r| {
             Ok(Account {
@@ -330,6 +365,7 @@ impl Store {
                 color: r.get(6)?,
                 in_unified: r.get(7)?,
                 sorting: r.get(8)?,
+                priority: r.get(9)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -344,6 +380,151 @@ impl Store {
     pub fn set_sorting(&self, account: i64, on: bool) -> Result<()> {
         self.0.execute("UPDATE account SET sorting = ? WHERE id = ?", params![on, account])?;
         Ok(())
+    }
+
+    pub fn set_priority(&self, account: i64, on: bool) -> Result<()> {
+        self.0.execute("UPDATE account SET priority = ? WHERE id = ?", params![on, account])?;
+        Ok(())
+    }
+
+    /// Whether a conversation in the inbox matters. `None` when it is not sorted that way.
+    pub fn priority(&self, account: i64, thread: &str) -> Result<Option<bool>> {
+        let mut q = self.0.prepare_cached(&format!(
+            "SELECT coalesce({}, 0) FROM email WHERE account = ? AND thread = ? AND {IN_INBOX} AND {} = 0
+                 AND (SELECT priority FROM account WHERE id = email.account) LIMIT 1",
+            thread_priority("email"), thread_category()
+        ))?;
+        Ok(q.query_row(params![account, thread], |r| r.get(0)).optional()?)
+    }
+
+    /// Remembers where the user wants a conversation, or forgets it. Returns what they had chosen before.
+    pub fn choose_priority(&mut self, account: i64, thread: &str, priority: Option<bool>) -> Result<Option<bool>> {
+        let tx = self.0.transaction()?;
+        let before = tx.query_row("SELECT priority FROM priority_choice WHERE account = ? AND thread = ?", params![account, thread], |r| r.get(0)).optional()?;
+        tx.execute("DELETE FROM priority_choice WHERE account = ? AND thread = ?", params![account, thread])?;
+        if priority.is_some() {
+            tx.execute(
+                &format!("INSERT INTO priority_choice (account, thread, priority, known, numbers)
+                 SELECT email.account, email.thread, ?, {}, m.numbers FROM email LEFT JOIN meaning m ON m.account = email.account AND m.email = email.id
+                 WHERE email.account = ? AND email.thread = ? AND {IN_INBOX} ORDER BY m.numbers IS NULL, received_at DESC, id LIMIT 1", known("email")),
+                params![priority, account, thread],
+            )?;
+        }
+        tx.execute("DELETE FROM priority_choice WHERE id NOT IN (SELECT id FROM priority_choice ORDER BY id DESC LIMIT ?)", [MOST_CHOICES])?;
+        tx.commit()?;
+        Ok(before)
+    }
+
+    pub fn add_old_choices(&mut self, old: &[OldChoice]) -> Result<()> {
+        let tx = self.0.transaction()?;
+        for c in old {
+            tx.execute(
+                "INSERT OR IGNORE INTO priority_choice (account, thread, priority, known, numbers) SELECT id, ?, ?, ?, ? FROM account WHERE id = ?",
+                params![c.thread, c.priority, c.known, to_blob(&c.meaning), c.account],
+            )?;
+        }
+        Ok(tx.commit()?)
+    }
+
+    /// Unread mail the model should read next, newest first: account, id and text. Of a conversation, only the newest message.
+    pub fn unread_by_model(&self, limit: u32) -> Result<Vec<(i64, String, String)>> {
+        let mut newest = self.0.prepare_cached(&format!(
+            "SELECT email.id, thread, received_at, EXISTS (SELECT 1 FROM meaning x WHERE x.account = email.account AND x.email = email.id)
+             FROM email WHERE account = ?1 AND seen = 0 AND {IN_INBOX}
+                 AND received_at >= (SELECT max(received_at) FROM email WHERE account = ?1) - {READ_DAYS} * 86400
+             ORDER BY received_at DESC, id LIMIT {MOST_READ}"
+        ))?;
+        let mut waiting: Vec<(i64, i64, String)> = Vec::new();
+        for account in self.accounts()?.into_iter().filter(|a| a.priority) {
+            let mut threads = HashSet::new();
+            let rows = newest.query_map([account.id], |r| Ok((r.get(0)?, r.get::<_, String>(1)?, r.get(2)?, r.get(3)?)))?;
+            for row in rows {
+                let (id, thread, received_at, read): (String, _, i64, bool) = row?;
+                if threads.insert(thread) && !read {
+                    waiting.push((received_at, account.id, id));
+                }
+            }
+        }
+        waiting.sort_by(|a, b| b.cmp(a));
+        let mut text = self.0.prepare_cached(&format!(
+            "SELECT CASE WHEN from_name = '' THEN from_address ELSE from_name END, subject, preview FROM email WHERE account = ? AND id = ? AND {} = 0",
+            thread_category()
+        ))?;
+        let mut found = Vec::new();
+        for (_, account, id) in waiting {
+            if found.len() == limit as usize {
+                break;
+            }
+            let read = |r: &Row| Ok(Priority::text(&r.get::<_, String>(0)?, &r.get::<_, String>(1)?, &r.get::<_, String>(2)?));
+            if let Some(text) = text.query_row(params![account, id], read).optional()? {
+                found.push((account, id, text));
+            }
+        }
+        Ok(found)
+    }
+
+    /// Choices for mail the model had not read, with the text of its newest message.
+    pub fn choices_to_read(&self) -> Result<Vec<(i64, String)>> {
+        let mut q = self.0.prepare_cached(
+            "SELECT c.id, CASE WHEN from_name = '' THEN from_address ELSE from_name END, subject, preview, max(received_at)
+             FROM priority_choice c JOIN email e ON e.account = c.account AND e.thread = c.thread WHERE c.numbers IS NULL GROUP BY c.id",
+        )?;
+        let rows = q.query_map([], |r| {
+            let text = |n| r.get::<_, String>(n);
+            Ok((r.get(0)?, Priority::text(&text(1)?, &text(2)?, &text(3)?)))
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Stores what the model has read. Mail that is gone by now is left out.
+    pub fn save_meanings(&mut self, mail: &[(i64, String, Vec<f32>)], choices: &[(i64, Vec<f32>)]) -> Result<()> {
+        let tx = self.0.transaction()?;
+        for (account, email, numbers) in mail {
+            let sql = "INSERT OR REPLACE INTO meaning (account, email, numbers, priority) SELECT account, id, ?, 0 FROM email WHERE account = ? AND id = ?";
+            tx.prepare_cached(sql)?.execute(params![to_blob(numbers), account, email])?;
+        }
+        for (id, numbers) in choices {
+            tx.execute("UPDATE priority_choice SET numbers = ? WHERE id = ?", params![to_blob(numbers), id])?;
+        }
+        // Read long ago, so it will hardly be new again. If it is, the model reads it again.
+        tx.execute(
+            &format!("DELETE FROM meaning WHERE EXISTS (SELECT 1 FROM email e WHERE e.account = meaning.account AND e.id = meaning.email AND e.seen
+                 AND e.received_at < (SELECT max(received_at) FROM email WHERE account = meaning.account) - {READ_DAYS} * 86400)"),
+            [],
+        )?;
+        Ok(tx.commit()?)
+    }
+
+    pub fn priority_choices(&self) -> Result<Vec<Choice>> {
+        let mut q = self.0.prepare_cached("SELECT account, priority, known, numbers FROM priority_choice WHERE numbers IS NOT NULL")?;
+        let rows = q.query_map([], |r| Ok(Choice { account: r.get(0)?, priority: r.get(1)?, known: r.get(2)?, meaning: from_blob(&r.get::<_, Vec<u8>>(3)?) }))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Unread mail the model has read.
+    pub fn understood(&self) -> Result<Vec<Understood>> {
+        let mut q = self.0.prepare_cached(&format!(
+            "SELECT m.account, m.email, m.priority, {}, m.numbers FROM meaning m JOIN email e ON e.account = m.account AND e.id = m.email WHERE e.seen = 0", known("e"),
+        ))?;
+        let rows = q.query_map([], |r| {
+            Ok(Understood { account: r.get(0)?, email: r.get(1)?, priority: r.get(2)?, known: r.get(3)?, meaning: from_blob(&r.get::<_, Vec<u8>>(4)?) })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn save_judged(&mut self, judged: &[(i64, &str, bool)]) -> Result<()> {
+        let tx = self.0.transaction()?;
+        for (account, email, priority) in judged {
+            tx.prepare_cached("UPDATE meaning SET priority = ? WHERE account = ? AND email = ?")?.execute(params![priority, account, email])?;
+        }
+        Ok(tx.commit()?)
+    }
+
+    /// Forgets everything the model has read and what the user chose.
+    pub fn forget_priority(&mut self) -> Result<()> {
+        let tx = self.0.transaction()?;
+        tx.execute_batch("DELETE FROM meaning; DELETE FROM priority_choice;")?;
+        Ok(tx.commit()?)
     }
 
     /// The groups that are kept apart from Primary.
@@ -516,8 +697,8 @@ impl Store {
         {
             let mut q = tx.prepare_cached(&format!(
                 "SELECT account, thread, from_name, from_address, subject, preview, received_at, possible_spam, fresh,
-                     {} FROM email WHERE fresh > 0 AND seen = 0 AND {IN_INBOX} ORDER BY received_at DESC, id",
-                thread_category()
+                     {}, {} FROM email WHERE fresh > 0 AND seen = 0 AND {IN_INBOX} ORDER BY received_at DESC, id",
+                thread_category(), thread_priority("email")
             ))?;
             let rows = q.query_map([], |r| {
                 Ok(Notice {
@@ -532,6 +713,7 @@ impl Store {
                     messages: 1,
                     alert: r.get::<_, i64>(8)? == 1,
                     category: category(r.get(9)?),
+                    priority: r.get(10)?,
                 })
             })?;
             for row in rows {
@@ -638,7 +820,7 @@ impl Store {
             tx.execute("DELETE FROM email WHERE account = ? AND id = ?", params![account, new])?;
             tx.execute("UPDATE email SET id = ? WHERE account = ? AND id = ?", params![new, account, old])?;
         }
-        for table in ["body", "email_mailbox", "pending"] {
+        for table in ["body", "email_mailbox", "pending", "meaning"] {
             tx.execute(&format!("UPDATE {table} SET email = ? WHERE account = ? AND email = ?"), params![new, account, old])?;
         }
         tx.execute(
@@ -708,15 +890,15 @@ impl Store {
     /// account has reached. Otherwise gaps would fill in above mail already on screen.
     pub fn inbox(&self, accounts: impl IntoIterator<Item = i64>, section: Section, offset: u32, limit: u32) -> Result<Vec<InboxRow>> {
         let group = match section {
-            Section::New => Some(Category::Primary),
+            Section::New | Section::Priority | Section::Other => Some(Category::Primary),
             Section::Updates => Some(Category::Updates),
             Section::Promotions => Some(Category::Promotions),
             Section::Seen => None,
         };
         self.rows(
             &format!("{} SELECT {ROW} FROM threads WHERE position = 1 AND all_seen = ?2 AND (?2 OR thread_category = ?3)
-             ORDER BY received_at DESC, account, id LIMIT ?4 OFFSET ?5", threads()),
-            params![json(&accounts.into_iter().collect::<Vec<_>>()), group.is_none(), group.map(|g| g as i64), limit, offset],
+             AND (?6 IS NULL OR coalesce({}, 0) = ?6) ORDER BY received_at DESC, account, id LIMIT ?4 OFFSET ?5", threads(), thread_priority("threads")),
+            params![json(&accounts.into_iter().collect::<Vec<_>>()), group.is_none(), group.map(|g| g as i64), limit, offset, section.priority()],
         )
     }
 
@@ -852,16 +1034,46 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    pub fn has_written_to(&self, address: &str) -> Result<bool> {
-        let mut q = self.0.prepare_cached("SELECT EXISTS (SELECT 1 FROM written_to WHERE address = ?)")?;
-        Ok(q.query_row([address], |r| r.get(0))?)
+    /// How many conversations with new mail are in a group, or in one half of Primary.
+    pub fn new_count(&self, accounts: impl IntoIterator<Item = i64>, category: Category, priority: Option<bool>) -> Result<u32> {
+        let sql = format!("{} SELECT count(*) FROM threads WHERE position = 1 AND all_seen = 0 AND thread_category = ?2
+            AND (?3 IS NULL OR coalesce({}, 0) = ?3)", threads(), thread_priority("threads"));
+        Ok(self.0.prepare_cached(&sql)?.query_row(params![json(&accounts.into_iter().collect::<Vec<_>>()), category as i64, priority], |r| r.get(0))?)
     }
+}
 
-    /// How many conversations with new mail are in a group.
-    pub fn new_count(&self, accounts: impl IntoIterator<Item = i64>, category: Category) -> Result<u32> {
-        let sql = format!("{} SELECT count(*) FROM threads WHERE position = 1 AND all_seen = 0 AND thread_category = ?2", threads());
-        Ok(self.0.prepare_cached(&sql)?.query_row(params![json(&accounts.into_iter().collect::<Vec<_>>()), category as i64], |r| r.get(0))?)
+impl Section {
+    fn priority(self) -> Option<bool> {
+        match self {
+            Section::Priority => Some(true),
+            Section::Other => Some(false),
+            _ => None,
+        }
     }
+}
+
+/// Whether the conversation of the row `t` matters: what the user chose for it, or else what the model
+/// says about its newest message. Null when it has not read any.
+fn thread_priority(t: &str) -> String {
+    format!("coalesce(
+    (SELECT 1 FROM account WHERE id = {t}.account AND NOT priority),
+    (SELECT c.priority FROM priority_choice c WHERE c.account = {t}.account AND c.thread = {t}.thread),
+    (SELECT x.priority FROM email n INDEXED BY email_thread CROSS JOIN meaning x ON x.account = n.account AND x.email = n.id
+     WHERE n.account = {t}.account AND n.thread = {t}.thread ORDER BY n.received_at DESC, n.id LIMIT 1))")
+}
+
+/// Whether the user has written to the sender of the row `e`, or in its conversation.
+fn known(e: &str) -> String {
+    format!("(EXISTS (SELECT 1 FROM written_to w WHERE w.address = {e}.from_address)
+    OR EXISTS (SELECT 1 FROM written_in w WHERE w.account = {e}.account AND w.thread = {e}.thread))")
+}
+
+fn to_blob(numbers: &[f32]) -> Vec<u8> {
+    numbers.iter().flat_map(|n| n.to_le_bytes()).collect()
+}
+
+fn from_blob(stored: &[u8]) -> Vec<f32> {
+    stored.as_chunks().0.iter().map(|b| f32::from_le_bytes(*b)).collect()
 }
 
 /// The group of one message `e`: what the user chose for the sender, then Primary for people and

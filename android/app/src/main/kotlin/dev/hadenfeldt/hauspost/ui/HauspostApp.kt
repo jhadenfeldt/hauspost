@@ -65,7 +65,6 @@ import dev.hadenfeldt.hauspost.Move
 import dev.hadenfeldt.hauspost.Notifier
 import dev.hadenfeldt.hauspost.R
 import dev.hadenfeldt.hauspost.Toast
-import dev.hadenfeldt.hauspost.TrialState
 import dev.hadenfeldt.hauspost.UiState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -111,6 +110,7 @@ fun HauspostApp(model: MailViewModel) {
                         onArchive = { model.archive(open.account, open.thread) },
                         onDelete = { model.delete(open.account, open.thread) },
                         onSort = model::sortSender, state.categories,
+                        onPriority = { model.choosePriority(open.account, open.thread, it) }, onUnsubscribe = model::unsubscribe,
                     )
                 }
                 spam != null -> {
@@ -120,7 +120,7 @@ fun HauspostApp(model: MailViewModel) {
                 state.accounts.any { it.id == state.editing } -> {
                     val account = state.accounts.first { it.id == state.editing }
                     BackHandler { model.editAccount(null) }
-                    AccountScreen(account, onBack = { model.editAccount(null) }, model::saveAccount, onRemove = { model.removeAccount(account.id) }, canSort = state.categories.isNotEmpty(), refused = state.problems[account.id] is MailException.AuthFailed)
+                    AccountScreen(account, onBack = { model.editAccount(null) }, model::saveAccount, onRemove = { model.removeAccount(account.id) }, canSort = state.categories.isNotEmpty(), hasPriority = state.priority.ready, refused = state.problems[account.id] is MailException.AuthFailed)
                 }
                 state.delivery != null -> {
                     BackHandler { model.showNotifications(false) }
@@ -130,13 +130,9 @@ fun HauspostApp(model: MailViewModel) {
                     BackHandler { model.showLog(false) }
                     LogScreen(state.log.orEmpty(), onBack = { model.showLog(false) }, model::shareLog, model::clearLog)
                 }
-                state.trial != null -> {
-                    BackHandler { model.showTrial(false) }
-                    TrialScreen(state.trial ?: TrialState(), state.accounts, onBack = { model.showTrial(false) }, model::downloadModel, model::removeModel, model::choosePriority)
-                }
                 state.showInboxSettings -> {
                     BackHandler { model.showInboxSettings(false) }
-                    InboxSettingsScreen(state.swipes, state.categories, onBack = { model.showInboxSettings(false) }, model::choose, model::showCategory, onTrial = { model.showTrial(true) })
+                    InboxSettingsScreen(state.swipes, state.categories, state.priority, onBack = { model.showInboxSettings(false) }, model::choose, model::showCategory, model::downloadModel, model::removeModel)
                 }
                 state.showSettings -> {
                     BackHandler { model.showSettings(false) }
@@ -155,13 +151,24 @@ fun HauspostApp(model: MailViewModel) {
                     BackHandler { model.showGroup(null) }
                     GroupScreen(
                         state, group, onBack = { model.showGroup(null) }, model::open, model::swipe,
-                        onAllSeen = model::markGroupSeen, onArchiveAll = model::archiveGroup,
+                        onAllSeen = model::markGroupSeen, onArchiveAll = model::archiveGroup, onPeek = model::peek,
                     )
                 }
                 else -> {
                     AskOnce()
                     Home(state, model)
                 }
+            }
+            state.peek?.takeIf { open == null && composing == null }?.let { peek ->
+                val row = peek.row
+                val account = state.accounts.find { it.id == row.account } ?: return@let
+                fun and(act: () -> Unit) = { model.closePeek(); act() }
+                PeekCard(
+                    peek, account, model::closePeek, onOpen = { model.open(row) },
+                    onReply = and { model.replyTo(row.account, row.thread, all = false) }.takeIf { state.senders.isNotEmpty() && peek.message != null },
+                    onArchive = and { model.archive(row.account, row.thread) }, onRead = and { model.markSeen(row, !peek.seen) },
+                    onPriority = { model.closePeek(); model.choosePriority(row.account, row.thread, it) },
+                )
             }
             state.toast?.takeIf { composing == null }?.let {
                 val aboveReply = if (open != null && !open.spam && state.senders.isNotEmpty()) ReplyBarHeight else 0.dp
@@ -214,6 +221,7 @@ private fun Notifications(state: UiState, model: MailViewModel) {
     fun unrestrict() = context.startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, "package:${context.packageName}".toUri()))
     NotificationsScreen(
         state.delivery ?: return, if (state.categories.isEmpty()) state.accounts.map { it.copy(sorting = false) } else state.accounts, allowed, unrestricted, state.onlyPrimary,
+        onlyPriority = state.onlyPriority.takeIf { state.priority.ready && state.accounts.any { it.priority } },
         onBack = { model.showNotifications(false) },
         onChoose = {
             model.choose(it)
@@ -223,7 +231,7 @@ private fun Notifications(state: UiState, model: MailViewModel) {
             context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
         },
         onUnrestrict = ::unrestrict,
-        onOnlyPrimary = model::notifyOnlyPrimary,
+        onOnlyPrimary = model::notifyOnlyPrimary, onOnlyPriority = model::notifyOnlyPriority,
         onAccount = {
             context.startActivity(
                 Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
@@ -261,6 +269,7 @@ private fun Home(state: UiState, model: MailViewModel) {
             onTab = model::showTab, onRefresh = model::refresh, onMore = model::loadMoreSeen,
             onOpen = model::open, onSwipe = model::swipe, onAllSeen = model::markAllSeen, onGroup = model::showGroup,
             onCompose = model::compose, onDrafts = { model.showDrafts(true) }, onAccount = model::editAccount, onToggle = model::toggleTab,
+            onOther = model::showOther, onPeek = model::peek,
         )
     }
 }
@@ -348,6 +357,7 @@ fun ToastBar(toast: Toast, onUndo: () -> Unit, onGone: () -> Unit, modifier: Mod
             )
             is Toast.Read -> stringResource(R.string.marked_read)
             is Toast.Sending -> stringResource(R.string.sending_from, toast.account)
+            is Toast.Sorted -> stringResource(if (toast.priority) R.string.moved_to_priority else R.string.moved_to_other)
             is Toast.AlreadySent -> stringResource(R.string.already_sent)
         }
         Text(text, Modifier.weight(1f).padding(vertical = 14.dp), color = palette.background)

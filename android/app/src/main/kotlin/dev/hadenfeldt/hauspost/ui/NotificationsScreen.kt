@@ -45,6 +45,9 @@ fun NotificationsScreen(
     onUnrestrict: () -> Unit,
     onOnlyPrimary: (Boolean) -> Unit,
     onAccount: (Account) -> Unit,
+    /** Null when mail is not sorted into Priority and Other. */
+    onlyPriority: Boolean? = null,
+    onOnlyPriority: (Boolean) -> Unit = {},
 ) = Column(Modifier.fillMaxSize().systemBarsPadding()) {
     val palette = LocalPalette.current
     TopBar(R.string.notifications, onBack)
@@ -64,6 +67,11 @@ fun NotificationsScreen(
             if (accounts.any { it.sorting }) {
                 Box(Modifier.padding(horizontal = 16.dp)) {
                     SwitchRow(stringResource(R.string.only_primary), stringResource(R.string.only_primary_text), onlyPrimary, onOnlyPrimary)
+                }
+            }
+            if (onlyPriority != null) {
+                Box(Modifier.padding(horizontal = 16.dp)) {
+                    SwitchRow(stringResource(R.string.only_priority), stringResource(R.string.only_priority_text), onlyPriority, onOnlyPriority)
                 }
             }
             Heading(R.string.sound_by_account)

@@ -4,7 +4,7 @@
 use hauspost_core as core;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 uniffi::setup_scaffolding!();
 
@@ -55,6 +55,9 @@ pub struct Account {
     /// Whether Updates and Promotions are kept apart.
     #[uniffi(default = true)]
     pub sorting: bool,
+    /// Whether what matters is told apart from the rest.
+    #[uniffi(default = true)]
+    pub priority: bool,
 }
 
 /// A group of the inbox.
@@ -156,6 +159,29 @@ pub struct Message {
     pub loaded: bool,
     pub text: Option<String>,
     pub html: Option<String>,
+    /// How to get no more of this mail.
+    #[uniffi(default = None)]
+    pub unsubscribe: Option<Unsubscribe>,
+}
+
+#[derive(uniffi::Enum)]
+pub enum Unsubscribe {
+    /// `unsubscribe` does it. `to` is the server or the address that will hear of it, and `page` a web page to try
+    /// when that fails.
+    Ask { to: String, page: Option<String> },
+    /// The user has to do it on a web page.
+    Page { to: String, page: String },
+}
+
+impl From<core::Unsubscribe> for Unsubscribe {
+    fn from(u: core::Unsubscribe) -> Self {
+        let host = |page: &str| url::Url::parse(page).ok().and_then(|u| u.host_str().map(Into::into)).unwrap_or_default();
+        match u {
+            core::Unsubscribe::OneClick { url } => Unsubscribe::Ask { to: host(&url), page: Some(url) },
+            core::Unsubscribe::Mail { to, .. } => Unsubscribe::Ask { to, page: None },
+            core::Unsubscribe::Page { url } => Unsubscribe::Page { to: host(&url), page: url },
+        }
+    }
 }
 
 /// An address the user can write from.
@@ -260,6 +286,8 @@ pub struct Notice {
     /// Something arrived since `notices` was last called.
     pub alert: bool,
     pub category: Category,
+    /// Whether it matters. Null until the model has read it.
+    pub priority: Option<bool>,
 }
 
 /// An open connection on which the server reports changes.
@@ -298,38 +326,16 @@ impl SignIn {
     }
 }
 
-/// A trial of telling what matters from the rest, on the phone. It shows how it would sort the
-/// mail that is there, and changes nothing in the inbox.
+/// Tells what matters from the rest, with a model that runs on the phone.
 #[derive(uniffi::Object)]
-pub struct Trial {
+pub struct Priority {
     mail: Arc<Mail>,
     folder: std::path::PathBuf,
     model: Mutex<Option<core::priority::Priority>>,
 }
 
-#[derive(uniffi::Record)]
-pub struct TrialRow {
-    pub row: InboxRow,
-    pub priority: bool,
-    /// The user decided it.
-    pub chosen: bool,
-}
-
-/// What one run took.
-#[derive(uniffi::Record)]
-pub struct TrialRun {
-    pub rows: Vec<TrialRow>,
-    /// Milliseconds.
-    pub opening: u32,
-    pub sorting: u32,
-}
-
-fn no_model(e: std::io::Error) -> MailError {
-    MailError::Other { detail: e.to_string() }
-}
-
 #[uniffi::export]
-impl Trial {
+impl Priority {
     #[uniffi::constructor]
     pub fn new(mail: Arc<Mail>, folder: String) -> Arc<Self> {
         Arc::new(Self { mail, folder: folder.into(), model: Mutex::default() })
@@ -351,65 +357,37 @@ impl Trial {
 
     /// Also forgets what it learned.
     pub fn remove(&self) -> Result<()> {
-        self.unload();
-        core::priority::remove(&self.folder).map_err(no_model)
+        let mut model = self.model(); // nobody sorts meanwhile
+        *model = None;
+        core::priority::remove(&self.folder).map_err(|e| MailError::Other { detail: e.to_string() })?;
+        Ok(self.mail.engine.forget_priority()?)
     }
 
     /// Gives back the memory. It opens again when needed.
     pub fn unload(&self) {
-        *self.open_model() = None;
+        *self.model() = None;
     }
 
-    /// Sorts the newest mail of Primary, up to `limit` conversations. What was read before is quick.
-    pub fn sort(&self, limit: u32) -> Result<TrialRun> {
-        let mut rows = self.mail.engine.inbox(None, core::Section::New, 0, limit)?;
-        rows.extend(self.mail.engine.inbox(None, core::Section::Seen, 0, limit - rows.len() as u32)?);
-        let mail = rows.iter().map(|r| self.message(r)).collect::<Result<Vec<_>>>()?;
-        let mut model = self.open_model();
-        let start = Instant::now();
+    /// Whether `sort` has anything to do.
+    pub fn waiting(&self) -> Result<bool> {
+        self.mail.engine.take_old_choices(&self.folder)?;
+        Ok(self.mail.engine.needs_priority()?)
+    }
+
+    /// Reads up to `limit` new messages, and puts what is unread where it belongs. Returns true while there is more to read.
+    pub fn sort(&self, limit: u32) -> Result<bool> {
+        let mut model = self.model();
         let opened = match &mut *model {
             Some(opened) => opened,
-            none => none.insert(core::priority::Priority::open(&self.folder).map_err(no_model)?),
+            none => none.insert(core::priority::Priority::open(&self.folder).map_err(|e| MailError::Other { detail: e.to_string() })?),
         };
-        let opening = start.elapsed().as_millis() as u32;
-        let start = Instant::now();
-        let sorted = opened.sort(&mail).map_err(no_model)?;
-        let row = |(r, s): (core::InboxRow, core::priority::Sorted)| TrialRow { row: r.into(), priority: s.priority, chosen: s.chosen };
-        let sorting = start.elapsed().as_millis() as u32;
-        core::log::write(&format!("priority: {} conversations, opened in {opening} ms, sorted in {sorting} ms", mail.len()));
-        Ok(TrialRun { rows: rows.into_iter().zip(sorted).map(row).collect(), opening, sorting })
-    }
-
-    /// Learns where the user wants a conversation.
-    pub fn choose(&self, account: i64, thread: String, priority: bool) -> Result<()> {
-        let mut shown = Vec::new();
-        for section in [core::Section::New, core::Section::Seen] {
-            shown.extend(self.mail.engine.inbox([account], section, 0, 1000)?);
-        }
-        // Archived or read elsewhere in the meantime: nothing to learn.
-        let Some(row) = shown.iter().find(|r| r.thread == thread) else { return Ok(()) };
-        let message = self.message(row)?;
-        match &mut *self.open_model() {
-            Some(model) => model.choose(&message, priority).map_err(no_model),
-            None => Ok(()),
-        }
+        Ok(self.mail.engine.sort_by_priority(opened, limit)?)
     }
 }
 
-impl Trial {
-    fn open_model(&self) -> std::sync::MutexGuard<'_, Option<core::priority::Priority>> {
+impl Priority {
+    fn model(&self) -> std::sync::MutexGuard<'_, Option<core::priority::Priority>> {
         self.model.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    fn message(&self, r: &core::InboxRow) -> Result<core::priority::Mail> {
-        Ok(core::priority::Mail {
-            account: r.account,
-            thread: r.thread.clone(),
-            sender: if r.from_name.is_empty() { r.from_address.clone() } else { r.from_name.clone() },
-            subject: r.subject.clone(),
-            preview: r.preview.clone(),
-            known: self.mail.engine.has_written_to(&r.from_address)?,
-        })
     }
 }
 
@@ -475,6 +453,10 @@ fn connect(server: &url::Url, username: &str, password: &str) -> Result<Arc<dyn 
     }
     let login = core::Credentials::Basic { username: username.into(), password: password.into() };
     Ok(Arc::new(core::JmapBackend::connect(server, &login)?))
+}
+
+fn half(priority: bool) -> core::Section {
+    if priority { core::Section::Priority } else { core::Section::Other }
 }
 
 fn key(server: &str, username: &str) -> String {
@@ -598,6 +580,7 @@ impl Mail {
             color: a.color,
             in_unified: a.in_unified,
             sorting: a.sorting,
+            priority: a.priority,
         };
         Ok(self.engine.accounts()?.into_iter().map(account).collect())
     }
@@ -607,6 +590,36 @@ impl Mail {
     pub fn inbox(&self, accounts: Vec<i64>, seen: bool, offset: u32, limit: u32) -> Result<Vec<InboxRow>> {
         let section = if seen { core::Section::Seen } else { core::Section::New };
         Ok(self.engine.inbox(accounts, section, offset, limit)?.into_iter().map(Into::into).collect())
+    }
+
+    /// What is new in Priority, or in Other. Together they are what is new in Primary.
+    pub fn new_by(&self, accounts: Vec<i64>, priority: bool, limit: u32) -> Result<Vec<InboxRow>> {
+        Ok(self.engine.inbox(accounts, half(priority), 0, limit)?.into_iter().map(Into::into).collect())
+    }
+
+    pub fn new_count_by(&self, accounts: Vec<i64>, priority: bool) -> Result<u32> {
+        Ok(self.engine.new_count_by(accounts, priority)?)
+    }
+
+    /// Whether what matters is told apart in this account.
+    pub fn set_priority(&self, account: i64, on: bool) -> Result<()> {
+        Ok(self.engine.set_priority(account, on)?)
+    }
+
+    /// Whether a conversation in the inbox matters. Null when it is not sorted that way.
+    pub fn priority(&self, account: i64, thread: String) -> Result<Option<bool>> {
+        Ok(self.engine.priority(account, &thread)?)
+    }
+
+    /// Puts a conversation in Priority or Other at once. `Priority.sort` learns from it.
+    /// Null leaves it to the model again. Returns what the user had chosen before.
+    pub fn choose_priority(&self, account: i64, thread: String, priority: Option<bool>) -> Result<Option<bool>> {
+        Ok(self.engine.choose_priority(account, &thread, priority)?)
+    }
+
+    /// Asks the sender of a message to send no more. A sync should follow, in case that takes a message. Uses the network.
+    pub fn unsubscribe(&self, account: i64, thread: String, message: String) -> Result<()> {
+        Ok(self.engine.unsubscribe(account, &thread, &message)?)
     }
 
     /// Everything new in one group.
@@ -656,6 +669,8 @@ impl Mail {
                 loaded,
                 text: body.text,
                 html: body.html,
+                // An answer to spam only tells the sender that somebody reads this address.
+                unsubscribe: body.envelope.unsubscribe.filter(|_| !spam && !mine && !m.possible_spam).map(Into::into),
             }
         };
         let stored = if spam { self.engine.spam_conversation(account, &thread)? } else { self.engine.conversation(account, &thread)? };
@@ -672,9 +687,9 @@ impl Mail {
         Ok(self.engine.mark_seen(account, &thread, seen)?)
     }
 
-    /// Marks everything under New as seen.
-    pub fn mark_all_seen(&self, accounts: Vec<i64>) -> Result<Arc<Undo>> {
-        Ok(Arc::new(Undo(self.engine.mark_all_seen(accounts)?)))
+    /// Marks everything new in Primary as seen, or only one half of it.
+    pub fn mark_all_seen(&self, accounts: Vec<i64>, priority: Option<bool>) -> Result<Arc<Undo>> {
+        Ok(Arc::new(Undo(self.engine.mark_all_seen(accounts, priority.map_or(core::Section::New, half))?)))
     }
 
     pub fn mark_these_seen(&self, rows: Vec<InboxRow>) -> Result<Arc<Undo>> {
@@ -730,6 +745,7 @@ impl Mail {
             messages: n.messages,
             alert: n.alert,
             category: n.category.into(),
+            priority: n.priority,
         };
         Ok(self.engine.notices()?.into_iter().map(notice).collect())
     }

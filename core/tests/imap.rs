@@ -336,7 +336,7 @@ fn loads_a_large_inbox_page_by_page() {
     let mut all = subjects(&engine, Section::New);
     all.sort();
     assert_eq!(all, (0..250).map(|n| format!("n{n:03}")).collect::<Vec<_>>());
-    engine.mark_all_seen(None).unwrap();
+    engine.mark_all_seen(None, Section::New).unwrap();
     sync_all(&engine, c, &carol);
     assert!(person.all().iter().all(|m| m.2 == ["$seen"]));
 }
@@ -353,13 +353,14 @@ fn reads_messages_of_all_kinds() {
 --i\nContent-Type: text/html; charset=utf-8\nContent-Transfer-Encoding: base64\n\n{}\n--i--\n\
 --o\nContent-Type: application/pdf; name=a.pdf\nContent-Disposition: attachment; filename=a.pdf\nContent-Transfer-Encoding: base64\n\nAAAA\n--o--\n",
         base64::engine::general_purpose::STANDARD.encode("<p>Schöne <b>Grüße</b></p>")));
-    person.receive("inbox", 2, &format!("{head}Subject: html\nMessage-ID: <html@example.net>\nContent-Type: text/html; charset=utf-8\n\n<style>p {{ color: red }}</style><p>Nur HTML</p>\n"));
+    person.receive("inbox", 2, &format!("{head}Subject: html\nMessage-ID: <html@example.net>\nList-Unsubscribe: <mailto:u@example.net>,\n <https://example.net/u>\nList-Unsubscribe-Post: List-Unsubscribe=One-Click\nContent-Type: text/html; charset=utf-8\n\n<style>p {{ color: red }}</style><p>Nur HTML</p>\n"));
     person.receive("inbox", 3, "From: x@example.net\nSubject: nothing else\n\n");
     person.receive("inbox", 4, &plain("Aw", "References: <mixed@example.net>\nIn-Reply-To: <mixed@example.net>\n"));
 
     let carol = sign_in("carol");
     let engine = Engine::in_memory().unwrap();
     let c = add(&engine, &carol);
+    engine.set_sorting(c, false).unwrap(); // one of them says how to unsubscribe
     sync_all(&engine, c, &carol);
     let rows = engine.inbox(None, Section::New, 0, 9).unwrap();
     let shown: Vec<_> = rows.iter().map(|r| (r.subject.as_str(), r.preview.as_str(), r.messages)).collect();
@@ -381,6 +382,7 @@ fn reads_messages_of_all_kinds() {
     assert_eq!(body.envelope.message_id, ["mixed@example.net"]);
     assert_eq!(messages[1].body.as_ref().unwrap().envelope.references, ["mixed@example.net"]);
     assert!(read("html")[0].body.as_ref().unwrap().html.as_ref().unwrap().contains("Nur HTML"));
+    assert_eq!(read("html")[0].body.as_ref().unwrap().envelope.unsubscribe, Some(Unsubscribe::OneClick { url: "https://example.net/u".into() }));
     assert_eq!(read("nothing else").len(), 1); // has no Message-ID
 }
 

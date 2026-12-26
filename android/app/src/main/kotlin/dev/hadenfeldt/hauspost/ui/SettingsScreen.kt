@@ -1,5 +1,8 @@
 package dev.hadenfeldt.hauspost.ui
 
+import dev.hadenfeldt.hauspost.PriorityState
+import androidx.compose.material3.LinearProgressIndicator
+import android.text.format.Formatter
 import android.content.Intent
 import android.provider.Settings
 import androidx.core.net.toUri
@@ -97,10 +100,12 @@ fun InboxSettingsScreen(
     swipes: Swipes,
     /** The groups that are kept apart from Primary. */
     categories: List<Category>,
+    priority: PriorityState,
     onBack: () -> Unit,
     onSwipes: (Swipes) -> Unit,
     onCategory: (Category, Boolean) -> Unit,
-    onTrial: () -> Unit = {},
+    onDownload: () -> Unit,
+    onRemove: () -> Unit,
 ) = Column(Modifier.fillMaxSize().systemBarsPadding()) {
     /** The side being chosen: true for right. */
     var choosing by remember { mutableStateOf<Boolean?>(null) }
@@ -116,7 +121,8 @@ fun InboxSettingsScreen(
             )) SwitchRow(stringResource(title), stringResource(text), category in categories) { onCategory(category, it) }
             Text(stringResource(R.string.categories_text), Modifier.padding(top = 4.dp), color = LocalPalette.current.faint)
         }
-        SettingRow(stringResource(R.string.priority_trial), stringResource(R.string.priority_trial_text), onClick = onTrial)
+        Heading(R.string.priority)
+        Column(Modifier.padding(horizontal = 16.dp), Arrangement.spacedBy(12.dp)) { PrioritySettings(priority, onDownload, onRemove) }
     }
     choosing?.let { right ->
         val title = stringResource(if (right) R.string.swipe_right else R.string.swipe_left)
@@ -124,6 +130,35 @@ fun InboxSettingsScreen(
         ChooseOne(title, null, choices, if (right) swipes.right else swipes.left, onClose = { choosing = null }) {
             choosing = null
             onSwipes(if (right) swipes.copy(right = it) else swipes.copy(left = it))
+        }
+    }
+}
+
+@Composable
+private fun PrioritySettings(priority: PriorityState, onDownload: () -> Unit, onRemove: () -> Unit) {
+    val palette = LocalPalette.current
+    val context = LocalContext.current
+    val size = Formatter.formatShortFileSize(context, priority.size)
+    Text(stringResource(if (priority.ready) R.string.priority_on else R.string.priority_about), color = palette.faint)
+    priority.error?.let { ErrorLine(it.words) }
+    when {
+        priority.downloading -> {
+            LinearProgressIndicator({ priority.downloaded.toFloat() / priority.size.coerceAtLeast(1) }, Modifier.fillMaxWidth())
+            Text(stringResource(R.string.priority_downloading, Formatter.formatShortFileSize(context, priority.downloaded), size), Modifier.padding(bottom = 24.dp), palette.faint)
+        }
+        !priority.ready -> Button(onDownload, Modifier.padding(bottom = 24.dp).fillMaxWidth().heightIn(min = 48.dp), shape = RoundedCornerShape(8.dp)) {
+            Text(stringResource(R.string.priority_download, size), fontWeight = FontWeight.SemiBold)
+        }
+        else -> {
+            var removing by remember { mutableStateOf(false) }
+            TextButton({ removing = true }, Modifier.padding(bottom = 24.dp).fillMaxWidth()) { Text(stringResource(R.string.priority_remove), color = palette.danger) }
+            if (removing) AlertDialog(
+                onDismissRequest = { removing = false },
+                title = { Text(stringResource(R.string.priority_remove_title)) },
+                text = { Text(stringResource(R.string.priority_remove_text)) },
+                confirmButton = { TextButton({ removing = false; onRemove() }) { Text(stringResource(R.string.remove)) } },
+                dismissButton = { TextButton({ removing = false }) { Text(stringResource(R.string.cancel)) } },
+            )
         }
     }
 }
@@ -161,7 +196,7 @@ private val Swipe.title
 
 /** How one account appears in the app. */
 @Composable
-fun AccountScreen(account: Account, onBack: () -> Unit, onSave: (Account) -> Unit, onRemove: () -> Unit, canSort: Boolean = true, refused: Boolean = false) {
+fun AccountScreen(account: Account, onBack: () -> Unit, onSave: (Account) -> Unit, onRemove: () -> Unit, canSort: Boolean = true, hasPriority: Boolean = false, refused: Boolean = false) {
     var edited by remember(account.id) { mutableStateOf(account) }
     var removing by remember { mutableStateOf(false) }
     val save = { if (edited.name.isNotBlank()) onSave(edited.copy(name = edited.name.trim())) }
@@ -177,6 +212,7 @@ fun AccountScreen(account: Account, onBack: () -> Unit, onSave: (Account) -> Uni
             ColorChoice(edited.color.toInt()) { edited = edited.copy(color = it.toUByte()) }
             SwitchRow(stringResource(R.string.show_in_all), stringResource(R.string.show_in_all_text), edited.inUnified) { edited = edited.copy(inUnified = it) }
             if (canSort) SwitchRow(stringResource(R.string.sort_inbox), stringResource(R.string.sort_inbox_text), edited.sorting) { edited = edited.copy(sorting = it) }
+            if (hasPriority) SwitchRow(stringResource(R.string.account_priority), stringResource(R.string.account_priority_text), edited.priority) { edited = edited.copy(priority = it) }
             Button(save, Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled = edited.name.isNotBlank(), shape = RoundedCornerShape(8.dp)) {
                 Text(stringResource(R.string.save), fontWeight = FontWeight.SemiBold)
             }

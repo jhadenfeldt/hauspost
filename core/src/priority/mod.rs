@@ -1,4 +1,4 @@
-//! Tells what matters to the user from the rest, on the device. A trial: the inbox does not use it yet.
+//! Tells what matters to the user from the rest, on the device.
 //!
 //! A small language model turns each message into numbers for its meaning. What the user chose for
 //! other messages then says on which side a new one belongs.
@@ -11,11 +11,11 @@ use crate::log::note;
 use crate::{Error, Result};
 use aws_lc_rs::digest;
 use model::{Model, SIZE};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 struct Part {
@@ -99,32 +99,56 @@ pub fn remove(folder: &Path) -> io::Result<()> {
     }
 }
 
-pub struct Mail {
+/// What the user chose for a conversation. Its meaning stays, but not its text.
+pub(crate) struct Choice {
+    pub account: i64,
+    pub priority: bool,
+    pub known: bool,
+    pub meaning: Vec<f32>,
+}
+
+/// A message whose meaning is known.
+pub(crate) struct Understood {
+    pub account: i64,
+    pub email: String,
+    /// How it was judged so far.
+    pub priority: bool,
+    pub known: bool,
+    pub meaning: Vec<f32>,
+}
+
+/// How the trial in version 0.6.0 stored choices.
+#[derive(Deserialize)]
+pub(crate) struct OldChoice {
     pub account: i64,
     pub thread: String,
-    pub sender: String,
-    pub subject: String,
-    pub preview: String,
-    /// The user has written to this person.
-    pub known: bool,
-}
-
-/// What the user chose for a message. Its meaning stays, but not its text.
-#[derive(Serialize, Deserialize)]
-struct Choice {
-    account: i64,
-    thread: String,
-    priority: bool,
-    known: bool,
-    meaning: Vec<f32>,
-}
-
-const MOST_CHOICES: usize = 300;
-
-pub struct Sorted {
     pub priority: bool,
-    /// The user decided it.
-    pub chosen: bool,
+    pub known: bool,
+    pub meaning: Vec<f32>,
+}
+
+const OLD_CHOICES: &str = "choices.json";
+
+/// Hands over what the user chose in the trial, once.
+pub(crate) fn take_old_choices(folder: &Path, save: impl FnOnce(Vec<OldChoice>) -> Result<()>) -> Result<()> {
+    let file = folder.join(OLD_CHOICES);
+    let Ok(stored) = fs::read(&file) else { return Ok(()) };
+    let mut old: Vec<OldChoice> = serde_json::from_slice(&stored).unwrap_or_default();
+    old.retain(|c| c.meaning.len() == SIZE);
+    save(old)?;
+    let _ = fs::remove_file(file);
+    Ok(())
+}
+
+/// Turns a text into numbers for its meaning, always [`SIZE`] of them.
+pub trait Reader: Send + Sync {
+    fn read(&self, text: &str) -> io::Result<Vec<f32>>;
+}
+
+impl Reader for Model {
+    fn read(&self, text: &str) -> io::Result<Vec<f32>> {
+        Model::read(self, text)
+    }
 }
 
 /// Describe both sides, for as long as there is little to learn from. In two languages, because
@@ -147,23 +171,26 @@ const KNOWN: f32 = 1.5;
 const SPREAD: f32 = 12.0;
 const HOLD: f32 = 0.02;
 /// Counts like this many choices that agree with the first guess, so that a few do not change too much.
-const CAUTION: f32 = 8.0;
-const HOLD_LEAN: f32 = 0.1;
+const CAUTION: f32 = 16.0;
+const HOLD_LEAN: f32 = 1.0;
+/// The descriptions count like this many messages for where the middle of all mail is.
+const DESCRIPTIONS: f32 = 5.0;
+/// How much a choice counts for the other accounts. What matters at work says a little about home.
+const ELSEWHERE: f32 = 0.3;
 const ROUNDS: usize = 300;
 const STEP: f32 = 0.1;
 
+/// The first guess about a message, and what to learn from.
+type View = (f32, Vec<f32>);
+
 pub struct Priority {
-    model: Model,
-    /// What was read before, by text.
-    read: HashMap<String, Vec<f32>>,
+    model: Box<dyn Reader>,
     priority: Vec<f32>,
     other: Vec<f32>,
-    choices: Vec<Choice>,
-    file: PathBuf,
 }
 
 /// The middle of several texts.
-fn between(model: &Model, texts: &[&str]) -> io::Result<Vec<f32>> {
+fn between(model: &dyn Reader, texts: &[&str]) -> io::Result<Vec<f32>> {
     let mut sum = vec![0.0; SIZE];
     for text in texts {
         sum.iter_mut().zip(model.read(text)?).for_each(|(sum, x)| *sum += x / texts.len() as f32);
@@ -182,81 +209,88 @@ fn chance(x: f32) -> f32 {
 impl Priority {
     pub fn open(folder: &Path) -> io::Result<Self> {
         let start = Instant::now();
-        let model = Model::open(&folder.join(PARTS[1].name), &folder.join(PARTS[0].name))?;
-        let (priority, other) = (between(&model, &PRIORITY)?, between(&model, &OTHER)?);
-        let file = folder.join("choices.json");
-        let choices = fs::read(&file).ok().and_then(|f| serde_json::from_slice(&f).ok()).unwrap_or_default();
+        let opened = Self::with(Box::new(Model::open(&folder.join(PARTS[1].name), &folder.join(PARTS[0].name))?));
         note!("priority model opened ({} ms)", start.elapsed().as_millis());
-        Ok(Self { model, read: HashMap::new(), priority, other, choices, file })
+        opened
     }
 
-    /// Reads those that are new here, several at the same time.
-    fn meanings(&mut self, mail: &[Mail]) -> io::Result<Vec<Vec<f32>>> {
-        let texts: Vec<String> = mail.iter().map(|m| format!("query: {}: {}\n{}", m.sender, m.subject, m.preview)).collect();
-        let mut new: Vec<&String> = texts.iter().filter(|t| !self.read.contains_key(*t)).collect();
-        new.sort_unstable();
-        new.dedup();
+    pub fn with(model: Box<dyn Reader>) -> io::Result<Self> {
+        let (priority, other) = (between(&*model, &PRIORITY)?, between(&*model, &OTHER)?);
+        Ok(Self { model, priority, other })
+    }
+
+    pub(crate) fn text(sender: &str, subject: &str, preview: &str) -> String {
+        format!("query: {sender}: {subject}\n{preview}")
+    }
+
+    /// Reads several at the same time.
+    pub fn read(&self, texts: &[String]) -> io::Result<Vec<Vec<f32>>> {
         // Phones have a few fast cores. The others would only slow these down.
-        let share = new.len().div_ceil(std::thread::available_parallelism().map_or(1, |n| n.get().min(4))).max(1);
-        let model = &self.model;
+        let share = texts.len().div_ceil(std::thread::available_parallelism().map_or(1, |n| n.get().min(4))).max(1);
+        let model = &*self.model;
         let read: Vec<io::Result<Vec<Vec<f32>>>> = std::thread::scope(|scope| {
-            let parts: Vec<_> = new.chunks(share).map(|part| scope.spawn(move || part.iter().map(|t| model.read(t)).collect())).collect();
+            let parts: Vec<_> = texts.chunks(share).map(|part| scope.spawn(move || part.iter().map(|t| model.read(t)).collect())).collect();
             parts.into_iter().map(|p| p.join().unwrap_or_else(|_| Err(io::Error::other("reading failed")))).collect()
         });
-        let mut found = Vec::with_capacity(new.len());
+        let mut found = Vec::with_capacity(texts.len());
         for part in read {
             found.extend(part?);
         }
-        let found: Vec<(String, Vec<f32>)> = new.into_iter().cloned().zip(found).collect();
-        self.read.extend(found);
-        Ok(texts.iter().map(|t| self.read[t].clone()).collect())
+        Ok(found)
     }
 
-    /// The first guess, and what to learn from.
-    fn view(&self, meaning: &[f32], known: bool) -> (f32, Vec<f32>) {
+    /// The first guess, and what to learn from, seen from the middle of the user's mail. All texts lie
+    /// in much the same direction, so without that, a single choice would drag everything along.
+    fn view(&self, meaning: &[f32], known: bool, middle: &[f32]) -> View {
         let first = (dot(meaning, &self.priority) - dot(meaning, &self.other) - MIDDLE) * TRUST + if known { KNOWN } else { 0.0 };
-        // Seen from between the two descriptions, because all texts lie in much the same direction.
-        let from_middle = meaning.iter().zip(self.priority.iter().zip(&self.other)).map(|(x, (a, b))| (x - (a + b) / 2.0) * SPREAD);
-        (first, from_middle.collect())
+        let mut from_middle: Vec<f32> = meaning.iter().zip(middle).map(|(x, m)| (x - m) * SPREAD).collect();
+        // The first guess covers the way from one description to the other. Otherwise, wanting two invoices
+        // in Priority would also teach that questions do not matter.
+        let way: Vec<f32> = self.priority.iter().zip(&self.other).map(|(a, b)| a - b).collect();
+        let along = dot(&from_middle, &way) / dot(&way, &way).max(f32::EPSILON);
+        from_middle.iter_mut().zip(&way).for_each(|(x, w)| *x -= along * w);
+        (first, from_middle)
     }
 
-    pub fn sort(&mut self, mail: &[Mail]) -> io::Result<Vec<Sorted>> {
-        let meanings = self.meanings(mail)?;
-        let views: Vec<_> = self.choices.iter().map(|c| (self.view(&c.meaning, c.known), c.priority)).collect();
-        let (lean, weights) = learn(&views);
-        Ok(mail.iter().zip(meanings).map(|(m, meaning)| {
-            if let Some(c) = self.choices.iter().find(|c| c.account == m.account && c.thread == m.thread) {
-                return Sorted { priority: c.priority, chosen: true };
-            }
-            let (first, x) = self.view(&meaning, m.known);
-            Sorted { priority: first + lean + dot(&x, &weights) > 0.0, chosen: false }
-        }).collect())
+    /// The middle of this mail. The descriptions help while there is little of it.
+    fn middle<'a>(&self, mail: impl Iterator<Item = &'a [f32]>) -> Vec<f32> {
+        let mut count = DESCRIPTIONS;
+        let mut sum: Vec<f32> = self.priority.iter().zip(&self.other).map(|(a, b)| (a + b) / 2.0 * DESCRIPTIONS).collect();
+        for meaning in mail {
+            count += 1.0;
+            sum.iter_mut().zip(meaning).for_each(|(sum, x)| *sum += x);
+        }
+        sum.iter().map(|sum| sum / count).collect()
     }
 
-    /// Learns where the user wants a message.
-    pub fn choose(&mut self, mail: &Mail, priority: bool) -> io::Result<()> {
-        let meaning = self.meanings(std::slice::from_ref(mail))?.remove(0);
-        self.choices.retain(|c| c.account != mail.account || c.thread != mail.thread);
-        self.choices.push(Choice { account: mail.account, thread: mail.thread.clone(), priority, known: mail.known, meaning });
-        let old = self.choices.len().saturating_sub(MOST_CHOICES);
-        self.choices.drain(..old);
-        let new = self.file.with_extension("new");
-        fs::write(&new, serde_json::to_vec(&self.choices)?)?;
-        fs::rename(new, &self.file)
+    /// Whether each message matters. Every account learns most from the choices made in it.
+    pub(crate) fn judge(&self, choices: &[Choice], mail: &[Understood]) -> Vec<bool> {
+        let middle = self.middle(mail.iter().map(|m| &*m.meaning).chain(choices.iter().map(|c| &*c.meaning)));
+        let views: Vec<_> = choices.iter().map(|c| self.view(&c.meaning, c.known, &middle)).collect();
+        let mut learned: HashMap<i64, (f32, Vec<f32>)> = HashMap::new();
+        mail.iter().map(|m| {
+            let (lean, weights) = learned.entry(m.account).or_insert_with(|| {
+                let counts = |c: &Choice| if c.account == m.account { 1.0 } else { ELSEWHERE };
+                learn(&choices.iter().zip(&views).map(|(c, view)| (view, c.priority, counts(c))).collect::<Vec<_>>())
+            });
+            let (first, x) = self.view(&m.meaning, m.known, &middle);
+            first + *lean + dot(&x, weights) > 0.0
+        }).collect()
     }
 }
 
 /// Logistic regression that starts from the first guess, so a few choices already change something.
-fn learn(chosen: &[((f32, Vec<f32>), bool)]) -> (f32, Vec<f32>) {
+/// Each choice comes with how much it counts.
+fn learn(chosen: &[(&View, bool, f32)]) -> (f32, Vec<f32>) {
     let (mut lean, mut weights) = (0.0, vec![0.0; SIZE]);
     if chosen.is_empty() {
         return (lean, weights);
     }
-    let share = 1.0 / (chosen.len() as f32 + CAUTION);
+    let share = 1.0 / (chosen.iter().map(|(.., counts)| counts).sum::<f32>() + CAUTION);
     for _ in 0..ROUNDS {
         let (mut turn, mut slope) = (0.0, weights.iter().map(|w| w * HOLD).collect::<Vec<f32>>());
-        for ((first, x), yes) in chosen {
-            let off = (chance(first + lean + dot(x, &weights)) - f32::from(u8::from(*yes))) * share;
+        for ((first, x), yes, counts) in chosen {
+            let off = (chance(first + lean + dot(x, &weights)) - f32::from(u8::from(*yes))) * counts * share;
             turn += off;
             slope.iter_mut().zip(x).for_each(|(s, x)| *s += off * x);
         }
@@ -269,6 +303,7 @@ fn learn(chosen: &[((f32, Vec<f32>), bool)]) -> (f32, Vec<f32>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     /// Set HAUSPOST_MODEL to a folder, or these tests do nothing. The model is downloaded into it once.
     fn folder() -> Option<PathBuf> {
@@ -283,12 +318,12 @@ mod tests {
     #[test]
     fn reads_like_the_original() {
         let Some(folder) = folder() else { return };
-        let p = Priority::open(&folder).unwrap();
+        let model = Model::open(&folder.join(PARTS[1].name), &folder.join(PARTS[0].name)).unwrap();
         // Made with Hugging Face's own tokenizer and the ONNX runtime.
         let expected: &[(&str, &[u32], &[f32])] = include!("expected.in");
         for (text, pieces, start) in expected {
-            assert_eq!(p.model.pieces(text), *pieces, "{text}");
-            let read = p.model.read(text).unwrap();
+            assert_eq!(model.pieces(text), *pieces, "{text}");
+            let read = model.read(text).unwrap();
             let closeness = dot(&read[..8], start) / (dot(&read[..8], &read[..8]) * dot(start, start)).sqrt();
             assert!(closeness > 0.99, "{text}: {closeness}");
         }
@@ -298,21 +333,21 @@ mod tests {
     #[test]
     fn learns_what_matters() {
         let Some(folder) = folder() else { return };
-        let mut p = Priority::open(&folder).unwrap();
-        let mail: Vec<(bool, Mail)> = include_str!("mails.tsv").lines().zip(0..).map(|(line, n)| {
+        let p = Priority::open(&folder).unwrap();
+        let (yes, texts): (Vec<bool>, Vec<String>) = include_str!("mails.tsv").lines().map(|line| {
             let [priority, sender, subject, preview] = line.split('\t').collect::<Vec<_>>().try_into().unwrap();
-            let text = |s: &str| s.to_string();
-            (priority == "1", Mail { account: 1, thread: format!("{n}"), sender: text(sender), subject: text(subject), preview: text(preview), known: false })
-        }).collect();
-        let (yes, mail): (Vec<bool>, Vec<Mail>) = mail.into_iter().unzip();
-        let views: Vec<_> = p.meanings(&mail).unwrap().iter().map(|m| p.view(m, false)).zip(yes).collect();
-        let right = |learned: &[_], asked: &[((f32, Vec<f32>), bool)]| {
-            let (lean, weights) = learn(learned);
+            (priority == "1", Priority::text(sender, subject, preview))
+        }).unzip();
+        let read = p.read(&texts).unwrap();
+        let middle = p.middle(read.iter().map(|m| &**m));
+        let views: Vec<(View, bool)> = read.iter().map(|m| p.view(m, false, &middle)).zip(yes).collect();
+        let right = |learned: &[(View, bool)], asked: &[(View, bool)]| {
+            let (lean, weights) = learn(&learned.iter().map(|(view, yes)| (view, *yes, 1.0)).collect::<Vec<_>>());
             asked.iter().filter(|((first, x), yes)| (first + lean + dot(x, &weights) > 0.0) == *yes).count() as f32 / asked.len() as f32
         };
         let mut seed = 7u64;
         let mut results = vec![right(&[], &views)];
-        for count in [4, 8, 16, 32] {
+        for count in [1, 4, 8, 16, 32] {
             let mut sum = 0.0;
             for _ in 0..40 {
                 let mut mixed = views.clone();
@@ -324,7 +359,8 @@ mod tests {
             }
             results.push(sum / 40.0);
         }
-        println!("right after learning from 0, 4, 8, 16 and 32: {results:.2?}");
-        assert!(results[0] > 0.7 && results[3] > 0.8 && results[4] > 0.85, "{results:?}");
+        println!("right after learning from 0, 1, 4, 8, 16 and 32: {results:.2?}");
+        // Never worse for having learned something.
+        assert!(results[0] > 0.7 && results[1] > 0.7 && results[2] > 0.75 && results[4] > 0.8 && results[5] > 0.88, "{results:?}");
     }
 }

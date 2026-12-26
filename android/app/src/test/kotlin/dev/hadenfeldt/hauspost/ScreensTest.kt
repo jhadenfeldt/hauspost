@@ -18,6 +18,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
@@ -36,12 +37,12 @@ import dev.hadenfeldt.hauspost.ui.InboxSettingsScreen
 import dev.hadenfeldt.hauspost.ui.LocalPalette
 import dev.hadenfeldt.hauspost.ui.LogScreen
 import dev.hadenfeldt.hauspost.ui.NotificationsScreen
+import dev.hadenfeldt.hauspost.ui.PeekCard
 import dev.hadenfeldt.hauspost.ui.ReplyBarHeight
 import dev.hadenfeldt.hauspost.ui.SettingsScreen
 import dev.hadenfeldt.hauspost.ui.AccountScreen
 import dev.hadenfeldt.hauspost.ui.SpamScreen
 import dev.hadenfeldt.hauspost.ui.ToastBar
-import dev.hadenfeldt.hauspost.ui.TrialScreen
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -62,6 +63,7 @@ import uniffi.hauspost.NoHandle
 import uniffi.hauspost.Sender
 import uniffi.hauspost.Sorting
 import uniffi.hauspost.Undo
+import uniffi.hauspost.Unsubscribe
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
@@ -199,30 +201,6 @@ class ScreensTest {
         assertEquals(setOf(2L), tabs)
     }
 
-    private val tried get() = TrialState(size = 123_000_000, downloaded = 123_000_000, read = 60, sorting = 9_100, opening = 640, memory = 41_000_000, priority = new, other = updates + seen.take(2))
-
-    @Test fun trialDark() = show("trial-dark") { TrialScreen(tried, inbox.accounts, {}, {}, {}, { _, _ -> }) }
-
-    @Test fun trialLight() = show("trial-light", dark = false) { WithContacts { TrialScreen(tried, inbox.accounts, {}, {}, {}, { _, _ -> }) } }
-
-    @Test fun trialBefore() = show("trial-before") { TrialScreen(TrialState(size = 123_000_000), inbox.accounts, {}, {}, {}, { _, _ -> }) }
-
-    @Test fun trialDownloading() = show("trial-downloading") {
-        TrialScreen(TrialState(size = 123_000_000, downloaded = 50_000_000, downloading = true), inbox.accounts, {}, {}, {}, { _, _ -> })
-    }
-
-    @Test
-    @Config(qualifiers = "w390dp-h844dp-xhdpi", fontScale = 1.6f)
-    fun trialWithLargeText() = show("trial-large-text") { TrialScreen(tried, inbox.accounts, {}, {}, {}, { _, _ -> }) }
-
-    @Test fun trialMovesMail() {
-        val moved = mutableListOf<String>()
-        compose.setContent { HauspostTheme { TrialScreen(tried.copy(priority = new.take(1), other = updates.take(1)), inbox.accounts, {}, {}, {}, { row, up -> moved += "${row.sender} $up" }) } }
-        compose.onNodeWithContentDescription("Move to Other").performClick()
-        compose.onNodeWithContentDescription("Move to Priority").performClick()
-        assertEquals(listOf("Nora Lindqvist false", "Parcel Post true"), moved)
-    }
-
     @Test fun inboxLight() = show("inbox-light", dark = false) { Inbox(inbox) }
 
     private val updates = listOf(
@@ -292,6 +270,89 @@ class ScreensTest {
         assertEquals(listOf(Category.PRIMARY, null), chosen)
     }
 
+    private val halves = sorted.copy(halves = Halves(3, 6), priority = PriorityState(1, 1), group = null)
+
+    @Test fun priorityDark() = show("priority-dark") { Inbox(halves) }
+
+    @Test fun priorityLight() = show("priority-light", dark = false) { WithContacts { Inbox(halves) } }
+
+    @Test fun otherDark() = show("other-dark") { Inbox(halves.copy(new = updates, other = true, priority = PriorityState(1, 1, sorting = true))) }
+
+    @Test fun nothingInPriority() = show("priority-nothing") { Inbox(halves.copy(new = emptyList(), halves = Halves(0, 6), counts = emptyMap())) }
+
+    @Test
+    @Config(qualifiers = "w390dp-h844dp-xhdpi", fontScale = 1.6f)
+    fun priorityWithLargeText() = show("priority-large-text") { Inbox(halves) }
+
+    @Test fun switchingToOtherAndPeeking() {
+        val did = mutableListOf<String>()
+        compose.setContent {
+            HauspostTheme { InboxScreen(halves, {}, {}, {}, {}, { did += "open" }, { _, _, _ -> }, {}, {}, {}, {}, onOther = { did += "other $it" }, onPeek = { row, seen -> did += "peek ${row.sender} $seen" }) }
+        }
+        compose.onNodeWithText("Other").performClick()
+        compose.onNodeWithText("Nora", substring = true).performTouchInput { longClick() }
+        compose.onNodeWithText("Tomás", substring = true).performTouchInput { longClick() }
+        compose.waitForIdle()
+        assertEquals(listOf("other true", "peek Nora Lindqvist false", "peek Tomás Rey true"), did)
+    }
+
+    @Composable
+    private fun Peeking(peek: Peek, did: (String) -> Unit = {}) {
+        Inbox(halves)
+        PeekCard(peek, home, { did("close") }, { did("open") }, { did("reply") }, { did("archive") }, { did("read") }, { did("priority $it") })
+    }
+
+    private val peek = Peek(new[0], seen = false, message = conversation.messages.last(), loading = false, priority = true)
+
+    private fun card(name: String, dark: Boolean = true, peek: Peek) {
+        compose.setContent { HauspostTheme(dark) { Peeking(peek) } }
+        compose.onNode(isDialog()).captureRoboImage("build/screens/$name.png")
+    }
+
+    @Test fun peekDark() = card("peek-dark", peek = peek)
+
+    @Test fun peekLight() = card("peek-light", dark = false, peek.copy(seen = true, priority = null))
+
+    @Test
+    @Config(qualifiers = "w390dp-h844dp-xhdpi", fontScale = 1.6f)
+    fun peekWithLargeText() = card("peek-large-text", peek = peek.copy(message = peek.message!!.copy(text = "A long line about the cabin. ".repeat(80))))
+
+    @Test fun peekActions() {
+        val did = mutableListOf<String>()
+        compose.setContent { HauspostTheme { Peeking(peek) { did += it } } }
+        for (action in listOf("Open", "Reply", "Archive", "Read", "Move to Other")) compose.onNodeWithContentDescription(action).performClick()
+        assertEquals(listOf("open", "reply", "archive", "read", "priority false"), did)
+    }
+
+    private fun newsletter(way: Unsubscribe, state: Unsubscribing? = null) = parcel.copy(
+        subject = "Our spring", priority = false, unsubscribing = state?.let { mapOf("2" to it) }.orEmpty(),
+        messages = parcel.messages.map { it.copy(sender = "Allotment Shop", address = "news@shop.example", unsubscribe = way) },
+    )
+    private val request = Unsubscribe.Ask("lists.shop.example", "https://lists.shop.example/u")
+
+    @Test fun newsletterDark() = show("conversation-newsletter-dark") { ConversationScreen(newsletter(request), home, {}, {}, {}, {}, {}, {}, {}) }
+
+    @Test fun unsubscribedLight() = show("conversation-unsubscribed-light", dark = false) {
+        ConversationScreen(newsletter(request, Unsubscribing.Asked), home, {}, {}, {}, {}, {}, {}, {})
+    }
+
+    @Test fun unsubscribingFailed() = show("conversation-unsubscribe-failed") {
+        ConversationScreen(newsletter(request, Unsubscribing.Failed), home, {}, {}, {}, {}, {}, {}, {})
+    }
+
+    @Test fun unsubscribingAsksFirst() {
+        val did = mutableListOf<String>()
+        compose.setContent {
+            HauspostTheme(true) { ConversationScreen(newsletter(request), home, {}, {}, {}, {}, {}, {}, {}, onPriority = { did += "priority $it" }, onUnsubscribe = { did += "unsubscribe $it" }) }
+        }
+        compose.onNodeWithText("Move to Priority").performClick()
+        compose.onNodeWithText("Unsubscribe").performClick()
+        compose.onNode(isDialog()).captureRoboImage("build/screens/unsubscribe-dialog.png")
+        assertEquals(listOf("priority true"), did)
+        compose.onNode(androidx.compose.ui.test.hasText("Unsubscribe") and androidx.compose.ui.test.hasAnyAncestor(isDialog())).performClick()
+        assertEquals(listOf("priority true", "unsubscribe 2"), did)
+    }
+
     @Test fun nothingNew() = show("nothing-new") {
         val toast = Toast.Moved(Move.Archived, Undo(NoHandle))
         Inbox(inbox.copy(new = emptyList(), counts = emptyMap(), problems = mapOf(1L to MailException.Offline("x")), toast = toast))
@@ -352,7 +413,7 @@ class ScreensTest {
     @Test fun add() = show("add") { AddAccountScreen(AddAccount(), true, {}, {}, {}, {}) }
 
     @Test fun notifications() = show("notifications") {
-        NotificationsScreen(Delivery.Regular, inbox.accounts, true, false, true, {}, {}, {}, {}, {}, {})
+        NotificationsScreen(Delivery.Regular, inbox.accounts, true, false, true, {}, {}, {}, {}, {}, {}, onlyPriority = false)
     }
 
     @Test fun notificationsRestricted() = show("notifications-restricted", dark = false) {
@@ -491,7 +552,29 @@ class ScreensTest {
     @Config(qualifiers = "w390dp-h844dp-xhdpi", fontScale = 1.6f)
     fun settingsWithLargeText() = show("settings-large-text") { Settings() }
 
-    @Test fun inboxSettings() = show("settings-inbox") { InboxSettingsScreen(Swipes(), listOf(Category.UPDATES), {}, {}, { _, _ -> }) }
+    @Test fun inboxSettings() = show("settings-inbox") { InboxSettings(PriorityState(size = 123_000_000)) }
+
+    @Composable
+    private fun InboxSettings(priority: PriorityState, onDownload: () -> Unit = {}, onRemove: () -> Unit = {}) =
+        InboxSettingsScreen(Swipes(), listOf(Category.UPDATES), priority, {}, {}, { _, _ -> }, onDownload, onRemove)
+
+    private val ready = PriorityState(size = 123_000_000, downloaded = 123_000_000)
+
+    @Test fun inboxSettingsWithPriority() = show("settings-inbox-priority", dark = false) { InboxSettings(ready) }
+
+    @Test fun inboxSettingsDownloading() = show("settings-inbox-downloading") { InboxSettings(PriorityState(size = 123_000_000, downloaded = 50_000_000, downloading = true)) }
+
+    @Test fun turningPriorityOnAndOff() {
+        val did = mutableListOf<String>()
+        var priority by mutableStateOf(PriorityState(size = 123_000_000))
+        compose.setContent { HauspostTheme { InboxSettings(priority, { did += "on" }, { did += "off" }) } }
+        compose.onNodeWithText("Turn on", substring = true).performScrollTo().performClick()
+        priority = ready
+        compose.onNodeWithText("Turn off", substring = true).performScrollTo().performClick()
+        assertEquals(listOf("on"), did) // asks first
+        compose.onNodeWithText("Remove").performClick()
+        assertEquals(listOf("on", "off"), did)
+    }
 
     @Test fun settingsLeadToTheirPages() {
         val did = mutableListOf<String>()
@@ -523,13 +606,13 @@ class ScreensTest {
 
     @Test fun accountPageDark() = show("account-dark") { AccountScreen(studio.copy(color = 7u), {}, {}, {}) }
 
-    @Test fun accountPage() = show("account", dark = false) { AccountScreen(studio, {}, {}, {}) }
+    @Test fun accountPage() = show("account", dark = false) { AccountScreen(studio, {}, {}, {}, hasPriority = true) }
 
     @Test fun turningOffACategory() {
         var categories by mutableStateOf(listOf(Category.UPDATES, Category.PROMOTIONS))
         compose.setContent {
             HauspostTheme(true) {
-                InboxSettingsScreen(Swipes(), categories, {}, {}, { c, on -> categories = if (on) categories + c else categories - c })
+                InboxSettingsScreen(Swipes(), categories, PriorityState(), {}, {}, { c, on -> categories = if (on) categories + c else categories - c }, {}, {})
             }
         }
         compose.onNodeWithText("Promotions").performClick()
@@ -539,7 +622,7 @@ class ScreensTest {
 
     @Test fun choosingASwipe() {
         var swipes by mutableStateOf(Swipes())
-        compose.setContent { HauspostTheme(true) { InboxSettingsScreen(swipes, emptyList(), {}, { swipes = it }, { _, _ -> }) } }
+        compose.setContent { HauspostTheme(true) { InboxSettingsScreen(swipes, emptyList(), PriorityState(), {}, { swipes = it }, { _, _ -> }, {}, {}) } }
         compose.onNodeWithText("Swipe left").performClick()
         compose.onNodeWithText("Delete").performClick()
         compose.waitForIdle()
@@ -548,12 +631,13 @@ class ScreensTest {
 
     @Test fun renamingAnAccount() {
         var saved: Account? = null
-        compose.setContent { HauspostTheme { AccountScreen(studio, {}, { saved = it }, {}) } }
+        compose.setContent { HauspostTheme { AccountScreen(studio, {}, { saved = it }, {}, hasPriority = true) } }
         compose.onNodeWithText("Name").performTextReplacement("  Büro ")
         compose.onNodeWithText("Show in All").performClick()
         compose.onNodeWithText("Sort new mail").performClick()
+        compose.onNodeWithText("Priority and Other").performClick()
         compose.onNodeWithText("Save").performClick()
-        assertEquals(studio.copy(name = "Büro", inUnified = !studio.inUnified, sorting = false), saved)
+        assertEquals(studio.copy(name = "Büro", inUnified = !studio.inUnified, sorting = false, priority = false), saved)
     }
 
     @Test fun swipesAndTapsDoWhatTheySay() {

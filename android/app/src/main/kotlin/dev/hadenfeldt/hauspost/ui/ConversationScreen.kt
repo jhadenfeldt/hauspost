@@ -1,5 +1,14 @@
 package dev.hadenfeldt.hauspost.ui
 
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.material3.AlertDialog
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Box
+import androidx.core.net.toUri
+import android.content.Intent
+import android.content.Context
+import android.content.ActivityNotFoundException
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -50,10 +59,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.hadenfeldt.hauspost.OpenConversation
 import dev.hadenfeldt.hauspost.R
+import dev.hadenfeldt.hauspost.Unsubscribing
 import uniffi.hauspost.Account
 import uniffi.hauspost.Category
 import uniffi.hauspost.Message
 import uniffi.hauspost.Sorting
+import uniffi.hauspost.Unsubscribe
 
 @Composable
 fun ConversationScreen(
@@ -65,6 +76,10 @@ fun ConversationScreen(
     onSort: (Category?) -> Unit,
     /** The groups that are kept apart from Primary. */
     categories: List<Category> = listOf(Category.UPDATES, Category.PROMOTIONS),
+    /** Puts it in Priority, or in Other. */
+    onPriority: (Boolean) -> Unit = {},
+    /** Asks the sender of a message to send no more. */
+    onUnsubscribe: (message: String) -> Unit = {},
 ) {
     Column(Modifier.fillMaxSize().systemBarsPadding()) {
         Row(Modifier.padding(horizontal = 6.dp, vertical = 8.dp)) {
@@ -79,14 +94,21 @@ fun ConversationScreen(
         if (open.spam || open.messages.any { it.possibleSpam }) SpamNotice(open.spam, onNotSpam)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 28.dp)) {
             Text(
-                open.subject.ifEmpty { stringResource(R.string.no_subject) }, Modifier.padding(bottom = if (open.sorting == null) 18.dp else 0.dp).semantics { heading() },
+                open.subject.ifEmpty { stringResource(R.string.no_subject) }, Modifier.padding(bottom = if (open.sorting == null && open.priority == null) 18.dp else 0.dp).semantics { heading() },
                 fontSize = 22.sp, lineHeight = 28.sp, fontWeight = Strong,
             )
-            open.sorting?.let { SortingLine(it, categories, onSort) }
+            if (open.sorting != null || open.priority != null) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                    open.sorting?.let { SortingLine(it, categories, onSort) }
+                    open.priority?.let { MoveLine(it) { onPriority(!it) } }
+                }
+            }
             open.messages.forEachIndexed { i, message ->
                 HorizontalDivider(color = LocalPalette.current.line)
                 var expanded by rememberSaveable(message.id) { mutableStateOf(false) }
-                if (i == open.messages.lastIndex || expanded) MessageView(message, account, open.loading, open.spam) else Collapsed(message, account, open.spam) { expanded = true }
+                if (i == open.messages.lastIndex || expanded) MessageView(message, account, open.loading, open.spam) {
+                    message.unsubscribe?.let { UnsubscribeLine(it, knownName(message.sender, message.address, false), open.unsubscribing[message.id]) { onUnsubscribe(message.id) } }
+                } else Collapsed(message, account, open.spam) { expanded = true }
             }
         }
         if (onReply != null && open.messages.isNotEmpty()) ReplyBar(open.messages.last().toOthers, onReply)
@@ -136,6 +158,73 @@ private fun SortingLine(sorting: Sorting, categories: List<Category>, onSort: (C
     }
 }
 
+@Composable
+private fun MoveLine(priority: Boolean, onMove: () -> Unit) = Row(
+    Modifier.clickable(role = Role.Button, onClick = onMove).heightIn(min = 48.dp),
+    horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
+) {
+    val faint = LocalPalette.current.faint
+    Glyph(Icons.Move, null, Modifier.size(16.dp), faint)
+    Text(stringResource(if (priority) R.string.move_to_other else R.string.move_to_priority), color = faint)
+}
+
+/** Offers to get no more of this mail, and says what became of it. */
+@Composable
+private fun UnsubscribeLine(way: Unsubscribe, sender: String, state: Unsubscribing?, onUnsubscribe: () -> Unit) {
+    val palette = LocalPalette.current
+    val context = LocalContext.current
+    var asking by remember { mutableStateOf(false) }
+    val page = when (way) {
+        is Unsubscribe.Ask -> way.page
+        is Unsubscribe.Page -> way.page
+    }
+    val line = when (state) {
+        null -> null
+        Unsubscribing.Asking -> R.string.unsubscribe_asking
+        Unsubscribing.Asked -> R.string.unsubscribe_asked
+        Unsubscribing.Failed -> R.string.unsubscribe_failed
+    }
+    Column(Modifier.padding(bottom = 8.dp).semantics { liveRegion = LiveRegionMode.Polite }) {
+        if (line != null) Text(stringResource(line), Modifier.padding(vertical = 6.dp), palette.faint)
+        when {
+            state == null -> LineButton(R.string.unsubscribe) { asking = true }
+            state == Unsubscribing.Failed && page != null -> LineButton(R.string.open_page) { browse(context, page) }
+            state == Unsubscribing.Failed -> LineButton(R.string.try_again, onUnsubscribe)
+        }
+    }
+    if (asking) {
+        val (text, button) = when (way) {
+            is Unsubscribe.Ask -> stringResource(if (way.page == null) R.string.unsubscribe_by_mail else R.string.unsubscribe_by_request, way.to) to R.string.unsubscribe
+            is Unsubscribe.Page -> stringResource(R.string.unsubscribe_on_page, way.to) to R.string.open_page
+        }
+        AlertDialog(
+            onDismissRequest = { asking = false },
+            title = { Text(stringResource(R.string.unsubscribe_title, sender)) },
+            text = { Text(text) },
+            confirmButton = {
+                TextButton({
+                    asking = false
+                    if (way is Unsubscribe.Page) browse(context, way.page) else onUnsubscribe()
+                }) { Text(stringResource(button)) }
+            },
+            dismissButton = { TextButton({ asking = false }) { Text(stringResource(R.string.cancel)) } },
+        )
+    }
+}
+
+@Composable
+private fun LineButton(text: Int, onClick: () -> Unit) = Box(Modifier.clickable(role = Role.Button, onClick = onClick).heightIn(min = 48.dp), Alignment.CenterStart) {
+    Text(stringResource(text), color = LocalPalette.current.accent, fontWeight = FontWeight.SemiBold)
+}
+
+private fun browse(context: Context, page: String) {
+    try {
+        context.startActivity(Intent(Intent.ACTION_VIEW, page.toUri()))
+    } catch (_: ActivityNotFoundException) {
+        // No browser.
+    }
+}
+
 /** Says so in words, because a color alone is easy to miss. */
 @Composable
 private fun SpamNotice(isSpam: Boolean, onNotSpam: () -> Unit) {
@@ -169,7 +258,7 @@ private fun Collapsed(message: Message, account: Account, spam: Boolean, onOpen:
 }
 
 @Composable
-private fun MessageView(message: Message, account: Account, loading: Boolean, spam: Boolean) = Column(Modifier.padding(vertical = 12.dp)) {
+internal fun MessageView(message: Message, account: Account, loading: Boolean, spam: Boolean, belowSender: @Composable () -> Unit = {}) = Column(Modifier.padding(vertical = 12.dp)) {
     val palette = LocalPalette.current
     // The address too, because anyone can choose a name that looks right.
     val details = when {
@@ -189,6 +278,7 @@ private fun MessageView(message: Message, account: Account, loading: Boolean, sp
             if (details != null) Text(details, color = palette.faint, maxLines = 8, overflow = TextOverflow.Ellipsis)
         }
     }
+    belowSender()
     val text = message.text
     val html = message.html
     when {

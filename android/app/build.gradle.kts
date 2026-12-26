@@ -55,6 +55,11 @@ android {
             isIncludeAndroidResources = true
             all {
                 it.systemProperty("jna.library.path", rootDir.resolve("../core/target/debug").path)
+                // Without these, an old result would be shown again after a change to the engine, or to the mail on the server.
+                it.inputs.files(rootDir.resolve("../core/src"), rootDir.resolve("../core/bridge/src"), rootDir.resolve("../core/Cargo.lock"))
+                val server = providers.environmentVariable("HAUSPOST_TEST_SERVER").isPresent
+                it.outputs.upToDateWhen { !server }
+                it.outputs.doNotCacheIf("uses a mail server") { server }
                 it.systemProperty("robolectric.pixelCopyRenderMode", "hardware")
                 it.systemProperty("roborazzi.test.record", "true")
                 it.maxHeapSize = "2g"

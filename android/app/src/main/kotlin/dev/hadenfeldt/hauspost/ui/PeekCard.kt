@@ -1,0 +1,87 @@
+package dev.hadenfeldt.hauspost.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import dev.hadenfeldt.hauspost.Peek
+import dev.hadenfeldt.hauspost.R
+import uniffi.hauspost.Account
+
+/** The newest message of a conversation, over the inbox. It stays unread. */
+@Composable
+fun PeekCard(
+    peek: Peek, account: Account, onClose: () -> Unit, onOpen: () -> Unit,
+    /** Null when no account can send. */
+    onReply: (() -> Unit)?,
+    onArchive: () -> Unit, onRead: () -> Unit, onPriority: (Boolean) -> Unit,
+) = Dialog(onClose, DialogProperties(usePlatformDefaultWidth = false)) {
+    val palette = LocalPalette.current
+    val row = peek.row
+    Column(Modifier.padding(16.dp).widthIn(max = 520.dp).fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(palette.background)) {
+        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(start = 18.dp, end = 18.dp, top = 18.dp, bottom = 8.dp)) {
+            Text(
+                row.subject.ifEmpty { stringResource(R.string.no_subject) }, Modifier.semantics { heading() },
+                fontSize = 18.sp, lineHeight = 24.sp, fontWeight = Strong, maxLines = 4, overflow = TextOverflow.Ellipsis,
+            )
+            if (row.possibleSpam) {
+                Row(Modifier.padding(top = 8.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+                    Glyph(Icons.Spam, null)
+                    Text(stringResource(R.string.possible_spam))
+                }
+            }
+            peek.message?.let { MessageView(it, account, peek.loading, spam = row.possibleSpam) }
+        }
+        HorizontalDivider(color = palette.line)
+        Row(Modifier.padding(4.dp)) {
+            val action = Modifier.weight(1f)
+            Action(Icons.Browser, R.string.open, action, onClick = onOpen)
+            onReply?.let { Action(Icons.Reply, R.string.reply, action, onClick = it) }
+            Action(Icons.Archive, R.string.archive, action, onClick = onArchive)
+            Action(if (peek.seen) Icons.Unread else Icons.Check, if (peek.seen) R.string.mark_unread else R.string.mark_read, action, onClick = onRead)
+            peek.priority?.let {
+                Action(Icons.Move, if (it) R.string.to_other else R.string.to_priority, action, if (it) R.string.move_to_other else R.string.move_to_priority) { onPriority(!it) }
+            }
+        }
+    }
+}
+
+/** The word on it is short, so [says] can tell a screen reader more. */
+@Composable
+private fun Action(icon: ImageVector, text: Int, modifier: Modifier, says: Int = text, onClick: () -> Unit) {
+    val label = stringResource(says)
+    Column(
+        modifier.clip(RoundedCornerShape(8.dp)).clickable(role = Role.Button, onClick = onClick).heightIn(min = 60.dp).padding(horizontal = 2.dp, vertical = 8.dp)
+            .semantics(mergeDescendants = true) { contentDescription = label },
+        Arrangement.spacedBy(4.dp), Alignment.CenterHorizontally,
+    ) {
+        Glyph(icon, null)
+        Text(stringResource(text), fontSize = 12.sp, lineHeight = 15.sp, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+}

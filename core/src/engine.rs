@@ -2,9 +2,12 @@ use crate::backend::*;
 use crate::log::{note, went};
 use crate::store::{Account, Draft, DraftState, InboxRow, Message, NEW_ARCHIVE, Notice, Section, Sender, Sorting, Source, Store};
 use crate::text::{Address, html_to_text, join, parse_addresses, reply_subject, with_quote};
+use crate::unsubscribe::{self, Unsubscribe};
 use crate::{Error, Result};
 use std::collections::HashMap;
 use std::path::Path;
+use crate::priority::{Priority, take_old_choices};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -33,6 +36,8 @@ pub struct Engine {
     syncing: Mutex<HashMap<i64, Arc<Mutex<()>>>>,
     /// Ids that changed since the app started, from old to new. An [`Undo`] may have the old one.
     moved: Mutex<HashMap<(i64, String), String>>,
+    /// Whether Priority has taken every choice of the user into account.
+    learned: AtomicBool,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -59,7 +64,7 @@ impl Engine {
     }
 
     fn with(store: Store) -> Self {
-        Self { store: Mutex::new(store), reader: None, syncing: Mutex::default(), moved: Mutex::default() }
+        Self { store: Mutex::new(store), reader: None, syncing: Mutex::default(), moved: Mutex::default(), learned: AtomicBool::new(true) }
     }
 
     fn store(&self) -> MutexGuard<'_, Store> {
@@ -124,7 +129,80 @@ impl Engine {
     }
 
     pub fn new_count_in(&self, accounts: impl IntoIterator<Item = i64>, category: Category) -> Result<u32> {
-        self.reader().new_count(accounts, category)
+        self.reader().new_count(accounts, category, None)
+    }
+
+    /// How much is new in Priority, or in Other.
+    pub fn new_count_by(&self, accounts: impl IntoIterator<Item = i64>, priority: bool) -> Result<u32> {
+        self.reader().new_count(accounts, Category::Primary, Some(priority))
+    }
+
+    // ---- Priority and Other ----
+
+    /// Whether what matters is told apart in this account.
+    pub fn set_priority(&self, account: i64, on: bool) -> Result<()> {
+        self.store().set_priority(account, on)
+    }
+
+    /// Whether a conversation in the inbox matters. `None` when it is not sorted that way.
+    pub fn priority(&self, account: i64, thread: &str) -> Result<Option<bool>> {
+        self.reader().priority(account, thread)
+    }
+
+    /// Puts a conversation in Priority or Other at once. The next [`Engine::sort_by_priority`] learns from it.
+    /// `None` leaves it to the model again. Returns what the user had chosen before.
+    pub fn choose_priority(&self, account: i64, thread: &str, priority: Option<bool>) -> Result<Option<bool>> {
+        let before = self.store().choose_priority(account, thread, priority)?;
+        self.learned.store(false, Ordering::Relaxed);
+        Ok(before)
+    }
+
+    /// Whether there is anything to do for [`Engine::sort_by_priority`]. Quick, and needs no model.
+    pub fn needs_priority(&self) -> Result<bool> {
+        Ok(!self.learned.load(Ordering::Relaxed) || !self.reader().unread_by_model(1)?.is_empty())
+    }
+
+    /// Lets the model read up to `limit` new messages, and judges all that is unread by what the user chose.
+    /// Returns true while there is more to read.
+    pub fn sort_by_priority(&self, model: &Priority, limit: u32) -> Result<bool> {
+        let start = Instant::now();
+        self.learned.store(true, Ordering::Relaxed); // before looking, so that a choice made meanwhile is not missed
+        let (mail, chosen) = {
+            let store = self.reader();
+            (store.unread_by_model(limit)?, store.choices_to_read()?)
+        };
+        let read = |texts: Vec<String>| model.read(&texts).map_err(|e| Error::Protocol(e.to_string()));
+        let mut texts: Vec<String> = mail.iter().map(|(.., text)| text.clone()).collect();
+        texts.extend(chosen.iter().map(|(_, text)| text.clone()));
+        let mut meanings = read(texts)?;
+        let of_choices = meanings.split_off(mail.len());
+        let count = mail.len();
+        let mail: Vec<_> = mail.into_iter().zip(meanings).map(|((account, id, _), m)| (account, id, m)).collect();
+        let chosen: Vec<_> = chosen.into_iter().map(|(id, _)| id).zip(of_choices).collect();
+        let (choices, understood) = {
+            let mut store = self.store();
+            store.save_meanings(&mail, &chosen)?;
+            (store.priority_choices()?, store.understood()?)
+        };
+        let judged = model.judge(&choices, &understood);
+        let changed: Vec<_> = understood.iter().zip(judged).filter(|(m, now)| m.priority != *now).map(|(m, now)| (m.account, m.email.as_str(), now)).collect();
+        self.store().save_judged(&changed)?;
+        note!("priority: read {count}, moved {}, learned from {} choices ({} ms)", changed.len(), choices.len(), start.elapsed().as_millis());
+        Ok(count as u32 == limit)
+    }
+
+    /// Takes over what the user chose in the trial of version 0.6.0, which kept it beside the model.
+    pub fn take_old_choices(&self, folder: &Path) -> Result<()> {
+        take_old_choices(folder, |old| {
+            self.store().add_old_choices(&old)?;
+            self.learned.store(false, Ordering::Relaxed);
+            Ok(())
+        })
+    }
+
+    /// Forgets what the model has read and what the user chose.
+    pub fn forget_priority(&self) -> Result<()> {
+        self.store().forget_priority()
     }
 
     /// New mail to notify the user of, in every group. Mail read or moved in the meantime is not in it, so whatever
@@ -195,9 +273,9 @@ impl Engine {
         store.enqueue(account, &updates)
     }
 
-    /// Marks everything under New as seen, for these accounts or the unified inbox.
-    pub fn mark_all_seen(&self, accounts: impl IntoIterator<Item = i64>) -> Result<Undo> {
-        let new = self.inbox(accounts, Section::New, 0, u32::MAX)?;
+    /// Marks everything in a section as seen, for these accounts or the unified inbox.
+    pub fn mark_all_seen(&self, accounts: impl IntoIterator<Item = i64>, section: Section) -> Result<Undo> {
+        let new = self.inbox(accounts, section, 0, u32::MAX)?;
         self.mark_these_seen(&new.into_iter().map(|r| (r.account, r.thread)).collect::<Vec<_>>())
     }
 
@@ -300,6 +378,31 @@ impl Engine {
             now = next.clone();
         }
         now
+    }
+
+    /// Asks the sender of a message to send no more. When that takes a message, it waits to be sent
+    /// like any other, and the next sync takes it along. Uses the network.
+    pub fn unsubscribe(&self, account: i64, thread: &str, email: &str) -> Result<()> {
+        let message = self.conversation(account, thread)?.into_iter().find(|m| m.id == email);
+        let envelope = message.and_then(|m| m.body).unwrap_or_default().envelope;
+        match envelope.unsubscribe {
+            Some(Unsubscribe::OneClick { url }) => unsubscribe::one_click(&url),
+            Some(Unsubscribe::Mail { to, subject, body }) => {
+                let senders = self.senders()?;
+                let here = || senders.iter().filter(|s| s.account == account);
+                // The list knows the address it was sent to.
+                let to_me = |s: &&Sender| envelope.to.iter().chain(&envelope.cc).any(|a| same(&a.email, &s.email));
+                let from = here().find(to_me).or_else(|| here().next());
+                let from = from.ok_or_else(|| Error::Protocol("this account cannot send mail".into()))?;
+                let draft = self.start_draft(from, None, |d| {
+                    d.to = to.clone();
+                    d.subject = subject.clone();
+                    d.body = body.clone();
+                })?;
+                self.send_later(&draft, Duration::ZERO)
+            }
+            Some(Unsubscribe::Page { .. }) | None => Err(Error::Protocol("this has to be done on a web page".into())),
+        }
     }
 
     // ---- Writing ----
@@ -493,11 +596,6 @@ impl Engine {
         let exchange = self.exchange_lock(account);
         let _one_at_a_time = lock(&exchange);
         self.send_due(account, &self.remote_id(account)?, backend)
-    }
-
-    /// Whether the user has written to this address before.
-    pub fn has_written_to(&self, address: &str) -> Result<bool> {
-        self.reader().has_written_to(address)
     }
 
     /// People the user has mail from, for completing an address.

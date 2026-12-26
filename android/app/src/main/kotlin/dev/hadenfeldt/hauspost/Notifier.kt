@@ -29,7 +29,11 @@ class Notifier(private val context: Context, private val mail: Mail) {
         val accounts = mail.accounts()
         channels(accounts)
         val onlyPrimary = Delivery.onlyPrimary(context)
-        val notices = mail.notices().filter { !onlyPrimary || it.category == Category.PRIMARY }
+        val onlyPriority = Delivery.onlyPriority(context)
+        val notices = mail.notices().filter {
+            // What the model has not read could matter.
+            (!onlyPrimary || it.category == Category.PRIMARY) && (!onlyPriority || it.priority != false)
+        }
         Log.write("notifications: ${notices.size} new conversations, ${notices.count { it.alert }} of them to announce, app visible: $visible")
         val shown = manager.activeNotifications.mapNotNull { it.tag }.toSet()
         val wanted = mutableSetOf<String>()

@@ -10,6 +10,7 @@ mod wire;
 
 pub use find::{find_server, with_login};
 
+use crate::unsubscribe;
 use crate::backend::*;
 use crate::category::{Hints, categorize};
 use crate::jmap::possible_spam;
@@ -37,7 +38,7 @@ const GOOGLE_GROUPS: [(&str, Category); 3] = [
     ("{category:updates category:social category:forums}", Category::Updates),
     ("category:promotions", Category::Promotions),
 ];
-const REPLY_HEADERS: &str = "BODY.PEEK[HEADER.FIELDS (REPLY-TO TO CC MESSAGE-ID REFERENCES)]";
+const REPLY_HEADERS: &str = "BODY.PEEK[HEADER.FIELDS (REPLY-TO TO CC MESSAGE-ID REFERENCES LIST-UNSUBSCRIBE LIST-UNSUBSCRIBE-POST)]";
 /// Starts the thread of a message that has no Message-ID, and so cannot have answers.
 const ALONE: &str = "alone:";
 
@@ -1034,6 +1035,10 @@ impl Session {
             cc: mime::addresses(m.cc()),
             message_id: m.message_id().map(Into::into).into_iter().collect(),
             references: m.references().iter().flat_map(|l| l.iter()).map(Into::into).collect(),
+            unsubscribe: {
+                let header = |name: &str| m.headers().all(name).next().map(|h| String::from_utf8_lossy(h.raw_value()).into_owned()).unwrap_or_default();
+                unsubscribe::find(&header("List-Unsubscribe"), &header("List-Unsubscribe-Post"))
+            },
         });
         Ok(Body { text: text(false), html: text(true), envelope: envelope.unwrap_or_default() })
     }

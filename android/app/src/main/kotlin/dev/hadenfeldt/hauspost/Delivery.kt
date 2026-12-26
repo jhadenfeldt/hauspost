@@ -37,6 +37,7 @@ enum class Delivery {
         private const val CHOICE = "delivery"
         private const val ASKED = "asked"
         private const val ONLY_PRIMARY = "only_primary"
+        private const val ONLY_PRIORITY = "only_priority"
 
         private fun settings(context: Context) = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
@@ -48,6 +49,11 @@ enum class Delivery {
         fun onlyPrimary(context: Context) = settings(context).getBoolean(ONLY_PRIMARY, true)
 
         fun setOnlyPrimary(context: Context, on: Boolean) = settings(context).edit { putBoolean(ONLY_PRIMARY, on) }
+
+        /** Whether mail in Other arrives without a notification. */
+        fun onlyPriority(context: Context) = settings(context).getBoolean(ONLY_PRIORITY, false)
+
+        fun setOnlyPriority(context: Context, on: Boolean) = settings(context).edit { putBoolean(ONLY_PRIORITY, on) }
 
         /** Starts or stops the background work, as chosen. Doing it again does no harm. */
         fun arrange(context: Context) {

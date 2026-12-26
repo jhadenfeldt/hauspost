@@ -306,7 +306,7 @@ fn a_conversation_is_one_row() {
     engine.mark_seen(a, "t2", true).unwrap();
     assert_eq!(engine.new_count(Some(a)).unwrap(), 0);
     engine.mark_seen(a, "t2", false).unwrap();
-    engine.mark_all_seen(None).unwrap();
+    engine.mark_all_seen(None, Section::New).unwrap();
     assert_eq!(engine.new_count(None).unwrap(), 0);
 }
 
@@ -319,7 +319,7 @@ fn marking_all_as_read_can_be_undone() {
     sync_all(&engine, a, &server);
     let other = Fake::with(vec![mail(4, false)]);
     sync_all(&engine, b, &other);
-    let undo = engine.mark_all_seen(None).unwrap();
+    let undo = engine.mark_all_seen(None, Section::New).unwrap();
     assert_eq!(engine.new_count(None).unwrap(), 0);
     // The servers know already when it is undone.
     sync_all(&engine, a, &server);
@@ -389,6 +389,7 @@ fn a_reply_goes_to_the_right_people_from_the_right_address() {
         cc: vec![eve, bob, address("", "sender@example.org")],
         message_id: vec!["m1@x".into()],
         references: vec!["m0@x".into()],
+        unsubscribe: None,
     });
     let mut d = engine.reply(a, "t1", false, intro).unwrap();
     assert_eq!((d.to.as_str(), d.cc.as_str(), d.subject.as_str()), ("Sender 1 <sender@example.org>", "", "Re: Subject 1"));
@@ -512,6 +513,7 @@ fn an_update_keeps_accounts_and_mail() {
     keeps_accounts_and_mail("0.2.0", include_str!("version-0.2.0.sql"), 1);
     keeps_accounts_and_mail("0.3.0", include_str!("version-0.3.0.sql"), 1);
     keeps_accounts_and_mail("0.4.0", include_str!("version-0.4.0.sql"), 1);
+    keeps_accounts_and_mail("0.6.0", include_str!("version-0.6.0.sql"), 1);
 }
 
 fn stored_by(version: &str, database: &str) -> std::path::PathBuf {
@@ -609,7 +611,7 @@ fn new_mail_is_in_three_groups() {
     }
 
     // Marking New as read leaves the other groups alone.
-    engine.mark_all_seen(None).unwrap();
+    engine.mark_all_seen(None, Section::New).unwrap();
     assert_eq!(show(None), ["", "t2", "t9 t3", "t6 t4 t1"]);
 
     // A whole group goes to the archive of each account, and comes back.
@@ -794,6 +796,185 @@ fn some_accounts_together() {
     assert_eq!(shown(&[c, a], Section::Seen), ["t6", "t4"]);
     assert_eq!(shown(&[], Section::New), ["t3", "t2", "t1"]);
     assert_eq!(engine.new_count([a, b]).unwrap(), 2);
-    engine.mark_all_seen([a, c]).unwrap();
+    engine.mark_all_seen([a, c], Section::New).unwrap();
     assert_eq!(shown(&[], Section::New), ["t2"]);
+}
+
+/// In place of the model: texts with a word that asks for something mean the same as the description of
+/// Priority. Everything else means the same as that of Other, and each word adds a little of its own.
+#[derive(Clone)]
+struct Words(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+impl priority::Reader for Words {
+    fn read(&self, text: &str) -> std::io::Result<Vec<f32>> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut numbers = vec![0.0; 384];
+        let asks = ["please", "bitte", "personally"].iter().any(|w| text.to_lowercase().contains(w));
+        numbers[usize::from(asks)] = 0.3;
+        for (n, word) in ["Invoice", "Party"].iter().enumerate() {
+            numbers[2 + n] = if text.contains(word) { 1.0 } else { 0.0 };
+        }
+        Ok(numbers)
+    }
+}
+
+fn words() -> (Words, priority::Priority) {
+    let words = Words(std::sync::Arc::default());
+    (words.clone(), priority::Priority::with(Box::new(words)).unwrap())
+}
+
+fn about(n: i64, subject: &str) -> Email {
+    Email { subject: subject.into(), ..mail(n, false) }
+}
+
+#[test]
+fn what_matters_comes_first() {
+    let engine = Engine::in_memory().unwrap();
+    let (work, home) = (add(&engine, "a"), add(&engine, "b"));
+    let news = in_group(4, "bot@x.org", Category::Updates);
+    let server = Fake::with(vec![about(1, "Please call"), about(2, "Party"), about(3, "Invoice 1"), news]);
+    sync_all(&engine, work, &server);
+    sync_all(&engine, home, &Fake::with(vec![about(5, "Invoice 2"), about(6, "Please come")]));
+    let (words, model) = words();
+    let start = words.0.load(std::sync::atomic::Ordering::Relaxed);
+    let read = || words.0.load(std::sync::atomic::Ordering::Relaxed) - start;
+    let show = |account| [Section::Priority, Section::Other].map(|s| threads(&engine, account, s).join(" "));
+
+    // Everything waits in Other, and notifications say that nothing is known yet.
+    assert_eq!(show(None), ["", "t6 t5 t3 t2 t1"]);
+    assert!(engine.needs_priority().unwrap());
+    assert!(engine.sort_by_priority(&model, 2).unwrap()); // the newest first
+    assert_eq!((show(None), read()), (["t6".into(), "t5 t3 t2 t1".into()], 2));
+    assert!(!engine.sort_by_priority(&model, 9).unwrap());
+    assert_eq!((show(None), read()), (["t6 t1".into(), "t5 t3 t2".into()], 5)); // not the one in Updates
+    assert!(!engine.needs_priority().unwrap());
+    assert_eq!([true, false].map(|p| engine.new_count_by(None, p).unwrap()), [2, 3]);
+    assert_eq!([true, false].map(|p| engine.new_count_by([home], p).unwrap()), [1, 1]);
+    assert_eq!((threads(&engine, None, Section::Updates), engine.new_count(None).unwrap()), (vec!["t4".to_string()], 5));
+
+    // Among only a handful, everything would be far from the middle. Real inboxes have more.
+    let crowd = add(&engine, "c");
+    engine.update_account(crowd, "c", 0, false).unwrap();
+    sync_all(&engine, crowd, &Fake::with((1..=60).map(|n| about(n, "Notes")).collect()));
+    engine.sort_by_priority(&model, 99).unwrap();
+
+    // A choice counts at once, and then for similar mail in the same account.
+    engine.choose_priority(work, "t3", Some(true)).unwrap();
+    assert_eq!(show(Some(work)), ["t3 t1", "t2"]);
+    assert!(engine.needs_priority().unwrap());
+    *server.changed.lock().unwrap() = Some((7..10).map(|n| format!("e{n}")).collect());
+    server.mail.lock().unwrap().extend([about(7, "Invoice 3"), about(8, "Invoice 4"), about(9, "Party again")]);
+    engine.sync(work, &server).unwrap();
+    engine.choose_priority(work, "t7", Some(true)).unwrap(); // before the model has read it
+    engine.sort_by_priority(&model, 9).unwrap();
+    assert_eq!(show(Some(work)), ["t8 t7 t3 t1", "t9 t2"]);
+    assert_eq!(engine.choose_priority(work, "t2", Some(true)).unwrap(), None);
+    assert_eq!(engine.choose_priority(work, "t2", None).unwrap(), Some(true)); // as if it had never been moved
+    engine.sort_by_priority(&model, 9).unwrap();
+    assert_eq!(show(Some(work)), ["t8 t7 t3 t1", "t9 t2"]);
+    engine.choose_priority(work, "t3", Some(false)).unwrap(); // the other way
+    assert_eq!(engine.priority(work, "t3").unwrap(), Some(false));
+    assert_eq!((engine.priority(work, "t1").unwrap(), engine.priority(work, "t4").unwrap()), (Some(true), None)); // Updates is not sorted this way
+
+    // Off for one account: all its mail counts as Priority.
+    engine.set_priority(work, false).unwrap();
+    assert_eq!(show(Some(work)), ["t9 t8 t7 t3 t2 t1", ""]);
+    assert_eq!(engine.priority(work, "t1").unwrap(), None);
+    engine.set_priority(work, true).unwrap();
+
+    // Marking one part as read leaves the other alone.
+    assert_eq!(show(Some(home)), ["t6 t5", ""]); // two invoices mattered at work, which says a little about home
+    engine.choose_priority(home, "t5", Some(false)).unwrap();
+    let undo = engine.mark_all_seen([home], Section::Other).unwrap();
+    assert_eq!(show(Some(home)), ["t6", ""]);
+    engine.undo(&undo).unwrap();
+    engine.forget_priority().unwrap();
+    assert_eq!(show(Some(home)), ["", "t6 t5"]);
+}
+
+#[test]
+fn accounts_learn_most_from_their_own_choices() {
+    let engine = Engine::in_memory().unwrap();
+    let (work, home) = (add(&engine, "a"), add(&engine, "b"));
+    // The same mail in both accounts, wanted at work and not at home.
+    for account in [work, home] {
+        sync_all(&engine, account, &Fake::with((1..=9).map(|n| about(n, "Invoice")).collect()));
+    }
+    let (_, model) = words();
+    engine.sort_by_priority(&model, 99).unwrap();
+    for n in 1..=4 {
+        engine.choose_priority(work, &format!("t{n}"), Some(true)).unwrap();
+        engine.choose_priority(home, &format!("t{n}"), Some(false)).unwrap();
+    }
+    engine.sort_by_priority(&model, 99).unwrap();
+    assert_eq!([work, home].map(|a| engine.new_count_by([a], true).unwrap()), [9, 0]);
+    // Goes with the account.
+    engine.remove_account(work).unwrap();
+    engine.sort_by_priority(&model, 99).unwrap();
+    assert_eq!(engine.new_count_by(None, true).unwrap(), 0);
+}
+
+#[test]
+fn an_answer_moves_a_conversation_and_old_mail_is_left_alone() {
+    const DAY: i64 = 24 * 60 * 60;
+    let engine = Engine::in_memory().unwrap();
+    let a = add(&engine, "a");
+    let server = Fake::with(vec![about(DAY, "Please, from long ago"), about(50 * DAY, "Notes")]);
+    sync_all(&engine, a, &server);
+    let (_, model) = words();
+    engine.sort_by_priority(&model, 9).unwrap();
+    let priority = || threads(&engine, None, Section::Priority);
+    assert!(priority().is_empty());
+    let answer = Email { thread: format!("t{}", 50 * DAY), ..about(50 * DAY + 1, "Re: Notes, please look") };
+    *server.changed.lock().unwrap() = Some(vec![answer.id.clone()]);
+    server.mail.lock().unwrap().push(answer.clone());
+    engine.sync(a, &server).unwrap();
+    assert_eq!(engine.notices().unwrap()[0].priority, Some(false)); // what is known so far
+    engine.sort_by_priority(&model, 9).unwrap();
+    assert_eq!(priority(), [answer.thread]);
+    assert_eq!(engine.notices().unwrap()[0].priority, Some(true));
+}
+
+#[test]
+fn choices_of_the_trial_are_kept() {
+    let engine = Engine::in_memory().unwrap();
+    let a = add(&engine, "a");
+    sync_all(&engine, a, &Fake::with(vec![about(1, "Invoice")]));
+    let folder = std::env::temp_dir().join(format!("hauspost-trial-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let choice = |account: i64| format!(r#"{{"account":{account},"thread":"t1","priority":true,"known":false,"meaning":{:?}}}"#, vec![0.0; 384]);
+    std::fs::write(folder.join("choices.json"), format!("[{},{}]", choice(a), choice(99))).unwrap(); // the second account is gone
+    engine.take_old_choices(&folder).unwrap();
+    engine.take_old_choices(&folder).unwrap();
+    assert_eq!(threads(&engine, None, Section::Priority), ["t1"]);
+    assert!(!folder.join("choices.json").exists());
+    std::fs::remove_dir(folder).unwrap();
+}
+
+#[test]
+fn unsubscribing_by_mail_goes_out_from_the_right_address() {
+    let way = Unsubscribe::Mail { to: "leave@list.example".into(), subject: "stop".into(), body: String::new() };
+    let (engine, server, a) = with_mail(Envelope { to: vec![address("", "alias@example.org")], unsubscribe: Some(way), ..Default::default() });
+    engine.unsubscribe(a, "t1", "e1").unwrap();
+    engine.sync(a, &server).unwrap();
+    let (sent, _) = server.sent.lock().unwrap().remove(0);
+    assert_eq!((sent.to, sent.subject.as_str(), sent.from.email.as_str()), (vec![address("", "leave@list.example")], "stop", "alias@example.org"));
+    assert!(engine.drafts().unwrap().is_empty());
+    assert!(engine.unsubscribe(a, "t1", "other").is_err());
+}
+
+#[test]
+fn a_large_inbox_is_sorted_quickly() {
+    let engine = Engine::in_memory().unwrap();
+    let a = add(&engine, "a");
+    let mail = (1..=3000).map(|n| Email { received_at: n * 600, ..about(n, if n % 7 == 0 { "Please" } else { "Notes" }) });
+    sync_all(&engine, a, &Fake { page_size: Some(500), ..Fake::with(mail.collect()) });
+    let (words, model) = words();
+    let start = std::time::Instant::now();
+    while engine.sort_by_priority(&model, 10).unwrap() {}
+    assert!(words.0.load(std::sync::atomic::Ordering::Relaxed) < 210); // only the newest are read
+    assert_eq!(engine.new_count_by(None, true).unwrap(), 28);
+    assert_eq!(threads(&engine, None, Section::Other).len(), 1000);
+    // Takes under a second. The first version took minutes.
+    assert!(start.elapsed() < Duration::from_secs(20), "{:?}", start.elapsed());
 }

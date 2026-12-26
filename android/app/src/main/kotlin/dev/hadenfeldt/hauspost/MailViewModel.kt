@@ -1,7 +1,6 @@
 package dev.hadenfeldt.hauspost
 
 import android.app.Application
-import android.os.Debug
 import android.content.Context
 import android.text.format.DateFormat
 import androidx.compose.runtime.getValue
@@ -13,6 +12,7 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -30,13 +30,12 @@ import uniffi.hauspost.InboxRow
 import uniffi.hauspost.Mail
 import uniffi.hauspost.MailException
 import uniffi.hauspost.Message
+import uniffi.hauspost.Priority
 import uniffi.hauspost.QuoteIntro
 import uniffi.hauspost.Sender
 import uniffi.hauspost.SignIn
 import uniffi.hauspost.Sorting
 import uniffi.hauspost.Undo
-import uniffi.hauspost.Trial
-import uniffi.hauspost.TrialRun
 import uniffi.hauspost.findServer
 import uniffi.hauspost.signIn
 import java.util.Date
@@ -47,10 +46,16 @@ data class UiState(
     val accounts: List<Account> = emptyList(),
     /** The accounts whose mail is shown. None means the unified inbox. */
     val tabs: Set<Long> = emptySet(),
-    /** How much is new in Primary, for each account, and under null in the unified inbox. */
+    /** How much is new in Primary, for each account, and under null in the unified inbox. With Priority, only what matters. */
     val counts: Map<Long?, Int> = emptyMap(),
-    /** What is new in Primary. */
+    /** What is new in Primary, or on the chosen page of it. */
     val new: List<InboxRow> = emptyList(),
+    /** How much is new in Priority and in Other. Null when the mail shown is not sorted that way. */
+    val halves: Halves? = null,
+    /** Which of the two is on screen. */
+    val other: Boolean = false,
+    val priority: PriorityState = PriorityState(),
+    val peek: Peek? = null,
     /** How much is new in the other groups of the chosen tab. Those without new mail are not in it. */
     val groups: Map<Category, Int> = emptyMap(),
     /** The group whose list is open, and what is new in it. */
@@ -69,6 +74,7 @@ data class UiState(
     /** What is chosen on the Notifications screen, while that is open. */
     val delivery: Delivery? = null,
     val onlyPrimary: Boolean = true,
+    val onlyPriority: Boolean = false,
     /** The groups that are kept apart from Primary. */
     val categories: List<Category> = listOf(Category.UPDATES, Category.PROMOTIONS),
     val swipes: Swipes = Swipes(),
@@ -78,8 +84,6 @@ data class UiState(
     val offerContacts: Boolean = false,
     val showSettings: Boolean = false,
     val showInboxSettings: Boolean = false,
-    /** Null while that page is closed. */
-    val trial: TrialState? = null,
     /** The text on the page of the log, while that is open. */
     val log: String? = null,
     /** The account whose page is open. */
@@ -87,6 +91,8 @@ data class UiState(
     val adding: AddAccount? = null,
     val toast: Toast? = null,
 )
+
+data class Halves(val priority: Int, val other: Int)
 
 data class OpenConversation(
     val account: Long,
@@ -98,35 +104,48 @@ data class OpenConversation(
     val loading: Boolean = true,
     /** Null when there is nothing to choose, as for spam. */
     val sorting: Sorting? = null,
+    /** Whether it is in Priority or in Other. Null when it is not sorted that way. */
+    val priority: Boolean? = null,
+    /** By message. */
+    val unsubscribing: Map<String, Unsubscribing> = emptyMap(),
 )
 
 sealed interface Toast {
     data class Moved(val how: Move, val undo: Undo, val conversations: Int = 1) : Toast
     data class Read(val undo: Undo) : Toast
     data class Sending(val draft: Long, val account: String) : Toast
+    /** [before] is what the user had chosen earlier, if anything. */
+    data class Sorted(val account: Long, val thread: String, val priority: Boolean, val before: Boolean?) : Toast
     class AlreadySent : Toast
 }
 
 enum class Move { Archived, Deleted, Spam, NotSpam }
 
-/** The page that tries out sorting mail into Priority and Other. */
-data class TrialState(
-    /** Of the model, in bytes. */
+/** The model that tells what matters. */
+data class PriorityState(
+    /** In bytes. */
     val size: Long = 0,
     val downloaded: Long = 0,
     val downloading: Boolean = false,
-    val sortingNow: Boolean = false,
-    val priority: List<InboxRow> = emptyList(),
-    val other: List<InboxRow> = emptyList(),
-    /** How many conversations were read, and what that took: milliseconds and bytes. */
-    val read: Int = 0,
-    val sorting: Int = 0,
-    val opening: Int = 0,
-    val memory: Long = 0,
+    /** Has more to read, so some mail in Other may still move. */
+    val sorting: Boolean = false,
     val error: MailException? = null,
 ) {
     val ready get() = size > 0 && downloaded == size
 }
+
+/** A preview of a conversation that leaves it unread. */
+data class Peek(
+    val row: InboxRow,
+    val seen: Boolean,
+    /** The newest one. */
+    val message: Message? = null,
+    val loading: Boolean = true,
+    /** Null when the conversation is not sorted that way. */
+    val priority: Boolean? = null,
+)
+
+enum class Unsubscribing { Asking, Asked, Failed }
 
 /** The message on the compose screen. */
 data class Composing(
@@ -180,6 +199,7 @@ class MailViewModel(
     private val sendInBackground: (delayMillis: Long) -> Unit = {},
     /** Called when there are other accounts to watch, or another way to do it. */
     private val arrangeDelivery: () -> Unit = {},
+    private val openPriority: (Mail) -> Priority = { Priority(it, App.priorityFolder(app).path) },
     openMail: () -> Mail,
 ) : AndroidViewModel(app) {
     @Suppress("unused") // used by the system
@@ -190,6 +210,7 @@ class MailViewModel(
             if (Delivery.of(app) == Delivery.Instant) PushService.start(app, refresh = true)
             (app as App).scope.launch { app.notifier.update() } // each account has its own settings in Android
         },
+        { (app as App).priority },
         { (app as App).mail },
     )
 
@@ -209,7 +230,10 @@ class MailViewModel(
 
     init {
         _state.update { it.copy(swipes = Swipes.of(app)) }
-        viewModelScope.launch { reload() }
+        viewModelScope.launch {
+            lookForModel()
+            reload()
+        }
     }
 
     /** Reads the screen's content from storage. */
@@ -218,15 +242,22 @@ class MailViewModel(
         val limit = seenLimit
         val open = _state.value.open
         val group = _state.value.group
+        val other = _state.value.other
+        val ready = _state.value.priority.ready
         val read = withContext(io) {
             val accounts = mail.accounts()
             val shown = accounts.map { it.id }.filter { it in tabs }
+            val sorted = ready && accounts.any { it.priority && if (shown.isEmpty()) it.inUnified else it.id in shown }
             _state.value.copy(
                 accounts = accounts,
                 categories = mail.categories(),
                 tabs = shown.toSet(),
-                counts = (accounts.map { it.id } + null).associateWith { mail.newCount(listOfNotNull(it)).toInt() },
-                new = mail.inbox(shown, false, 0u, 1000u),
+                counts = (accounts.map { it.id } + null).associateWith {
+                    val one = listOfNotNull(it)
+                    (if (ready) mail.newCountBy(one, true) else mail.newCount(one)).toInt()
+                },
+                new = if (sorted) mail.newBy(shown, !other, 1000u) else mail.inbox(shown, false, 0u, 1000u),
+                halves = if (sorted) Halves(mail.newCountBy(shown, true).toInt(), mail.newCountBy(shown, false).toInt()) else null,
                 groups = listOf(Category.UPDATES, Category.PROMOTIONS).associateWith { mail.newCountIn(shown, it).toInt() }.filterValues { it > 0 },
                 grouped = group?.let { mail.newIn(shown, it) }.orEmpty(),
                 seen = mail.inbox(shown, true, 0u, limit.toUInt()),
@@ -237,6 +268,7 @@ class MailViewModel(
                 it.copy(
                     messages = mail.conversation(it.account, it.thread, it.spam),
                     sorting = if (it.spam) null else mail.sorting(it.account, it.thread),
+                    priority = if (it.spam || !ready) null else mail.priority(it.account, it.thread),
                 )
             }
         }
@@ -253,103 +285,155 @@ class MailViewModel(
                 drafts = inbox.drafts,
                 spam = if (now.spam != null) inbox.spam ?: now.spam else null,
                 tabs = if (now.tabs == tabs) inbox.tabs else now.tabs,
-                new = if (now.tabs == tabs) inbox.new else now.new,
+                new = if (now.tabs == tabs && now.other == other) inbox.new else now.new,
+                halves = if (now.tabs == tabs) inbox.halves else now.halves,
                 groups = if (now.tabs == tabs) inbox.groups else now.groups,
                 grouped = if (now.tabs == tabs && now.group == group) inbox.grouped else now.grouped,
                 seen = if (now.tabs == tabs) inbox.seen else now.seen,
-                open = if (current != null && conversation != null) current.copy(messages = conversation.messages, sorting = conversation.sorting) else now.open,
+                open = if (current != null && conversation != null) current.copy(messages = conversation.messages, sorting = conversation.sorting, priority = conversation.priority) else now.open,
             )
         }
+        sortByPriority()
     }
 
-    // ---- Trial of Priority ----
+    // ---- Priority and Other ----
 
-    private val trial by lazy { Trial(mail, getApplication<Application>().noBackupFilesDir.resolve("priority").path) }
-    private var trying: Job? = null
+    private val priority by lazy { openPriority(mail) }
+    private var sorting: Job? = null
+    private var sortAgain = false
+    private var unloading: Job? = null
     private var downloading: Job? = null
 
-    private fun updateTrial(change: (TrialState) -> TrialState) = _state.update { it.copy(trial = it.trial?.let(change)) }
+    private fun updatePriority(change: (PriorityState) -> PriorityState) = _state.update { it.copy(priority = change(it.priority)) }
 
-    fun showTrial(show: Boolean) {
-        trying?.cancel()
-        _state.update { it.copy(trial = if (show) TrialState(downloading = downloading?.isActive == true) else null) }
-        if (show) tryPriority() else viewModelScope.launch { withContext(io) { trial.unload() } }
+    private suspend fun lookForModel() {
+        val (size, downloaded) = withContext(io) { priority.size().toLong() to priority.downloaded().toLong() }
+        updatePriority { it.copy(size = size, downloaded = downloaded) }
     }
 
-    /** In small steps, so that something is on screen soon. */
-    private fun tryPriority() {
-        trying = viewModelScope.launch {
-            val (size, downloaded) = withContext(io) { trial.size().toLong() to trial.downloaded().toLong() }
-            updateTrial { it.copy(size = size, downloaded = downloaded, sortingNow = downloaded == size, error = null) }
-            if (downloaded != size) return@launch
-            val before = Debug.getNativeHeapAllocatedSize()
+    /** Puts new mail where it belongs, a few messages at a time, so that the first are on screen soon. */
+    private fun sortByPriority() {
+        val now = _state.value.priority
+        if (!now.ready || now.error != null) return
+        sortAgain = true
+        if (sorting?.isActive == true) return
+        sorting = viewModelScope.launch {
             try {
-                for (limit in 10..60 step 10) {
-                    val run = withContext(io) { trial.sort(limit.toUInt()) }
-                    val used = Debug.getNativeHeapAllocatedSize() - before
-                    updateTrial {
-                        it.sorted(run).copy(read = run.rows.size, sorting = it.sorting + run.sorting.toInt(), opening = it.opening + run.opening.toInt(), memory = maxOf(it.memory, used))
-                    }
-                    if (run.rows.size < limit) break
+                while (sortAgain) {
+                    sortAgain = false
+                    if (!withContext(io) { priority.waiting() }) continue
+                    unloading?.cancel()
+                    val more = withContext(io) { priority.sort(SORTED_AT_ONCE) }
+                    updatePriority { it.copy(sorting = more) }
+                    reload() // which comes back here
                 }
             } catch (e: MailException) {
-                updateTrial { it.copy(error = e) }
+                updatePriority { it.copy(error = e) }
             }
-            updateTrial { it.copy(sortingNow = false) }
+            updatePriority { it.copy(sorting = false) }
+            // It takes a moment to open, and the user may be moving several.
+            unloading?.cancel()
+            unloading = viewModelScope.launch {
+                delay(30_000)
+                withContext(io) { priority.unload() }
+            }
         }
     }
 
-    private fun TrialState.sorted(run: TrialRun): TrialState {
-        val (priority, other) = run.rows.partition { it.priority }
-        return copy(priority = priority.map { it.row }, other = other.map { it.row })
+    fun showOther(other: Boolean) {
+        _state.update { it.copy(other = other) }
+        viewModelScope.launch { reload() }
     }
 
     fun downloadModel() {
         if (downloading?.isActive == true) return
         downloading = viewModelScope.launch {
-            updateTrial { it.copy(downloading = true, error = null) }
+            updatePriority { it.copy(downloading = true, error = null) }
             val progress = launch {
                 while (true) {
-                    val downloaded = withContext(io) { trial.downloaded().toLong() }
-                    updateTrial { it.copy(downloaded = downloaded) }
+                    lookForModel()
                     delay(500)
                 }
             }
             val error = try {
-                withContext(io) { trial.download() }
+                withContext(io) { priority.download() }
                 null
             } catch (e: MailException) {
                 e
             }
-            progress.cancel()
-            updateTrial { it.copy(downloading = false, error = error) }
-            if (error == null && _state.value.trial != null) tryPriority()
+            progress.cancelAndJoin()
+            lookForModel()
+            updatePriority { it.copy(downloading = false, error = error) }
+            reload()
         }
     }
 
     fun removeModel() {
-        trying?.cancel()
         viewModelScope.launch {
-            try {
-                withContext(io) { trial.remove() }
-                if (_state.value.trial != null) showTrial(true)
+            val error = try {
+                withContext(io) { priority.remove() }
+                null
             } catch (e: MailException) {
-                updateTrial { it.copy(error = e) }
+                e
             }
+            lookForModel()
+            updatePriority { it.copy(error = error) }
+            reload()
         }
     }
 
-    fun choosePriority(row: InboxRow, priority: Boolean) {
+    /** Puts a conversation in Priority or Other. Similar mail follows. */
+    fun choosePriority(account: Long, thread: String, priority: Boolean, tell: Boolean = true) {
+        viewModelScope.launch {
+            val before = withContext(io) { mail.choosePriority(account, thread, priority) }
+            if (tell) _state.update { it.copy(toast = Toast.Sorted(account, thread, priority, before)) }
+            reload()
+        }
+    }
+
+    // ---- Preview ----
+
+    /** Shows a conversation without marking it as read. */
+    fun peek(row: InboxRow, seen: Boolean) {
+        _state.update { it.copy(peek = Peek(row, seen)) }
+        fun update(change: (Peek) -> Peek) = _state.update { now -> if (now.peek?.row == row) now.copy(peek = change(now.peek)) else now }
+        suspend fun read() {
+            val (message, priority) = withContext(io) { mail.conversation(row.account, row.thread, false).lastOrNull() to mail.priority(row.account, row.thread) }
+            update { it.copy(message = message, priority = priority.takeIf { _ -> _state.value.priority.ready }) }
+        }
         viewModelScope.launch {
             try {
-                trying?.join() // the steps would otherwise show an older answer
-                val run = withContext(io) {
-                    trial.choose(row.account, row.thread, priority)
-                    trial.sort(60u)
-                }
-                updateTrial { it.sorted(run) }
-            } catch (e: MailException) {
-                updateTrial { it.copy(error = e) }
+                read()
+                withContext(io) { mail.loadConversation(row.account, row.thread) }
+                read()
+            } catch (_: MailException) {
+                // What is stored stays on screen. The sync reports the problem.
+            }
+            update { it.copy(loading = false) }
+        }
+    }
+
+    fun closePeek() = _state.update { it.copy(peek = null) }
+
+    // ---- Unsubscribing ----
+
+    fun unsubscribe(message: String) {
+        val open = _state.value.open ?: return
+        fun show(how: Unsubscribing) = _state.update { now ->
+            val current = now.open?.takeIf { it.account == open.account && it.thread == open.thread } ?: return@update now
+            now.copy(open = current.copy(unsubscribing = current.unsubscribing + (message to how)))
+        }
+        if (open.unsubscribing[message] in listOf(Unsubscribing.Asking, Unsubscribing.Asked)) return
+        show(Unsubscribing.Asking)
+        viewModelScope.launch {
+            try {
+                withContext(io) { mail.unsubscribe(open.account, open.thread, message) }
+                show(Unsubscribing.Asked)
+                reload()
+                syncs[open.account]?.join() // a sync that started earlier would miss the message, if it took one
+                sync(open.account)
+            } catch (_: MailException) {
+                show(Unsubscribing.Failed)
             }
         }
     }
@@ -458,8 +542,9 @@ class MailViewModel(
 
     fun markAllSeen() {
         val tabs = _state.value.tabs
+        val half = _state.value.run { if (halves == null) null else !other }
         act(tabs.singleOrNull()) {
-            val undo = mail.markAllSeen(tabs.toList())
+            val undo = mail.markAllSeen(tabs.toList(), half)
             _state.update { it.copy(toast = Toast.Read(undo)) }
         }
     }
@@ -521,6 +606,10 @@ class MailViewModel(
             is Toast.Moved -> act(null) { mail.undo(toast.undo) }
             is Toast.Read -> act(null) { mail.undo(toast.undo) }
             is Toast.Sending -> openDraft(toast.draft)
+            is Toast.Sorted -> viewModelScope.launch {
+                withContext(io) { mail.choosePriority(toast.account, toast.thread, toast.before) }
+                reload()
+            }
             is Toast.AlreadySent -> Unit
         }
     }
@@ -596,6 +685,7 @@ class MailViewModel(
                 withContext(io) {
                     mail.updateAccount(account.id, account.name, account.color, account.inUnified)
                     mail.setSorting(account.id, account.sorting)
+                    mail.setPriority(account.id, account.priority)
                 }
                 Log.write("account ${account.id} saved, color ${account.color}")
             } catch (e: MailException) {
@@ -614,12 +704,17 @@ class MailViewModel(
     }
 
     fun showNotifications(show: Boolean) = _state.update {
-        it.copy(delivery = if (show) Delivery.of(getApplication()) else null, onlyPrimary = Delivery.onlyPrimary(getApplication()))
+        it.copy(delivery = if (show) Delivery.of(getApplication()) else null, onlyPrimary = Delivery.onlyPrimary(getApplication()), onlyPriority = Delivery.onlyPriority(getApplication()))
     }
 
     fun notifyOnlyPrimary(on: Boolean) {
         Delivery.setOnlyPrimary(getApplication(), on)
         _state.update { it.copy(onlyPrimary = on) }
+    }
+
+    fun notifyOnlyPriority(on: Boolean) {
+        Delivery.setOnlyPriority(getApplication(), on)
+        _state.update { it.copy(onlyPriority = on) }
     }
 
     fun choose(delivery: Delivery) {
@@ -647,7 +742,7 @@ class MailViewModel(
 
     private fun open(account: Long, thread: String, subject: String) {
         val spam = _state.value.spam != null
-        _state.update { it.copy(open = OpenConversation(account, thread, subject, spam), toast = null) }
+        _state.update { it.copy(open = OpenConversation(account, thread, subject, spam), peek = null, toast = null) }
         if (!spam) act(account) { mail.markSeen(account, thread, true) }
         viewModelScope.launch {
             reload()
@@ -677,8 +772,10 @@ class MailViewModel(
 
     fun reply(all: Boolean) {
         val open = _state.value.open ?: return
-        startWriting { mail.reply(open.account, open.thread, all, Intro(getApplication())) }
+        replyTo(open.account, open.thread, all)
     }
+
+    fun replyTo(account: Long, thread: String, all: Boolean) = startWriting { mail.reply(account, thread, all, Intro(getApplication())) }
 
     /** Opens a draft, or stops a message that is waiting to be sent. */
     fun openDraft(id: Long) = startWriting { mail.takeBack(id) }
@@ -866,6 +963,7 @@ class MailViewModel(
 
     companion object {
         private const val PAGE = 200
+        private const val SORTED_AT_ONCE = 10u
 
         /** Time to press Undo. A little longer than the button is there. */
         const val SEND_DELAY = 7_000L

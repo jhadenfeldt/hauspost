@@ -421,7 +421,7 @@ fn many_changes_at_once_do_not_start_over() {
         gmail.receive(ALL, &["\\Inbox"], 1000 + u64::from(n), n % 60, raw(&format!("mail{n}"), ""));
     }
     let (engine, a, server) = start(&gmail);
-    let undo = engine.mark_all_seen(None).unwrap();
+    let undo = engine.mark_all_seen(None, Section::New).unwrap();
     assert_eq!(engine.new_count(None).unwrap(), 0);
     gmail.state().commands.clear();
     engine.sync(a, &server).unwrap();
@@ -434,7 +434,7 @@ fn many_changes_at_once_do_not_start_over() {
     gmail.state().mail.iter_mut().for_each(|m| m.seen = false);
     engine.sync(a, &server).unwrap();
     assert_eq!(engine.new_count(None).unwrap(), 2300);
-    engine.mark_all_seen(None).unwrap();
+    engine.mark_all_seen(None, Section::New).unwrap();
     engine.undo(&undo).unwrap();
     engine.sync(a, &server).unwrap();
     assert_eq!(engine.new_count(None).unwrap(), 2300);

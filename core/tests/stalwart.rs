@@ -364,7 +364,7 @@ fn mail_is_sorted_by_its_headers_and_by_sent_mail() {
     receive("Rechnung Nr. 7", "From: shop@example.net\r\nAuto-Submitted: auto-generated\r\n");
     receive("[dev] Release", "From: per@example.net\r\nList-Id: Dev <dev.example.net>\r\nList-Post: <mailto:dev@example.net>\r\n");
     receive("Hello from the garden", &format!("From: hello@garden.example\r\nPrecedence: bulk\r\n{UNSUBSCRIBE}"));
-    receive("Our spring", "From: hi@mode.example\r\nFeedback-ID: 1:2:3:esp\r\nList-Unsubscribe: <https://mode.example/u>\r\n");
+    receive("Our spring", "From: hi@mode.example\r\nFeedback-ID: 1:2:3:esp\r\nList-Unsubscribe: <https://mode.example/u>\r\nList-Unsubscribe-Post: List-Unsubscribe=One-Click\r\n");
     // Bob has written to the club before he had this app, so its mail matters to him.
     receive("Club night", &format!("From: Club@example.net\r\n{UNSUBSCRIBE}"));
     person.import(&sent, "Question", "From: bob@example.org\r\nTo: x@example.net\r\nCc: The club <club@example.net>\r\n");
@@ -380,6 +380,16 @@ fn mail_is_sorted_by_its_headers_and_by_sent_mail() {
     assert_eq!(sorted(Section::New), ["Club night", "Hello", "Your code is 482913"]);
     assert_eq!(sorted(Section::Updates), ["Rechnung Nr. 7", "[dev] Release"]);
     assert_eq!(sorted(Section::Promotions), ["Hello from the garden", "Our spring"]);
+
+    // How to get no more of it comes with the text.
+    let way = |section, subject: &str| {
+        let row = engine.inbox(None, section, 0, 99).unwrap().into_iter().find(|r| r.subject == subject).unwrap();
+        engine.load_conversation(b, &row.thread, &bob).unwrap();
+        engine.conversation(b, &row.thread).unwrap()[0].body.clone().unwrap().envelope.unsubscribe
+    };
+    assert_eq!(way(Section::New, "Hello"), None);
+    assert_eq!(way(Section::Promotions, "Hello from the garden"), Some(Unsubscribe::Mail { to: "u@example.net".into(), subject: "unsubscribe".into(), body: String::new() }));
+    assert_eq!(way(Section::Promotions, "Our spring"), Some(Unsubscribe::OneClick { url: "https://mode.example/u".into() }));
 
     // Writing to someone moves their mail to Primary.
     let draft = Draft { to: "hi@mode.example".into(), subject: "Sizes?".into(), ..engine.new_draft(Some(b)).unwrap() };

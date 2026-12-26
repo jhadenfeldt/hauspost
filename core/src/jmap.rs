@@ -1,3 +1,4 @@
+use crate::unsubscribe;
 use crate::backend::*;
 use crate::category::{Hints, categorize};
 use crate::log::{note, went};
@@ -17,6 +18,7 @@ const SPAM_STATUS: &str = "header:X-Spam-Status:asText:all";
 const SPAM_SCORE: &str = "header:X-Spam-Score:asText:all";
 // JMAP allows `asText` for headers it does not know and for List-Id, but not for these two.
 const LIST_UNSUBSCRIBE: &str = "header:List-Unsubscribe:asRaw";
+const UNSUBSCRIBE_POST: &str = "header:List-Unsubscribe-Post:asRaw";
 const LIST_POST: &str = "header:List-Post:asRaw";
 const LIST_ID: &str = "header:List-Id:asText";
 const PRECEDENCE: &str = "header:Precedence:asText";
@@ -489,7 +491,7 @@ impl Backend for JmapBackend {
 
     fn conversation(&self, account: &str, thread: &str, _: &[String]) -> Result<Vec<(Email, Body)>> {
         let properties: Vec<_> =
-            EMAIL_PROPERTIES.iter().chain(&["textBody", "htmlBody", "bodyValues", "replyTo", "to", "cc", "messageId", "references"]).collect();
+            EMAIL_PROPERTIES.iter().chain(&["textBody", "htmlBody", "bodyValues", "replyTo", "to", "cc", "messageId", "references", UNSUBSCRIBE_POST]).collect();
         let answers = self.call(&[
             ("Thread/get", json!({ "accountId": account, "ids": [thread] })),
             ("Email/get", json!({
@@ -512,6 +514,7 @@ impl Backend for JmapBackend {
                     cc: addresses(&e["cc"]),
                     message_id: strings(&e["messageId"]).collect(),
                     references: strings(&e["references"]).collect(),
+                    unsubscribe: unsubscribe::find(e[LIST_UNSUBSCRIBE].as_str().unwrap_or_default(), e[UNSUBSCRIBE_POST].as_str().unwrap_or_default()),
                 },
             };
             Ok((parse_email(e)?, body))

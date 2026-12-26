@@ -32,6 +32,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.ui.semantics.selected
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
@@ -65,6 +67,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.hadenfeldt.hauspost.Halves
 import dev.hadenfeldt.hauspost.R
 import dev.hadenfeldt.hauspost.Swipe
 import dev.hadenfeldt.hauspost.Swipes
@@ -95,6 +98,10 @@ fun InboxScreen(
     onAccount: (Long) -> Unit = {},
     /** Shows an account together with those already shown, or takes it away again. */
     onToggle: (Long) -> Unit = {},
+    /** Changes between Priority and Other. */
+    onOther: (Boolean) -> Unit = {},
+    /** Shows a preview. Also says whether the conversation has been read. */
+    onPeek: (InboxRow, Boolean) -> Unit = { _, _ -> },
 ) {
     val palette = LocalPalette.current
     val accounts = state.accounts.associateBy { it.id }
@@ -105,17 +112,23 @@ fun InboxScreen(
                 Text(stringResource(R.string.inbox), Modifier.semantics { heading() }, fontSize = 20.sp, fontWeight = Strong)
             }
             if (state.accounts.size > 1) Tabs(state, onTab, onToggle)
+            state.halves?.let { HalfSwitch(it, state.other, onOther) }
             val unsent = state.drafts.count { it.error != null }
             if (unsent > 0) Notice(pluralStringResource(R.plurals.messages_not_sent, unsent, unsent), onDrafts)
             Problems(state, onAccount)
             PullToRefreshBox(state.refreshing, onRefresh, Modifier.weight(1f)) {
                 val bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
                 LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = bottom + 88.dp)) {
+                    if (state.halves != null && state.priority.sorting) item("sorting") {
+                        Text(stringResource(R.string.sorting_mail), Modifier.padding(horizontal = 16.dp, vertical = 8.dp), palette.faint, fontSize = 13.sp)
+                    }
                     if (state.new.isEmpty()) {
                         item("nothing") {
                             Row(Modifier.heightIn(min = 52.dp).padding(horizontal = 16.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
                                 Glyph(Icons.Check, null, tint = palette.faint)
                                 val nothing = when {
+                                    state.halves != null && state.seen.isEmpty() && state.groups.isEmpty() && state.halves.run { priority + other } == 0 -> R.string.empty_inbox
+                                    state.halves != null -> if (state.other) R.string.nothing_new_in_other else R.string.nothing_new_in_priority
                                     state.groups.isNotEmpty() -> R.string.nothing_new_in_primary
                                     state.seen.isEmpty() -> R.string.empty_inbox
                                     else -> R.string.nothing_new
@@ -130,7 +143,7 @@ fun InboxScreen(
                         items(state.new, key = { "n${it.account} ${it.thread}" }) { row ->
                             val account = accounts[row.account] ?: return@items
                             Swipeable(state.swipes, seen = false, onSwipe = { onSwipe(row, it, false) }, Modifier.animateItem()) {
-                                NewRow(row, account, showAccount = state.tabs.size != 1 && accounts.size > 1) { onOpen(row) }
+                                NewRow(row, account, showAccount = state.tabs.size != 1 && accounts.size > 1, { onPeek(row, false) }) { onOpen(row) }
                             }
                         }
                     }
@@ -140,7 +153,7 @@ fun InboxScreen(
                         items(state.seen, key = { "s${it.account} ${it.thread}" }) { row ->
                             val account = accounts[row.account] ?: return@items
                             Swipeable(state.swipes, seen = true, onSwipe = { onSwipe(row, it, true) }, Modifier.animateItem()) {
-                                SeenRow(row, account) { onOpen(row) }
+                                SeenRow(row, account, onPeek = { onPeek(row, true) }) { onOpen(row) }
                             }
                         }
                         item("more") { LaunchedEffect(state.seen.size) { onMore() } }
@@ -193,6 +206,7 @@ private fun GroupLine(group: Category, count: Int, onOpen: () -> Unit) = Row(
 fun GroupScreen(
     state: UiState, group: Category, onBack: () -> Unit,
     onOpen: (InboxRow) -> Unit, onSwipe: (InboxRow, Swipe, Boolean) -> Unit, onAllSeen: () -> Unit, onArchiveAll: () -> Unit,
+    onPeek: (InboxRow, Boolean) -> Unit = { _, _ -> },
 ) {
     val accounts = state.accounts.associateBy { it.id }
     Column(Modifier.fillMaxSize().systemBarsPadding()) {
@@ -210,7 +224,7 @@ fun GroupScreen(
             items(state.grouped, key = { "${it.account} ${it.thread}" }) { row ->
                 val account = accounts[row.account] ?: return@items
                 Swipeable(state.swipes, seen = false, onSwipe = { onSwipe(row, it, false) }, Modifier.animateItem()) {
-                    NewRow(row, account, showAccount = state.tabs.size != 1 && accounts.size > 1) { onOpen(row) }
+                    NewRow(row, account, showAccount = state.tabs.size != 1 && accounts.size > 1, { onPeek(row, false) }) { onOpen(row) }
                 }
             }
         }
@@ -246,6 +260,28 @@ private fun Tabs(state: UiState, onTab: (Long?) -> Unit, onToggle: (Long) -> Uni
                 if (color != null) AccountBar(color, Modifier.height(16.dp))
                 Text(name, fontWeight = if (on) Strong else FontWeight.Medium, maxLines = 1)
                 state.counts[id]?.takeIf { it > 0 }?.let { Text("$it", color = palette.faint, fontSize = 12.sp) }
+            }
+        }
+    }
+}
+
+/** Priority and Other are two pages. The number of the other one is always in sight, so that it is not forgotten. */
+@Composable
+private fun HalfSwitch(halves: Halves, other: Boolean, onOther: (Boolean) -> Unit) {
+    val palette = LocalPalette.current
+    Row(
+        Modifier.padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 6.dp).fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(palette.button)
+            .selectableGroup().padding(3.dp),
+    ) {
+        for ((isOther, name, count) in listOf(Triple(false, R.string.priority, halves.priority), Triple(true, R.string.other, halves.other))) {
+            val on = other == isOther
+            Row(
+                Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).background(if (on) palette.selected else palette.button)
+                    .selectable(on, role = Role.Tab) { onOther(isOther) }.heightIn(min = 44.dp).padding(horizontal = 8.dp),
+                Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), Alignment.CenterVertically,
+            ) {
+                Text(stringResource(name), color = if (on) palette.ink else palette.faint, fontWeight = if (on) Strong else FontWeight.Medium, maxLines = 1)
+                if (count > 0) Text("$count", color = palette.faint, fontSize = 13.sp, maxLines = 1)
             }
         }
     }
@@ -294,10 +330,10 @@ internal fun Section(title: String, action: @Composable () -> Unit = {}) =
     }
 
 @Composable
-internal fun NewRow(row: InboxRow, account: Account, showAccount: Boolean, onOpen: () -> Unit) {
+internal fun NewRow(row: InboxRow, account: Account, showAccount: Boolean, onPeek: (() -> Unit)? = null, onOpen: () -> Unit) {
     val palette = LocalPalette.current
     Row(
-        Modifier.fillMaxWidth().background(palette.background).clickable(onClick = onOpen).height(IntrinsicSize.Min).padding(horizontal = 16.dp, vertical = 11.dp),
+        Modifier.fillMaxWidth().background(palette.background).opens(onPeek, onOpen).height(IntrinsicSize.Min).padding(horizontal = 16.dp, vertical = 11.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         val sender = knownName(row.sender, row.address, row.possibleSpam)
@@ -344,31 +380,36 @@ fun SpamScreen(state: UiState, spam: List<InboxRow>, onBack: () -> Unit, onOpen:
     }
 }
 
-/** One line. Mail that is [new] stands out by its weight. */
+/** One line. */
 @Composable
-internal fun SeenRow(row: InboxRow, account: Account, suspicious: Boolean = row.possibleSpam, new: Boolean = false, onOpen: () -> Unit) {
+internal fun SeenRow(row: InboxRow, account: Account, suspicious: Boolean = row.possibleSpam, onPeek: (() -> Unit)? = null, onOpen: () -> Unit) {
     val palette = LocalPalette.current
     Row(
-        Modifier.fillMaxWidth().background(palette.background).clickable(onClick = onOpen).heightIn(min = 48.dp).padding(horizontal = 16.dp),
+        Modifier.fillMaxWidth().background(palette.background).opens(onPeek, onOpen).heightIn(min = 48.dp).padding(horizontal = 16.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically,
     ) {
         AccountBar(palette.account(account.color.toInt()), Modifier.height(21.dp))
         // The same width in every row, so that the subjects line up. Large text gets more, but not all of it.
-        Line(knownName(row.sender, row.address, suspicious), Modifier.width(with(LocalDensity.current) { 14.sp.toDp() * 8 }.coerceAtMost(160.dp)), strong = new)
+        Line(knownName(row.sender, row.address, suspicious), Modifier.width(with(LocalDensity.current) { 14.sp.toDp() * 8 }.coerceAtMost(160.dp)))
         if (row.possibleSpam) Glyph(Icons.Spam, stringResource(R.string.possible_spam), Modifier.size(16.dp))
-        Line(row.subject.ifEmpty { stringResource(R.string.no_subject) }, Modifier.weight(1f), faint = !new)
+        Line(row.subject.ifEmpty { stringResource(R.string.no_subject) }, Modifier.weight(1f), faint = true)
         Small(shortTime(LocalContext.current, row.receivedAt))
     }
 }
 
 @Composable
-private fun Line(text: String, modifier: Modifier = Modifier, faint: Boolean = false, strong: Boolean = false) = Text(
+private fun Line(text: String, modifier: Modifier = Modifier, faint: Boolean = false) = Text(
     text, modifier, if (faint) LocalPalette.current.faint else LocalPalette.current.ink,
-    fontWeight = if (strong) Strong else null, maxLines = 1, overflow = TextOverflow.Ellipsis,
+    maxLines = 1, overflow = TextOverflow.Ellipsis,
 )
 
 @Composable
 private fun Small(text: String) = Text(text, color = LocalPalette.current.faint, fontSize = 12.sp, maxLines = 1)
+
+/** A tap opens it, and a long press shows a preview. */
+@Composable
+private fun Modifier.opens(onPeek: (() -> Unit)?, onOpen: () -> Unit) =
+    combinedClickable(onLongClickLabel = stringResource(R.string.preview).takeIf { onPeek != null }, onLongClick = onPeek, onClick = onOpen)
 
 /** What a swipe shows underneath, for mail that is read or not. */
 private fun Swipe.label(seen: Boolean) = when (this) {
