@@ -60,6 +60,7 @@ import androidx.compose.ui.unit.sp
 import dev.hadenfeldt.hauspost.Composing
 import dev.hadenfeldt.hauspost.R
 import dev.hadenfeldt.hauspost.UiState
+import dev.hadenfeldt.hauspost.bareAddress
 import uniffi.hauspost.Account
 import uniffi.hauspost.Draft
 import uniffi.hauspost.MailException
@@ -75,6 +76,8 @@ fun ComposeScreen(
     onClose: () -> Unit,
     onDiscard: () -> Unit,
     onSend: () -> Unit,
+    /** To use the contacts. Null once the user has decided. */
+    onContacts: (() -> Unit)? = null,
 ) {
     val palette = LocalPalette.current
     val draft = composing.draft
@@ -99,12 +102,12 @@ fun ComposeScreen(
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
             FromRow(draft, accounts, senders, write)
             var more by rememberSaveable(draft.id) { mutableStateOf(draft.cc.isNotEmpty() || draft.bcc.isNotEmpty()) }
-            Addresses(R.string.to, draft.to, composing.people, lookUp, Modifier.focusRequester(toFocus), trailing = {
+            Addresses(R.string.to, draft.to, composing.people, lookUp, onContacts, Modifier.focusRequester(toFocus), trailing = {
                 if (!more) IconButton(Icons.Down, stringResource(R.string.more_recipients)) { more = true }
             }) { text -> write { it.copy(to = text) } }
             if (more) {
-                Addresses(R.string.cc, draft.cc, composing.people, lookUp) { text -> write { it.copy(cc = text) } }
-                Addresses(R.string.bcc, draft.bcc, composing.people, lookUp) { text -> write { it.copy(bcc = text) } }
+                Addresses(R.string.cc, draft.cc, composing.people, lookUp, onContacts) { text -> write { it.copy(cc = text) } }
+                Addresses(R.string.bcc, draft.bcc, composing.people, lookUp, onContacts) { text -> write { it.copy(bcc = text) } }
             }
             FieldRow(R.string.subject) {
                 val label = stringResource(R.string.subject)
@@ -201,7 +204,7 @@ fun completeAddress(field: String, person: String): String {
 
 @Composable
 private fun Addresses(
-    label: Int, value: String, people: List<String>, lookUp: (String) -> Unit, modifier: Modifier = Modifier,
+    label: Int, value: String, people: List<String>, lookUp: (String) -> Unit, onContacts: (() -> Unit)?, modifier: Modifier = Modifier,
     trailing: @Composable () -> Unit = {}, onChange: (String) -> Unit,
 ) {
     val palette = LocalPalette.current
@@ -231,13 +234,22 @@ private fun Addresses(
     }
     if (focused && people.isNotEmpty()) {
         people.forEach { person ->
-            Text(
-                person,
+            Row(
                 Modifier.fillMaxWidth().clickable { onChange(completeAddress(value, person)); lookUp("") }
-                    .heightIn(min = 48.dp).padding(start = 88.dp, end = 20.dp, top = 13.dp, bottom = 13.dp),
-                maxLines = 1, overflow = TextOverflow.Ellipsis,
-            )
+                    .heightIn(min = 48.dp).padding(start = if (LocalContacts.current == null) 88.dp else 44.dp, end = 20.dp),
+                Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
+            ) {
+                Picture(person, bareAddress(person), 32.dp)
+                Text(person, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
         }
+        HorizontalDivider(color = palette.line)
+    }
+    if (focused && onContacts != null) {
+        Row(
+            Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onContacts).heightIn(min = 48.dp).padding(start = 88.dp, end = 20.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) { Text(stringResource(R.string.suggest_contacts), color = palette.accent, fontWeight = FontWeight.SemiBold) }
         HorizontalDivider(color = palette.line)
     }
 }

@@ -113,17 +113,18 @@ impl Engine {
         self.store().remove_account(id)
     }
 
-    pub fn inbox(&self, account: Option<i64>, section: Section, offset: u32, limit: u32) -> Result<Vec<InboxRow>> {
-        self.reader().inbox(account, section, offset, limit)
+    /// Conversations in the inboxes of these accounts, or in the unified inbox when there are none.
+    pub fn inbox(&self, accounts: impl IntoIterator<Item = i64>, section: Section, offset: u32, limit: u32) -> Result<Vec<InboxRow>> {
+        self.reader().inbox(accounts, section, offset, limit)
     }
 
-    /// The number on an account's tab, or on the All tab for `None`. Counts Primary mail only.
-    pub fn new_count(&self, account: Option<i64>) -> Result<u32> {
-        self.new_count_in(account, Category::Primary)
+    /// How much is new in these accounts, or in the unified inbox. Counts Primary mail only.
+    pub fn new_count(&self, accounts: impl IntoIterator<Item = i64>) -> Result<u32> {
+        self.new_count_in(accounts, Category::Primary)
     }
 
-    pub fn new_count_in(&self, account: Option<i64>, category: Category) -> Result<u32> {
-        self.reader().new_count(account, category)
+    pub fn new_count_in(&self, accounts: impl IntoIterator<Item = i64>, category: Category) -> Result<u32> {
+        self.reader().new_count(accounts, category)
     }
 
     /// New mail to notify the user of, in every group. Mail read or moved in the meantime is not in it, so whatever
@@ -194,9 +195,9 @@ impl Engine {
         store.enqueue(account, &updates)
     }
 
-    /// Marks everything under New as seen, for one account or the unified inbox.
-    pub fn mark_all_seen(&self, account: Option<i64>) -> Result<Undo> {
-        let new = self.inbox(account, Section::New, 0, u32::MAX)?;
+    /// Marks everything under New as seen, for these accounts or the unified inbox.
+    pub fn mark_all_seen(&self, accounts: impl IntoIterator<Item = i64>) -> Result<Undo> {
+        let new = self.inbox(accounts, Section::New, 0, u32::MAX)?;
         self.mark_these_seen(&new.into_iter().map(|r| (r.account, r.thread)).collect::<Vec<_>>())
     }
 

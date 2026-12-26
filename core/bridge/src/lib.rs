@@ -109,6 +109,7 @@ pub struct InboxRow {
     pub thread: String,
     /// The sender's name, or their address when there is no name.
     pub sender: String,
+    pub address: String,
     pub subject: String,
     pub preview: String,
     pub received_at: i64,
@@ -124,7 +125,8 @@ impl From<core::InboxRow> for InboxRow {
         InboxRow {
             account: r.account,
             thread: r.thread,
-            sender: if r.from_name.is_empty() { r.from_address } else { r.from_name },
+            sender: if r.from_name.is_empty() { r.from_address.clone() } else { r.from_name },
+            address: r.from_address,
             subject: r.subject,
             preview: r.preview,
             received_at: r.received_at,
@@ -247,6 +249,7 @@ pub struct Notice {
     pub account: i64,
     pub thread: String,
     pub sender: String,
+    pub address: String,
     pub subject: String,
     pub preview: String,
     /// Seconds since 1970.
@@ -314,6 +317,12 @@ pub fn read_log() -> String {
 #[uniffi::export]
 pub fn clear_log() {
     core::log::clear();
+}
+
+/// Writes someone the way an address field reads it: `Nora <nora@example.org>`.
+#[uniffi::export]
+pub fn format_address(name: String, address: String) -> String {
+    core::Address { name, email: address }.to_string()
 }
 
 /// Finds the mail server for an address, or checks the server the user typed.
@@ -478,30 +487,30 @@ impl Mail {
         Ok(self.engine.accounts()?.into_iter().map(account).collect())
     }
 
-    /// Conversations of one account, or of the unified inbox when `account` is null. New ones are
+    /// Conversations of these accounts, or of the unified inbox when there are none. New ones are
     /// those in Primary; for the other groups there is `new_in`.
-    pub fn inbox(&self, account: Option<i64>, seen: bool, offset: u32, limit: u32) -> Result<Vec<InboxRow>> {
+    pub fn inbox(&self, accounts: Vec<i64>, seen: bool, offset: u32, limit: u32) -> Result<Vec<InboxRow>> {
         let section = if seen { core::Section::Seen } else { core::Section::New };
-        Ok(self.engine.inbox(account, section, offset, limit)?.into_iter().map(Into::into).collect())
+        Ok(self.engine.inbox(accounts, section, offset, limit)?.into_iter().map(Into::into).collect())
     }
 
     /// Everything new in one group.
-    pub fn new_in(&self, account: Option<i64>, category: Category) -> Result<Vec<InboxRow>> {
+    pub fn new_in(&self, accounts: Vec<i64>, category: Category) -> Result<Vec<InboxRow>> {
         let section = match category {
             Category::Primary => core::Section::New,
             Category::Updates => core::Section::Updates,
             Category::Promotions => core::Section::Promotions,
         };
-        Ok(self.engine.inbox(account, section, 0, u32::MAX)?.into_iter().map(Into::into).collect())
+        Ok(self.engine.inbox(accounts, section, 0, u32::MAX)?.into_iter().map(Into::into).collect())
     }
 
     /// How many conversations are new in Primary.
-    pub fn new_count(&self, account: Option<i64>) -> Result<u32> {
-        Ok(self.engine.new_count(account)?)
+    pub fn new_count(&self, accounts: Vec<i64>) -> Result<u32> {
+        Ok(self.engine.new_count(accounts)?)
     }
 
-    pub fn new_count_in(&self, account: Option<i64>, category: Category) -> Result<u32> {
-        Ok(self.engine.new_count_in(account, category.into())?)
+    pub fn new_count_in(&self, accounts: Vec<i64>, category: Category) -> Result<u32> {
+        Ok(self.engine.new_count_in(accounts, category.into())?)
     }
 
     /// What is stored of a conversation, oldest message first. Works offline.
@@ -549,8 +558,8 @@ impl Mail {
     }
 
     /// Marks everything under New as seen.
-    pub fn mark_all_seen(&self, account: Option<i64>) -> Result<Arc<Undo>> {
-        Ok(Arc::new(Undo(self.engine.mark_all_seen(account)?)))
+    pub fn mark_all_seen(&self, accounts: Vec<i64>) -> Result<Arc<Undo>> {
+        Ok(Arc::new(Undo(self.engine.mark_all_seen(accounts)?)))
     }
 
     pub fn mark_these_seen(&self, rows: Vec<InboxRow>) -> Result<Arc<Undo>> {
@@ -597,7 +606,8 @@ impl Mail {
         let notice = |n: core::Notice| Notice {
             account: n.account,
             thread: n.thread,
-            sender: if n.from_name.is_empty() { n.from_address } else { n.from_name },
+            sender: if n.from_name.is_empty() { n.from_address.clone() } else { n.from_name },
+            address: n.from_address,
             subject: n.subject,
             preview: n.preview,
             received_at: n.received_at,

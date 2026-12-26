@@ -91,14 +91,18 @@ class Notifier(private val context: Context, private val mail: Mail) {
         .setAutoCancel(true)
 
     private fun conversation(account: Account, notice: Notice): Notification {
+        // Not for what may be spam, because anyone can write any address into a mail.
+        val contact = if (notice.possibleSpam) null else Contacts.find(context, notice.address)
+        val sender = contact?.first?.name ?: notice.sender
         val subject = notice.subject.ifBlank { context.getString(R.string.no_subject) }
-        val title = if (notice.messages > 1u) "${notice.sender}  ${notice.messages}" else notice.sender
+        val title = if (notice.messages > 1u) "$sender  ${notice.messages}" else sender
         val preview = listOfNotNull(
             context.getString(R.string.possible_spam).takeIf { notice.possibleSpam },
             notice.preview.takeIf { it.isNotBlank() },
         ).joinToString(" · ")
         return base(account)
             .setContentTitle(title)
+            .setLargeIcon(contact?.second)
             .setContentText(subject)
             .setStyle(NotificationCompat.BigTextStyle().bigText(if (preview.isEmpty()) subject else "$subject\n$preview"))
             .setWhen(notice.receivedAt * 1000).setShowWhen(true)

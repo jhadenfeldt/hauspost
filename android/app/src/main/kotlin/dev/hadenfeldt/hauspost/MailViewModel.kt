@@ -42,9 +42,9 @@ data class UiState(
     /** False until storage has been read once, to avoid a flash of the wrong screen. */
     val ready: Boolean = false,
     val accounts: List<Account> = emptyList(),
-    /** The chosen tab. Null is All. */
-    val tab: Long? = null,
-    /** How much is new in Primary, for each tab. */
+    /** The accounts whose mail is shown. None means the unified inbox. */
+    val tabs: Set<Long> = emptySet(),
+    /** How much is new in Primary, for each account, and under null in the unified inbox. */
     val counts: Map<Long?, Int> = emptyMap(),
     /** What is new in Primary. */
     val new: List<InboxRow> = emptyList(),
@@ -69,6 +69,10 @@ data class UiState(
     /** The groups that are kept apart from Primary. */
     val categories: List<Category> = listOf(Category.UPDATES, Category.PROMOTIONS),
     val swipes: Swipes = Swipes(),
+    /** Null when the user does not use them here. */
+    val contacts: Contacts? = null,
+    /** Whether to offer them while writing. */
+    val offerContacts: Boolean = false,
     val showSettings: Boolean = false,
     /** The text on the page of the log, while that is open. */
     val log: String? = null,
@@ -185,18 +189,18 @@ class MailViewModel(
 
     /** Reads the screen's content from storage. */
     private suspend fun reload() = reading.withLock {
-        val tab = _state.value.tab
+        val tabs = _state.value.tabs
         val limit = seenLimit
         val open = _state.value.open
         val group = _state.value.group
         val read = withContext(io) {
             val accounts = mail.accounts()
-            val shown = tab.takeIf { id -> accounts.any { it.id == id } }
+            val shown = accounts.map { it.id }.filter { it in tabs }
             _state.value.copy(
                 accounts = accounts,
                 categories = mail.categories(),
-                tab = shown,
-                counts = (accounts.map { it.id } + null).associateWith { mail.newCount(it).toInt() },
+                tabs = shown.toSet(),
+                counts = (accounts.map { it.id } + null).associateWith { mail.newCount(listOfNotNull(it)).toInt() },
                 new = mail.inbox(shown, false, 0u, 1000u),
                 groups = listOf(Category.UPDATES, Category.PROMOTIONS).associateWith { mail.newCountIn(shown, it).toInt() }.filterValues { it > 0 },
                 grouped = group?.let { mail.newIn(shown, it) }.orEmpty(),
@@ -223,14 +227,29 @@ class MailViewModel(
                 senders = inbox.senders,
                 drafts = inbox.drafts,
                 spam = if (now.spam != null) inbox.spam ?: now.spam else null,
-                tab = if (now.tab == tab) inbox.tab else now.tab,
-                new = if (now.tab == tab) inbox.new else now.new,
-                groups = if (now.tab == tab) inbox.groups else now.groups,
-                grouped = if (now.tab == tab && now.group == group) inbox.grouped else now.grouped,
-                seen = if (now.tab == tab) inbox.seen else now.seen,
+                tabs = if (now.tabs == tabs) inbox.tabs else now.tabs,
+                new = if (now.tabs == tabs) inbox.new else now.new,
+                groups = if (now.tabs == tabs) inbox.groups else now.groups,
+                grouped = if (now.tabs == tabs && now.group == group) inbox.grouped else now.grouped,
+                seen = if (now.tabs == tabs) inbox.seen else now.seen,
                 open = if (current != null && conversation != null) current.copy(messages = conversation.messages, sorting = conversation.sorting) else now.open,
             )
         }
+    }
+
+    // ---- Contacts ----
+
+    /** Reads them again, because they may have changed while the getApplication() was not on screen. */
+    fun readContacts() {
+        viewModelScope.launch {
+            val contacts = withContext(io) { if (Contacts.on(getApplication())) Contacts.read(getApplication()) else null }
+            _state.update { it.copy(contacts = contacts, offerContacts = Contacts.undecided(getApplication())) }
+        }
+    }
+
+    fun useContacts(on: Boolean) {
+        Contacts.choose(getApplication(), on)
+        readContacts()
     }
 
     // ---- Syncing ----
@@ -292,9 +311,15 @@ class MailViewModel(
 
     // ---- Inbox ----
 
-    fun showTab(account: Long?) {
+    /** Null shows the unified inbox. */
+    fun showTab(account: Long?) = showTabs { setOfNotNull(account) }
+
+    /** Adds an account to those shown, or takes it away. */
+    fun toggleTab(account: Long) = showTabs { if (account in it) it - account else it + account }
+
+    private fun showTabs(change: (Set<Long>) -> Set<Long>) {
         seenLimit = PAGE
-        _state.update { it.copy(tab = account) }
+        _state.update { it.copy(tabs = change(it.tabs)) }
         viewModelScope.launch { reload() }
     }
 
@@ -315,9 +340,9 @@ class MailViewModel(
     }
 
     fun markAllSeen() {
-        val tab = _state.value.tab
-        act(tab) {
-            val undo = mail.markAllSeen(tab)
+        val tabs = _state.value.tabs
+        act(tabs.singleOrNull()) {
+            val undo = mail.markAllSeen(tabs.toList())
             _state.update { it.copy(toast = Toast.Read(undo)) }
         }
     }
@@ -527,8 +552,8 @@ class MailViewModel(
     fun showDrafts(show: Boolean) = _state.update { it.copy(showDrafts = show) }
 
     fun compose() {
-        val tab = _state.value.tab
-        startWriting { mail.newDraft(tab) }
+        val from = _state.value.run { accounts.firstOrNull { it.id in tabs }?.id }
+        startWriting { mail.newDraft(from) }
     }
 
     fun reply(all: Boolean) {
@@ -573,7 +598,10 @@ class MailViewModel(
     fun lookUp(typed: String) {
         lookup?.cancel()
         lookup = viewModelScope.launch {
-            val found = if (typed.isBlank()) emptyList() else withContext(io) { mail.people(typed) }
+            val found = if (typed.isBlank()) emptyList() else withContext(io) {
+                val people = mail.people(typed)
+                _state.value.contacts?.complete(typed, people) ?: people
+            }
             composing = composing?.copy(people = found)
         }
     }

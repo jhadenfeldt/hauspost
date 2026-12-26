@@ -780,3 +780,20 @@ fn only_mail_that_just_arrived_is_announced() {
     engine.clear_notices(Some((a, "t"))).unwrap();
     assert!(notices().is_empty());
 }
+
+#[test]
+fn some_accounts_together() {
+    let engine = Engine::in_memory().unwrap();
+    let accounts = ["a", "b", "c"].map(|name| add(&engine, name));
+    for (n, account) in (1..).zip(accounts) {
+        sync_all(&engine, account, &Fake::with(vec![mail(n, false), mail(n + 3, true)]));
+    }
+    let [a, b, c] = accounts;
+    let shown = |accounts: &[i64], section| engine.inbox(accounts.iter().copied(), section, 0, 99).unwrap().into_iter().map(|r| r.thread).collect::<Vec<_>>();
+    assert_eq!(shown(&[a, c], Section::New), ["t3", "t1"]);
+    assert_eq!(shown(&[c, a], Section::Seen), ["t6", "t4"]);
+    assert_eq!(shown(&[], Section::New), ["t3", "t2", "t1"]);
+    assert_eq!(engine.new_count([a, b]).unwrap(), 2);
+    engine.mark_all_seen([a, c]).unwrap();
+    assert_eq!(shown(&[], Section::New), ["t2"]);
+}

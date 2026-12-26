@@ -1,5 +1,9 @@
 package dev.hadenfeldt.hauspost.ui
 
+import android.content.Intent
+import android.provider.Settings
+import androidx.core.net.toUri
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -58,6 +62,10 @@ fun SettingsScreen(
     onLog: () -> Unit,
     categories: List<Category> = listOf(Category.UPDATES, Category.PROMOTIONS),
     onCategory: (Category, Boolean) -> Unit = { _, _ -> },
+    contacts: Boolean = false,
+    /** Android does not allow it. */
+    contactsRefused: Boolean = false,
+    onContacts: (Boolean) -> Unit = {},
 ) = Column(Modifier.fillMaxSize().systemBarsPadding()) {
     /** The side being chosen: true for right. */
     var choosing by remember { mutableStateOf<Boolean?>(null) }
@@ -72,6 +80,16 @@ fun SettingsScreen(
                 Triple(Category.UPDATES, R.string.updates, R.string.updates_text), Triple(Category.PROMOTIONS, R.string.promotions, R.string.promotions_text),
             )) SwitchRow(stringResource(title), stringResource(text), category in categories) { onCategory(category, it) }
             Text(stringResource(R.string.categories_text), Modifier.padding(top = 4.dp), color = LocalPalette.current.faint)
+        }
+        Heading(R.string.contacts)
+        Column(Modifier.padding(horizontal = 16.dp)) {
+            SwitchRow(stringResource(R.string.use_contacts), stringResource(R.string.use_contacts_text), contacts, onContacts)
+        }
+        if (contactsRefused) {
+            val context = LocalContext.current
+            SettingRow(stringResource(R.string.contacts_refused), stringResource(R.string.open_android_settings)) {
+                context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${context.packageName}".toUri()))
+            }
         }
         Heading(R.string.notifications)
         val how = when (delivery) {

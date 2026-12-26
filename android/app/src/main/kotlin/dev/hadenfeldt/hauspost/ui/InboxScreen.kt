@@ -31,7 +31,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.ui.semantics.selected
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
@@ -92,6 +93,8 @@ fun InboxScreen(
     onDrafts: () -> Unit,
     /** To the page of an account whose sign-in was refused. */
     onAccount: (Long) -> Unit = {},
+    /** Shows an account together with those already shown, or takes it away again. */
+    onToggle: (Long) -> Unit = {},
 ) {
     val palette = LocalPalette.current
     val accounts = state.accounts.associateBy { it.id }
@@ -101,7 +104,7 @@ fun InboxScreen(
                 IconButton(Icons.Menu, stringResource(R.string.menu), onMenu)
                 Text(stringResource(R.string.inbox), Modifier.semantics { heading() }, fontSize = 20.sp, fontWeight = Strong)
             }
-            if (state.accounts.size > 1) Tabs(state, onTab)
+            if (state.accounts.size > 1) Tabs(state, onTab, onToggle)
             val unsent = state.drafts.count { it.error != null }
             if (unsent > 0) Notice(pluralStringResource(R.plurals.messages_not_sent, unsent, unsent), onDrafts)
             Problems(state, onAccount)
@@ -127,7 +130,7 @@ fun InboxScreen(
                         items(state.new, key = { "n${it.account} ${it.thread}" }) { row ->
                             val account = accounts[row.account] ?: return@items
                             Swipeable(state.swipes, seen = false, onSwipe = { onSwipe(row, it, false) }, Modifier.animateItem()) {
-                                NewRow(row, account, showAccount = state.tab == null && accounts.size > 1) { onOpen(row) }
+                                NewRow(row, account, showAccount = state.tabs.size != 1 && accounts.size > 1) { onOpen(row) }
                             }
                         }
                     }
@@ -207,7 +210,7 @@ fun GroupScreen(
             items(state.grouped, key = { "${it.account} ${it.thread}" }) { row ->
                 val account = accounts[row.account] ?: return@items
                 Swipeable(state.swipes, seen = false, onSwipe = { onSwipe(row, it, false) }, Modifier.animateItem()) {
-                    NewRow(row, account, showAccount = state.tab == null && accounts.size > 1) { onOpen(row) }
+                    NewRow(row, account, showAccount = state.tabs.size != 1 && accounts.size > 1) { onOpen(row) }
                 }
             }
         }
@@ -220,8 +223,9 @@ private fun SmallButton(text: Int, onClick: () -> Unit) = TextButton(onClick) {
 }
 
 @Composable
-private fun Tabs(state: UiState, onTab: (Long?) -> Unit) {
+private fun Tabs(state: UiState, onTab: (Long?) -> Unit, onToggle: (Long) -> Unit) {
     val palette = LocalPalette.current
+    val together = stringResource(R.string.show_together)
     val tabs = listOf(Triple(null, stringResource(R.string.tab_all), null)) +
         state.accounts.map { Triple(it.id, it.name, palette.account(it.color.toInt())) }
     Row(
@@ -229,10 +233,12 @@ private fun Tabs(state: UiState, onTab: (Long?) -> Unit) {
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         tabs.forEach { (id, name, color) ->
-            val on = state.tab == id
+            val on = if (id == null) state.tabs.isEmpty() else id in state.tabs
             // Looks lower than the space that can be touched.
             Row(
-                Modifier.clip(RoundedCornerShape(8.dp)).selectable(on, role = Role.Tab) { onTab(id) }.heightIn(min = 48.dp).padding(vertical = 6.dp)
+                Modifier.clip(RoundedCornerShape(8.dp)).semantics { selected = on }
+                    .combinedClickable(role = Role.Tab, onLongClickLabel = together.takeIf { id != null }, onLongClick = id?.let { { onToggle(it) } }) { onTab(id) }
+                    .heightIn(min = 48.dp).padding(vertical = 6.dp)
                     .clip(RoundedCornerShape(8.dp)).background(if (on) palette.selected else palette.background)
                     .heightIn(min = 36.dp).padding(horizontal = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
@@ -294,11 +300,13 @@ private fun NewRow(row: InboxRow, account: Account, showAccount: Boolean, onOpen
         Modifier.fillMaxWidth().background(palette.background).clickable(onClick = onOpen).height(IntrinsicSize.Min).padding(horizontal = 16.dp, vertical = 11.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        val sender = knownName(row.sender, row.address, row.possibleSpam)
         AccountBar(palette.account(account.color.toInt()), Modifier.fillMaxHeight())
+        Picture(sender, row.address, 40.dp, row.possibleSpam)
         Column(Modifier.weight(1f), Arrangement.spacedBy(1.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Row(Modifier.weight(1f), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-                    Text(row.sender, Modifier.weight(1f, fill = false), fontSize = 16.sp, fontWeight = Strong, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(sender, Modifier.weight(1f, fill = false), fontSize = 16.sp, fontWeight = Strong, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (row.messages > 1u) Small("${row.messages}")
                 }
                 if (row.hasAttachment) Glyph(Icons.Clip, stringResource(R.string.has_attachment), Modifier.size(14.dp), palette.faint)
@@ -330,14 +338,14 @@ fun SpamScreen(state: UiState, spam: List<InboxRow>, onBack: () -> Unit, onOpen:
         LazyColumn {
             items(spam, key = { "${it.account} ${it.thread}" }) { row ->
                 // Every row here is spam, so there is no need to say it on each.
-                accounts[row.account]?.let { SeenRow(row.copy(possibleSpam = false), it) { onOpen(row) } }
+                accounts[row.account]?.let { SeenRow(row.copy(possibleSpam = false), it, suspicious = true) { onOpen(row) } }
             }
         }
     }
 }
 
 @Composable
-private fun SeenRow(row: InboxRow, account: Account, onOpen: () -> Unit) {
+private fun SeenRow(row: InboxRow, account: Account, suspicious: Boolean = row.possibleSpam, onOpen: () -> Unit) {
     val palette = LocalPalette.current
     Row(
         Modifier.fillMaxWidth().background(palette.background).clickable(onClick = onOpen).heightIn(min = 48.dp).padding(horizontal = 16.dp),
@@ -345,7 +353,7 @@ private fun SeenRow(row: InboxRow, account: Account, onOpen: () -> Unit) {
     ) {
         AccountBar(palette.account(account.color.toInt()), Modifier.height(21.dp))
         // The same width in every row, so that the subjects line up. Large text gets more, but not all of it.
-        Line(row.sender, Modifier.width(with(LocalDensity.current) { 14.sp.toDp() * 8 }.coerceAtMost(160.dp)))
+        Line(knownName(row.sender, row.address, suspicious), Modifier.width(with(LocalDensity.current) { 14.sp.toDp() * 8 }.coerceAtMost(160.dp)))
         if (row.possibleSpam) Glyph(Icons.Spam, stringResource(R.string.possible_spam), Modifier.size(16.dp))
         Line(row.subject.ifEmpty { stringResource(R.string.no_subject) }, Modifier.weight(1f), faint = true)
         Small(shortTime(LocalContext.current, row.receivedAt))

@@ -12,6 +12,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -78,7 +79,7 @@ class ScreensTest {
         LocalDate.now().minusDays(daysAgo).atTime(LocalTime.parse(time)).atZone(ZoneId.systemDefault()).toEpochSecond()
 
     private fun row(a: Account, from: String, subject: String, preview: String, time: Long, clip: Boolean = false, n: Int = 1, spam: Boolean = false) =
-        InboxRow(a.id, subject, from, subject, preview, time, false, clip, n.toUInt(), spam)
+        InboxRow(a.id, subject, from, from.lowercase().replace(' ', '.') + "@mail.example", subject, preview, time, false, clip, n.toUInt(), spam)
 
     private val new = listOf(
         row(home, "Nora Lindqvist", "Cabin keys for the weekend", "The spare set is in the blue tin on the porch shelf. The front lock sticks.", at("09:42"), n = 2),
@@ -121,6 +122,80 @@ class ScreensTest {
         InboxScreen(state, {}, {}, {}, {}, onOpen, onSwipe, {}, {}, onCompose, {})
 
     @Test fun inboxDark() = show("inbox-dark") { Inbox(inbox) }
+
+    /** A drawn face, in place of a photo. */
+    private val face = android.graphics.Bitmap.createBitmap(96, 96, android.graphics.Bitmap.Config.ARGB_8888).also {
+        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+        android.graphics.Canvas(it).apply {
+            drawColor(0xff7a9e87.toInt())
+            drawOval(12f, 62f, 84f, 130f, paint.apply { color = 0xff35506b.toInt() })
+            drawCircle(48f, 42f, 21f, paint.apply { color = 0xffe8bf9f.toInt() })
+            drawArc(26f, 14f, 70f, 58f, 180f, 180f, true, paint.apply { color = 0xff4a3326.toInt() })
+        }
+    }
+    private val contacts = Contacts(
+        listOf(
+            Contact("Nora", "Nora.Lindqvist@mail.example", "nora"), Contact("Nora", "nora@lindqvist.example", "nora"),
+            Contact("Noah Berg", "noah@berg.example"), Contact("The Prize", "prize.office@mail.example", "nora"),
+        ),
+    ) { face.takeIf { _ -> it == "nora" } }
+
+    @Composable
+    private fun WithContacts(content: @Composable () -> Unit) {
+        contacts.all.forEach(contacts::photo)
+        androidx.compose.runtime.CompositionLocalProvider(dev.hadenfeldt.hauspost.ui.LocalContacts provides contacts, content)
+    }
+
+    @Test fun inboxWithContacts() = show("inbox-contacts-dark") { WithContacts { Inbox(inbox.copy(new = new + prize)) } }
+
+    @Test fun inboxWithContactsLight() = show("inbox-contacts-light", dark = false) { WithContacts { Inbox(inbox) } }
+
+    @Test fun conversationWithContact() = show("conversation-contacts-dark") {
+        WithContacts { ConversationScreen(conversation, home, {}, {}, {}, {}, {}, {}, {}) }
+    }
+
+    @Test fun writingWithContacts() = show("compose-contacts-dark") {
+        WithContacts { Compose(Composing(reply.copy(to = "", subject = "", body = "", quoteIntro = "", quote = ""), untouched = true, people = listOf("Nora <nora@lindqvist.example>", "Noah Berg <noah@berg.example>", "Norbert <norbert@x.example>"))) }
+    }
+
+    @Test fun writingOffersContacts() {
+        var asked = 0
+        show("compose-offers-contacts") {
+            ComposeScreen(Composing(reply.copy(to = "", subject = "", body = "", quoteIntro = "", quote = ""), untouched = true), inbox.accounts, inbox.senders, {}, {}, {}, {}, {}, { asked++ })
+        }
+        compose.onNodeWithText("Suggest people from my contacts").performClick()
+        assertEquals(1, asked)
+    }
+
+    @Test fun whatMayBeSpamGetsNoContactName() {
+        compose.setContent { HauspostTheme { WithContacts { Inbox(inbox.copy(new = listOf(prize), seen = listOf(prize.copy(thread = "old")))) } } }
+        compose.onNodeWithText("The Prize", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("Dad", substring = true).assertDoesNotExist()
+    }
+
+    @Test fun severalAccountsTogether() {
+        var tabs by mutableStateOf(emptySet<Long>())
+        compose.setContent {
+            HauspostTheme(true) {
+                InboxScreen(
+                    inbox.copy(tabs = tabs, new = new.filter { tabs.isEmpty() || it.account in tabs }), {}, { tabs = setOfNotNull(it) }, {}, {}, {}, { _, _, _ -> }, {}, {}, {}, {},
+                    onToggle = { tabs = if (it in tabs) tabs - it else tabs + it },
+                )
+            }
+        }
+        fun tab(name: String) = compose.onNode(androidx.compose.ui.test.hasText(name) and androidx.compose.ui.test.SemanticsMatcher.keyIsDefined(androidx.compose.ui.semantics.SemanticsProperties.Selected))
+        tab("Home").performTouchInput { longClick() }
+        tab("Team").performTouchInput { longClick() }
+        compose.waitForIdle()
+        assertEquals(setOf(1L, 3L), tabs)
+        compose.onRoot().captureRoboImage("build/screens/inbox-two-accounts.png")
+        tab("Home").performTouchInput { longClick() }
+        compose.waitForIdle()
+        assertEquals(setOf(3L), tabs)
+        tab("Studio").performClick()
+        compose.waitForIdle()
+        assertEquals(setOf(2L), tabs)
+    }
 
     @Test fun inboxLight() = show("inbox-light", dark = false) { Inbox(inbox) }
 
@@ -205,7 +280,7 @@ class ScreensTest {
 
     @Test fun conversationLight() = show("conversation-light", dark = false) { ConversationScreen(conversation, home, {}, {}, {}, {}, {}, {}, {}) }
 
-    @Test fun drawer() = show("drawer") { Drawer(inbox.accounts, null, 3, 2, {}, {}, {}, {}, {}, {}) }
+    @Test fun drawer() = show("drawer") { Drawer(inbox.accounts, emptySet(), 3, 2, {}, {}, {}, {}, {}, {}) }
 
     @Test fun add1() = show("add-1") {
         AddAccountScreen(AddAccount(address = "sam@garden.example", server = "", error = MailException.ServerNotFound()), true, {}, {}, {}, {})
@@ -397,7 +472,7 @@ class ScreensTest {
     }
 
     @Test fun menuWithEveryColor() = show("colors-light", dark = false) {
-        Drawer(AccountColor.entries.map { Account(it.ordinal + 1L, it.name, "x", true, it.ordinal.toUByte(), true) }, 3, 0, 0, {}, {}, {}, {}, {}, {})
+        Drawer(AccountColor.entries.map { Account(it.ordinal + 1L, it.name, "x", true, it.ordinal.toUByte(), true) }, setOf(3), 0, 0, {}, {}, {}, {}, {}, {})
     }
 
     @Test fun accountPageDark() = show("account-dark") { AccountScreen(studio.copy(color = 7u), {}, {}, {}) }

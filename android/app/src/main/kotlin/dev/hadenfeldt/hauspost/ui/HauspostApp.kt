@@ -34,6 +34,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -57,6 +58,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.hadenfeldt.hauspost.Contacts
 import dev.hadenfeldt.hauspost.Delivery
 import dev.hadenfeldt.hauspost.MailViewModel
 import dev.hadenfeldt.hauspost.Move
@@ -72,8 +74,9 @@ import uniffi.hauspost.MailException
 @Composable
 fun HauspostApp(model: MailViewModel) {
     val state by model.state.collectAsStateWithLifecycle()
+    val useContacts = askForContacts(model::useContacts)
     HauspostTheme {
-        Box(Modifier.fillMaxSize().background(LocalPalette.current.background)) {
+        CompositionLocalProvider(LocalContacts provides state.contacts) { Box(Modifier.fillMaxSize().background(LocalPalette.current.background)) {
             val adding = state.adding
             val open = state.open
             val composing = model.composing
@@ -94,6 +97,7 @@ fun HauspostApp(model: MailViewModel) {
                     ComposeScreen(
                         composing, state.accounts, state.senders, model::write, model::lookUp,
                         onClose = model::closeDraft, onDiscard = model::discardDraft, onSend = model::send,
+                        onContacts = { useContacts.ask() }.takeIf { state.offerContacts },
                     )
                 }
                 open != null -> {
@@ -131,6 +135,7 @@ fun HauspostApp(model: MailViewModel) {
                         state.swipes, Delivery.of(LocalContext.current), state.accounts, onBack = { model.showSettings(false) },
                         onSwipes = model::choose, onNotifications = { model.showNotifications(true) }, onAccount = { model.editAccount(it.id) },
                         onLog = { model.showLog(true) }, state.categories, model::showCategory,
+                        contacts = state.contacts != null, contactsRefused = useContacts.refused, onContacts = { if (it) useContacts.ask() else model.useContacts(false) },
                     )
                 }
                 state.showDrafts -> {
@@ -153,8 +158,26 @@ fun HauspostApp(model: MailViewModel) {
                 val aboveReply = if (open != null && !open.spam && state.senders.isNotEmpty()) ReplyBarHeight else 0.dp
                 ToastBar(it, onUndo = { model.undo(it) }, onGone = { model.dismiss(it) }, Modifier.align(Alignment.BottomCenter).padding(bottom = aboveReply))
             }
-        }
+        } }
     }
+}
+
+private class AskForContacts(val refused: Boolean, val ask: () -> Unit)
+
+/** Android asks the user at most twice. After that, only its settings can change it. */
+@Composable
+private fun askForContacts(onAnswer: (Boolean) -> Unit): AskForContacts {
+    val context = LocalContext.current
+    var refused by remember { mutableStateOf(false) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        refused = !it
+        onAnswer(it)
+    }
+    LifecycleResumeEffect(Unit) { // the user may come back from Android's settings
+        if (Contacts.allowed(context)) refused = false
+        onPauseOrDispose {}
+    }
+    return AskForContacts(refused) { launcher.launch(Manifest.permission.READ_CONTACTS) }
 }
 
 /** Asks to show notifications when the inbox first appears, which is when it makes sense. */
@@ -213,7 +236,7 @@ private fun Home(state: UiState, model: MailViewModel) {
         scrimColor = Color.Black.copy(alpha = .5f),
         drawerContent = {
             Drawer(
-                state.accounts, state.tab, state.counts[null] ?: 0, state.drafts.size,
+                state.accounts, state.tabs, state.counts[null] ?: 0, state.drafts.size,
                 onInbox = { scope.launch { drawer.close() }; model.showTab(null) },
                 onDrafts = { scope.launch { drawer.close() }; model.showDrafts(true) },
                 onSpam = { scope.launch { drawer.close() }; model.showSpam() },
@@ -228,14 +251,14 @@ private fun Home(state: UiState, model: MailViewModel) {
             onMenu = { scope.launch { drawer.open() } },
             onTab = model::showTab, onRefresh = model::refresh, onMore = model::loadMoreSeen,
             onOpen = model::open, onSwipe = model::swipe, onAllSeen = model::markAllSeen, onGroup = model::showGroup,
-            onCompose = model::compose, onDrafts = { model.showDrafts(true) }, onAccount = model::editAccount,
+            onCompose = model::compose, onDrafts = { model.showDrafts(true) }, onAccount = model::editAccount, onToggle = model::toggleTab,
         )
     }
 }
 
 @Composable
 fun Drawer(
-    accounts: List<Account>, tab: Long?, newCount: Int, draftCount: Int,
+    accounts: List<Account>, tabs: Set<Long>, newCount: Int, draftCount: Int,
     onInbox: () -> Unit, onDrafts: () -> Unit, onSpam: () -> Unit, onSettings: () -> Unit, onAdd: () -> Unit, onAccount: (Account) -> Unit,
 ) {
     val palette = LocalPalette.current
@@ -245,7 +268,7 @@ fun Drawer(
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-            DrawerRow(chosen(tab == null).clickable(onClick = onInbox)) {
+            DrawerRow(chosen(tabs.isEmpty()).clickable(onClick = onInbox)) {
                 Glyph(Icons.Inbox, null)
                 Text(stringResource(R.string.inbox), Modifier.weight(1f), fontWeight = Strong)
                 if (newCount > 0) Text("$newCount", color = palette.faint)
@@ -264,7 +287,7 @@ fun Drawer(
                 color = palette.faint, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
             )
             accounts.forEach { account ->
-                DrawerRow(chosen(tab == account.id).clickable { onAccount(account) }) {
+                DrawerRow(chosen(account.id in tabs).clickable { onAccount(account) }) {
                     AccountBar(palette.account(account.color.toInt()), Modifier.height(24.dp))
                     Text(account.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }

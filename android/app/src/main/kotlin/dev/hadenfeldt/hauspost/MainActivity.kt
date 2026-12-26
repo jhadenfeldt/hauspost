@@ -49,6 +49,7 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         (application as App).setVisible(true)
         Delivery.arrange(this)
+        model.readContacts()
     }
 
     override fun onStop() {

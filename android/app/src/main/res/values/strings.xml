@@ -184,6 +184,13 @@
         <item quantity="other">%1$d new messages</item>
     </plurals>
 
+    <string name="contacts">Contacts</string>
+    <string name="use_contacts">Use my contacts</string>
+    <string name="use_contacts_text">Shows their names and pictures, and suggests them when you write. They stay on this phone.</string>
+    <string name="contacts_refused">Android does not let Hauspost read your contacts.</string>
+    <string name="open_android_settings">Open Android\'s settings</string>
+    <string name="suggest_contacts">Suggest people from my contacts</string>
+    <string name="show_together">Show together with the others, or not</string>
     <string name="categories">Categories</string>
     <string name="updates_text">Receipts, notices and mailing lists</string>
     <string name="promotions_text">Offers and newsletters</string>

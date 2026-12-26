@@ -702,11 +702,11 @@ impl Store {
             .collect()
     }
 
-    /// Conversations in one account's inbox, or in the unified inbox when `account` is `None`.
+    /// Conversations in the inboxes of these accounts, or in the unified inbox when there are none.
     ///
     /// While older mail is still loading, the unified inbox stops at the point every
     /// account has reached. Otherwise gaps would fill in above mail already on screen.
-    pub fn inbox(&self, account: Option<i64>, section: Section, offset: u32, limit: u32) -> Result<Vec<InboxRow>> {
+    pub fn inbox(&self, accounts: impl IntoIterator<Item = i64>, section: Section, offset: u32, limit: u32) -> Result<Vec<InboxRow>> {
         let group = match section {
             Section::New => Some(Category::Primary),
             Section::Updates => Some(Category::Updates),
@@ -716,7 +716,7 @@ impl Store {
         self.rows(
             &format!("{} SELECT {ROW} FROM threads WHERE position = 1 AND all_seen = ?2 AND (?2 OR thread_category = ?3)
              ORDER BY received_at DESC, account, id LIMIT ?4 OFFSET ?5", threads()),
-            params![account, group.is_none(), group.map(|g| g as i64), limit, offset],
+            params![json(&accounts.into_iter().collect::<Vec<_>>()), group.is_none(), group.map(|g| g as i64), limit, offset],
         )
     }
 
@@ -853,9 +853,9 @@ impl Store {
     }
 
     /// How many conversations with new mail are in a group.
-    pub fn new_count(&self, account: Option<i64>, category: Category) -> Result<u32> {
+    pub fn new_count(&self, accounts: impl IntoIterator<Item = i64>, category: Category) -> Result<u32> {
         let sql = format!("{} SELECT count(*) FROM threads WHERE position = 1 AND all_seen = 0 AND thread_category = ?2", threads());
-        Ok(self.0.prepare_cached(&sql)?.query_row(params![account, category as i64], |r| r.get(0))?)
+        Ok(self.0.prepare_cached(&sql)?.query_row(params![json(&accounts.into_iter().collect::<Vec<_>>()), category as i64], |r| r.get(0))?)
     }
 }
 
@@ -887,7 +887,7 @@ fn category(stored: i64) -> Category {
 fn threads() -> String {
     format!("
 WITH shown AS (
-    SELECT id, oldest, complete FROM account WHERE CASE WHEN ?1 IS NULL THEN in_unified ELSE id = ?1 END
+    SELECT id, oldest, complete FROM account WHERE CASE WHEN ?1 = '[]' THEN in_unified ELSE id IN (SELECT value FROM json_each(?1)) END
 ), threads AS (
     SELECT e.*,
         row_number() OVER (PARTITION BY e.account, e.thread ORDER BY e.received_at DESC, e.id) AS position,

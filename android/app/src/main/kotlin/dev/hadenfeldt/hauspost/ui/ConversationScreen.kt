@@ -86,7 +86,7 @@ fun ConversationScreen(
             open.messages.forEachIndexed { i, message ->
                 HorizontalDivider(color = LocalPalette.current.line)
                 var expanded by rememberSaveable(message.id) { mutableStateOf(false) }
-                if (i == open.messages.lastIndex || expanded) MessageView(message, account, open.loading) else Collapsed(message, account) { expanded = true }
+                if (i == open.messages.lastIndex || expanded) MessageView(message, account, open.loading, open.spam) else Collapsed(message, account, open.spam) { expanded = true }
             }
         }
         if (onReply != null && open.messages.isNotEmpty()) ReplyBar(open.messages.last().toOthers, onReply)
@@ -154,22 +154,22 @@ private fun SpamNotice(isSpam: Boolean, onNotSpam: () -> Unit) {
 private fun isMine(message: Message, account: Account) = message.mine || message.address.equals(account.username, ignoreCase = true)
 
 @Composable
-private fun sender(message: Message, account: Account) =
-    if (isMine(message, account)) stringResource(R.string.you) else message.sender
+private fun sender(message: Message, account: Account, spam: Boolean) =
+    if (isMine(message, account)) stringResource(R.string.you) else knownName(message.sender, message.address, message.possibleSpam || spam)
 
 @Composable
-private fun Collapsed(message: Message, account: Account, onOpen: () -> Unit) = Row(
+private fun Collapsed(message: Message, account: Account, spam: Boolean, onOpen: () -> Unit) = Row(
     Modifier.fillMaxWidth().clickable(onClick = onOpen).heightIn(min = 68.dp),
     horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically,
 ) {
     val faint = LocalPalette.current.faint
-    Text(sender(message, account), fontWeight = FontWeight.SemiBold, maxLines = 1)
+    Text(sender(message, account, spam), fontWeight = FontWeight.SemiBold, maxLines = 1)
     Text(message.preview, Modifier.weight(1f), faint, maxLines = 1, overflow = TextOverflow.Ellipsis)
     Text(shortTime(LocalContext.current, message.receivedAt), color = faint, maxLines = 1)
 }
 
 @Composable
-private fun MessageView(message: Message, account: Account, loading: Boolean) = Column(Modifier.padding(vertical = 12.dp)) {
+private fun MessageView(message: Message, account: Account, loading: Boolean, spam: Boolean) = Column(Modifier.padding(vertical = 12.dp)) {
     val palette = LocalPalette.current
     // The address too, because anyone can choose a name that looks right.
     val details = when {
@@ -179,9 +179,10 @@ private fun MessageView(message: Message, account: Account, loading: Boolean) = 
     }
     Row(Modifier.height(IntrinsicSize.Min).padding(bottom = 14.dp), Arrangement.spacedBy(12.dp)) {
         AccountBar(palette.account(account.color.toInt()), Modifier.fillMaxHeight())
+        if (!isMine(message, account)) Picture(knownName(message.sender, message.address, message.possibleSpam || spam), message.address, 40.dp, message.possibleSpam || spam)
         Column(Modifier.weight(1f)) {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(sender(message, account), Modifier.weight(1f), fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(sender(message, account, spam), Modifier.weight(1f), fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(shortTime(LocalContext.current, message.receivedAt), color = palette.faint)
             }
             // Wraps, so that the end of a long address, its domain, is never cut off.

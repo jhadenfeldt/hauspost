@@ -322,7 +322,7 @@ class StalwartTest {
         // Mail of the other groups stays quiet, unless the user wants to hear of it.
         receive("Parcel", "parcel@example.net", automatic)
         receive("Spring", "garden@example.net", advertising)
-        until("arrived in their groups") { mail.newCountIn(bob, Category.UPDATES) == 1u && mail.newCountIn(bob, Category.PROMOTIONS) == 1u }
+        until("arrived in their groups") { mail.newCountIn(listOf(bob), Category.UPDATES) == 1u && mail.newCountIn(listOf(bob), Category.PROMOTIONS) == 1u }
         Thread.sleep(300)
         assertEquals(setOf("Two"), shown().keys)
         Delivery.setOnlyPrimary(context, false)
@@ -342,13 +342,13 @@ class StalwartTest {
         // Nothing while the app is open, nor afterwards for what came in the meantime.
         notifier.setVisible(true)
         receive("Seen on screen")
-        until("arrived") { mail.inbox(null, false, 0u, 9u).any { it.subject == "Seen on screen" } }
+        until("arrived") { mail.inbox(emptyList(), false, 0u, 9u).any { it.subject == "Seen on screen" } }
         Thread.sleep(300)
         notifier.setVisible(false)
         assertTrue(shown().isEmpty())
         Delivery.choose(context, Delivery.Off)
         receive("Quiet")
-        until("arrived too") { mail.inbox(null, false, 0u, 9u).any { it.subject == "Quiet" } }
+        until("arrived too") { mail.inbox(emptyList(), false, 0u, 9u).any { it.subject == "Quiet" } }
         Thread.sleep(300)
         assertTrue(shown().isEmpty())
 

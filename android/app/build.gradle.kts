@@ -58,6 +58,9 @@ android {
                 it.systemProperty("robolectric.pixelCopyRenderMode", "hardware")
                 it.systemProperty("roborazzi.test.record", "true")
                 it.maxHeapSize = "2g"
+                // The engine calls back into the first class loader that used it, and Robolectric makes several.
+                it.forkEvery = 1
+                it.maxParallelForks = 2
             }
         }
     }
