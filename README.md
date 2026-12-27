@@ -2,7 +2,7 @@
 
 **All your mail in one quiet inbox, on your phone and nobody else's.**
 
-Hauspost is a mail app for Android. It puts all your accounts into one inbox, sorts out what matters on the phone
+Hauspost is an open source mail app for Android. It puts all your accounts into one inbox, sorts out what matters on the phone
 itself, and talks to your mail server directly. No account with us, no ads, no tracking, and no Google services needed.
 
 [**Download the APK**](https://github.com/jhadenfeldt/hauspost/releases/latest) · [Install with Obtainium](#install) · [Check your download](#check-your-download) · [What's new](CHANGELOG.md)
@@ -99,3 +99,10 @@ then add it to an [issue](https://github.com/jhadenfeldt/hauspost/issues).
 - [Using Hauspost](docs/guide.md): accounts, Priority and Other, the log
 - [Working on Hauspost](docs/building.md): how the code is laid out, building it, a test server
 - [Releasing](docs/releasing.md)
+
+## License
+
+Hauspost is free software under the [GNU General Public License, version 3](LICENSE). You may use, study, change and
+share it. If you distribute it, changed or not, pass on the source code under the same license. It comes without any warranty.
+
+The language model for Priority is not part of the app and has [its own license](docs/guide.md#priority-and-other) (MIT).

@@ -1,5 +1,9 @@
 # What's new
 
+## Next
+
+**Open source.** Hauspost is now free software under the GPL-3.0 license.
+
 ## 0.15.0
 
 **A calmer start.** Hauspost now opens with its own little moment: the roof settles on the house, and your inbox appears.
