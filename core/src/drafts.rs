@@ -72,9 +72,17 @@ impl Engine {
     fn follow_server(&self, account: i64, there: &[String]) -> Result<()> {
         let there: HashSet<&String> = there.iter().collect();
         let store = self.store(); // held, so that nobody opens one of them meanwhile
-        for (d, _) in store.drafts()? {
+        for (d, send_at) in store.drafts()? {
             let is_gone = d.draft.account == account && d.remote.as_ref().is_some_and(|remote| !there.contains(remote));
-            if !is_gone || d.draft.state == DraftState::Waiting {
+            if !is_gone {
+                continue;
+            }
+            if let Some(send_at) = send_at {
+                // Hours may have passed since it was put off. Another program may have sent it.
+                if send_at > now() && !d.tried {
+                    store.part_draft(d.draft.id)?;
+                    store.reopen_draft(d.draft.id, Some("another mail app changed, sent or deleted it"))?;
+                }
                 continue;
             }
             if d.is_changed() {
@@ -143,6 +151,7 @@ impl Engine {
             formatted: d.html.is_some(),
             updated_at: d.saved_at,
             state: DraftState::Writing,
+            send_at: None,
             error: None,
         };
         // It belongs to a conversation, but which message it answers is not known.

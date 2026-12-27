@@ -64,7 +64,7 @@ PRAGMA user_version = 1;
 ";
 
 /// Steps from each released version to the next. Never change one that has been released.
-const MIGRATIONS: [&str; 12] = ["
+const MIGRATIONS: [&str; 13] = ["
 ALTER TABLE email ADD COLUMN possible_spam INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE body ADD COLUMN envelope TEXT; -- null for messages downloaded before this version
 CREATE TABLE identity (
@@ -180,6 +180,17 @@ CREATE TABLE draft_gone ( -- to be deleted on the server
     PRIMARY KEY (account, remote)
 ) WITHOUT ROWID;
 PRAGMA user_version = 13;
+", "
+-- Conversations that the user put off. Asleep, one is in no list of the inbox. It wakes when its time comes or an answer
+-- arrives. Those that came back on time stay here until they are read, because the inbox shows them by that time.
+CREATE TABLE snooze (
+    account INTEGER NOT NULL REFERENCES account ON DELETE CASCADE,
+    thread TEXT NOT NULL,
+    until INTEGER NOT NULL, -- in milliseconds
+    asleep INTEGER NOT NULL DEFAULT 1,
+    PRIMARY KEY (account, thread)
+) WITHOUT ROWID;
+PRAGMA user_version = 14;
 "];
 
 /// How many choices to learn from.
@@ -265,6 +276,16 @@ pub struct Notice {
     pub category: Category,
     /// Whether it matters. `None` until the model has read it.
     pub priority: Option<bool>,
+    /// The user had snoozed it, so it is back rather than new.
+    pub is_back: bool,
+}
+
+/// A conversation that is not in the inbox until a time, in milliseconds.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Snoozed {
+    pub row: InboxRow,
+    pub seen: bool,
+    pub until: i64,
 }
 
 /// Where a conversation is, and what the user can change about it.
@@ -345,7 +366,9 @@ pub struct Draft {
     pub formatted: bool,
     pub updated_at: i64,
     pub state: DraftState,
-    /// Why the server refused it.
+    /// When it goes out, in milliseconds, while it waits for that. Saving does not change this.
+    pub send_at: Option<i64>,
+    /// Why it was not sent.
     pub error: Option<String>,
 }
 
@@ -796,10 +819,12 @@ impl Store {
         {
             let mut q = tx.prepare_cached(&format!(
                 "SELECT account, thread, from_name, from_address, subject, preview, received_at, possible_spam, fresh,
-                     {}, {} FROM email WHERE fresh > 0 AND seen = 0 AND {IN_INBOX} ORDER BY received_at DESC, id",
-                thread_category("email"), thread_priority("email")
+                     {}, {}, (SELECT max(until, received_at * 1000) FROM snooze z WHERE z.account = email.account AND z.thread = email.thread)
+                 FROM email WHERE fresh > 0 AND seen = 0 AND {IN_INBOX} AND NOT {} ORDER BY received_at DESC, id",
+                thread_category("email"), thread_priority("email"), asleep("email")
             ))?;
             let rows = q.query_map([], |r| {
+                let back: Option<i64> = r.get(11)?;
                 Ok(Notice {
                     account: r.get(0)?,
                     thread: r.get(1)?,
@@ -807,12 +832,16 @@ impl Store {
                     from_address: r.get(3)?,
                     subject: r.get(4)?,
                     preview: r.get(5)?,
-                    received_at: r.get(6)?,
+                    received_at: match back {
+                        Some(at) => at / 1000,
+                        None => r.get(6)?,
+                    },
                     possible_spam: r.get(7)?,
                     messages: 1,
                     alert: r.get::<_, i64>(8)? == 1,
                     category: category(r.get(9)?),
                     priority: r.get(10)?,
+                    is_back: back.is_some(),
                 })
             })?;
             for row in rows {
@@ -840,6 +869,81 @@ impl Store {
             None => self.0.execute("UPDATE email SET fresh = 0 WHERE fresh > 0", [])?,
         };
         Ok(())
+    }
+
+    /// Takes a conversation out of the inbox until then, or with `None` puts it back.
+    pub fn snooze(&self, account: i64, thread: &str, until: Option<i64>) -> Result<()> {
+        match until {
+            Some(until) => self.0.execute("INSERT OR REPLACE INTO snooze (account, thread, until) VALUES (?, ?, ?)", params![account, thread, until])?,
+            None => self.0.execute("DELETE FROM snooze WHERE account = ? AND thread = ?", params![account, thread])?,
+        };
+        Ok(())
+    }
+
+    /// Until when a conversation is snoozed.
+    pub fn snoozed_until(&self, account: i64, thread: &str) -> Result<Option<i64>> {
+        let sql = "SELECT until FROM snooze WHERE account = ? AND thread = ? AND asleep";
+        Ok(self.0.prepare_cached(sql)?.query_row(params![account, thread], |r| r.get(0)).optional()?)
+    }
+
+    /// When the first snoozed conversation comes back.
+    pub fn first_awake(&self) -> Result<Option<i64>> {
+        Ok(self.0.prepare_cached("SELECT min(until) FROM snooze WHERE asleep")?.query_row([], |r| r.get(0))?)
+    }
+
+    /// Snoozed conversations that still have mail in the inbox, by the newest of it. The next to come back is first.
+    pub fn snoozed(&self) -> Result<Vec<Snoozed>> {
+        let mut q = self.0.prepare_cached(&format!(
+            "WITH threads AS (
+                 SELECT e.*, z.until,
+                     row_number() OVER (PARTITION BY e.account, e.thread ORDER BY e.received_at DESC, e.id) AS position,
+                     max(e.flagged) OVER t AS any_flagged,
+                     max(e.has_attachment) OVER t AS any_attachment,
+                     max(e.possible_spam) OVER t AS any_possible_spam,
+                     min(e.seen) OVER t AS all_seen,
+                     count(*) OVER t AS messages
+                 FROM snooze z CROSS JOIN email e INDEXED BY email_thread ON e.account = z.account AND e.thread = z.thread
+                 WHERE z.asleep AND {}
+                 WINDOW t AS (PARTITION BY e.account, e.thread))
+             SELECT {ROW}, all_seen, until FROM threads WHERE position = 1 ORDER BY until, account, thread",
+            in_inbox("e")
+        ))?;
+        let rows = q.query_map([], |r| Ok(Snoozed { row: inbox_row(r)?, seen: r.get(11)?, until: r.get(12)? }))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Brings back the conversations whose time has come: the newest message of each is unread and new again.
+    /// Returns how many.
+    pub fn wake(&mut self, now: i64) -> Result<usize> {
+        if self.first_awake()?.is_none_or(|first| first > now) {
+            return Ok(0);
+        }
+        let tx = self.0.transaction()?;
+        let due: Vec<(i64, String)> = tx
+            .prepare("SELECT account, thread FROM snooze WHERE asleep AND until <= ?")?
+            .query_map([now], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        let mut woken = 0;
+        for (account, thread) in due {
+            tx.execute("UPDATE snooze SET asleep = 0 WHERE account = ? AND thread = ?", params![account, thread])?;
+            let sql = format!("SELECT id, seen FROM email WHERE account = ? AND thread = ? AND {IN_INBOX} ORDER BY received_at DESC, id LIMIT 1");
+            let newest: Option<(String, bool)> = tx.query_row(&sql, params![account, thread], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+            let Some((email, seen)) = newest else { continue }; // moved away meanwhile
+            if seen {
+                let unread = EmailUpdate::Seen(false);
+                apply(&tx, account, &email, &unread)?;
+                tx.execute("INSERT INTO pending (account, email, action) VALUES (?, ?, ?)", params![account, email, json(&unread)])?;
+            }
+            tx.execute("UPDATE email SET fresh = 1 WHERE account = ? AND id = ?", params![account, email])?;
+            woken += 1;
+        }
+        // Those that were read since they came back are like any other mail.
+        tx.execute(
+            &format!("DELETE FROM snooze WHERE NOT asleep AND NOT EXISTS (
+                 SELECT 1 FROM email WHERE account = snooze.account AND thread = snooze.thread AND seen = 0 AND {IN_INBOX})"),
+            [],
+        )?;
+        tx.commit()?;
+        Ok(woken)
     }
 
     pub fn save_emails(&mut self, account: i64, emails: &[Email]) -> Result<()> {
@@ -1126,9 +1230,10 @@ impl Store {
     pub fn new_mail(&self, accounts: &[i64]) -> Result<Vec<NewMail>> {
         let sql = format!(
             "{}, heads AS (SELECT * FROM threads WHERE position = 1)
-             SELECT h.account, h.thread, from_name, from_address, subject, preview, h.received_at,
+             SELECT h.account, h.thread, from_name, from_address, subject, preview,
+                 max(h.received_at, coalesce((SELECT until / 1000 FROM snooze z WHERE z.account = h.account AND z.thread = h.thread), 0)) AS shown_at,
                  h.any_flagged, h.any_attachment, h.messages, h.any_possible_spam, h.thread_category, coalesce({}, 0)
-             FROM heads h CROSS JOIN email e ON e.account = h.account AND e.id = h.id ORDER BY h.received_at DESC, h.account, h.id",
+             FROM heads h CROSS JOIN email e ON e.account = h.account AND e.id = h.id ORDER BY shown_at DESC, h.account, h.id",
             new_threads(), thread_priority("h")
         );
         let mut q = self.0.prepare_cached(&sql)?;
@@ -1164,12 +1269,12 @@ impl Store {
             of_thread("max(t.flagged)"), of_thread("max(t.has_attachment)"), of_thread("count(*)"), of_thread("max(t.possible_spam)")
         );
         let is_head = format!(
-            "h.received_at >= ?2 AND h.seen = 1 AND {} AND NOT EXISTS (
+            "h.received_at >= ?2 AND h.seen = 1 AND {} AND NOT {} AND NOT EXISTS (
                  SELECT 1 FROM email n INDEXED BY email_thread WHERE n.account = h.account AND n.thread = h.thread AND n.received_at >= ?2
                  AND (n.seen = 0 OR n.received_at > h.received_at OR n.received_at = h.received_at AND n.id < h.id) AND {})
              AND (?4 IS NULL OR (CASE WHEN {} = 0 THEN coalesce({}, 0) ELSE 0 END) = ?4)
              ORDER BY h.received_at DESC, h.id LIMIT ?3",
-            in_inbox("h"), in_inbox("n"), thread_category("h"), thread_priority("h")
+            in_inbox("h"), asleep("h"), in_inbox("n"), thread_category("h"), thread_priority("h")
         );
         let all = format!("SELECT {columns} FROM email h INDEXED BY email_time WHERE h.account = ?1 AND {is_head}");
         // Little may matter among much, so this does not go through all of it.
@@ -1376,6 +1481,12 @@ impl Store {
         Ok(())
     }
 
+    /// Changes when a waiting message goes out. False when it no longer waits, or may be on its way.
+    pub fn reschedule_draft(&self, id: i64, send_at: i64) -> Result<bool> {
+        let sql = "UPDATE draft SET send_at = ? WHERE id = ? AND send_at IS NOT NULL AND tried = 0";
+        Ok(self.0.execute(sql, params![send_at, id])? == 1)
+    }
+
     /// Back to writing. It gets a new message id, because it may now say something else.
     pub fn reopen_draft(&self, id: i64, error: Option<&str>) -> Result<()> {
         self.0.execute(
@@ -1417,6 +1528,7 @@ impl Store {
                 formatted: r.get(21)?,
                 updated_at: r.get(10)?,
                 state: if send_at.is_some() { DraftState::Waiting } else { DraftState::Writing },
+                send_at,
                 error: r.get(12)?,
             };
             let waiting = Waiting {
@@ -1617,7 +1729,7 @@ const SHOWN: &str = "WITH chosen AS (
 fn new_threads() -> String {
     format!("{SHOWN}, unseen AS MATERIALIZED (
     SELECT DISTINCT e.account, e.thread, s.cut FROM shown s CROSS JOIN email e INDEXED BY email_unseen ON e.account = s.id
-    WHERE e.seen = 0 AND e.received_at >= s.cut AND {}
+    WHERE e.seen = 0 AND e.received_at >= s.cut AND {} AND NOT {}
 ), threads AS (
     SELECT e.account, e.id, e.thread, e.received_at,
         row_number() OVER (PARTITION BY e.account, e.thread ORDER BY e.received_at DESC, e.id) AS position,
@@ -1629,7 +1741,12 @@ fn new_threads() -> String {
     FROM unseen u CROSS JOIN email e INDEXED BY email_thread ON e.account = u.account AND e.thread = u.thread
     WHERE e.received_at >= u.cut AND {}
     WINDOW t AS (PARTITION BY e.account, e.thread)
-)", in_inbox("e"), in_inbox("e"))
+)", in_inbox("e"), asleep("e"), in_inbox("e"))
+}
+
+/// Whether the conversation of the row `t` is snoozed.
+fn asleep(t: &str) -> String {
+    format!("EXISTS (SELECT 1 FROM snooze z WHERE z.account = {t}.account AND z.thread = {t}.thread AND z.asleep)")
 }
 
 const ROW: &str = "account, thread, from_name, from_address, subject, preview, received_at,
@@ -1683,10 +1800,13 @@ fn fresh(db: &Connection, account: i64) -> Result<Vec<(String, i64)>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-/// Marks a message as just arrived, if it is unread and in the inbox.
+/// Marks a message as just arrived, if it is unread and in the inbox. It wakes a snoozed conversation.
 fn set_fresh(db: &Connection, account: i64, email: &str) -> Result<()> {
     let sql = format!("UPDATE email SET fresh = 1 WHERE account = ? AND id = ? AND seen = 0 AND {IN_INBOX}");
-    db.prepare_cached(&sql)?.execute(params![account, email])?;
+    if db.prepare_cached(&sql)?.execute(params![account, email])? > 0 {
+        let sql = "DELETE FROM snooze WHERE account = ?1 AND thread = (SELECT thread FROM email WHERE account = ?1 AND id = ?2)";
+        db.prepare_cached(sql)?.execute(params![account, email])?;
+    }
     Ok(())
 }
 

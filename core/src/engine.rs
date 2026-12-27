@@ -1,7 +1,7 @@
 use crate::backend::*;
 use crate::log::{note, went};
 use crate::profile::{self, Held, hold};
-use crate::store::{Account, Draft, DraftFile, DraftState, Found, InThread, InboxRow, Message, NEW_ARCHIVE, NewMail, Notice, Section, Sender, Sorting, Source, Store};
+use crate::store::{Account, Draft, DraftFile, DraftState, Found, InThread, InboxRow, Message, NEW_ARCHIVE, NewMail, Notice, Section, Sender, Snoozed, Sorting, Source, Store};
 use crate::text::{Address, Query, forward_subject, html_to_text, join, parse_addresses, reply_subject};
 use crate::unsubscribe::{self, Unsubscribe};
 use crate::{Error, Result};
@@ -511,6 +511,32 @@ impl Engine {
         Ok(all)
     }
 
+    /// Takes a conversation out of the inbox until then, in milliseconds, or with `None` puts it back as it was.
+    /// Only here: on the server it stays in the inbox. New mail in it brings it back early.
+    pub fn snooze(&self, account: i64, thread: &str, until: Option<i64>) -> Result<()> {
+        let store = self.store();
+        store.snooze(account, thread, until)?;
+        store.clear_notices(Some((account, thread)))
+    }
+
+    pub fn snoozed_until(&self, account: i64, thread: &str) -> Result<Option<i64>> {
+        self.reader().snoozed_until(account, thread)
+    }
+
+    pub fn snoozed(&self) -> Result<Vec<Snoozed>> {
+        self.reader().snoozed()
+    }
+
+    /// Brings back snoozed conversations whose time has come, as new mail. True when there were any.
+    pub fn wake(&self) -> Result<bool> {
+        if self.reader().first_awake()?.is_none_or(|first| first > now()) {
+            return Ok(false);
+        }
+        let woken = self.store().wake(now())?;
+        note!("{woken} snoozed conversations are back");
+        Ok(woken > 0)
+    }
+
     pub fn archive(&self, account: i64, thread: &str) -> Result<Undo> {
         self.move_messages(account, |store| store.thread_in(Role::Inbox, account, thread), |store, mut mailboxes| {
             let inbox = store.mailbox(account, Role::Inbox)?;
@@ -551,10 +577,10 @@ impl Engine {
     }
 
     /// Moves a conversation to another folder, or only what the folder that it was opened `from` has of it.
-    pub fn move_to(&self, account: i64, thread: &str, from: Option<&Folder>, to: &Folder) -> Result<Undo> {
+    pub fn move_to(&self, account: i64, thread: &str, from: Option<&Folder>, target: &Folder) -> Result<Undo> {
         let mine = self.mine(account)?;
         let mut store = self.store();
-        let to = match (mailbox_of(&store, account, to)?, to) {
+        let to = match (mailbox_of(&store, account, target)?, target) {
             (Some(to), _) => to,
             (None, Folder::Role(Role::Archive)) => NEW_ARCHIVE.into(),
             (None, _) => return Err(Error::Protocol("this folder is no longer there".into())),
@@ -583,6 +609,9 @@ impl Engine {
             updates.push((id, EmailUpdate::Move { add, remove }));
         }
         store.enqueue(account, &updates)?;
+        if matches!(target, Folder::Role(Role::Inbox)) {
+            store.snooze(account, thread, None)?; // the user wants to see it there
+        }
         Ok(Undo { updates: vec![(account, undo)] })
     }
 
@@ -611,6 +640,7 @@ impl Engine {
         };
         let undo = self.move_messages(account, |store| store.thread_in(Role::Junk, account, thread), inbox)?;
         if !undo.is_empty() {
+            self.store().snooze(account, thread, None)?;
             return Ok(undo);
         }
         let mine = self.mine(account)?;
@@ -849,6 +879,7 @@ impl Engine {
             formatted: false,
             updated_at: now / 1000,
             state: DraftState::Writing,
+            send_at: None,
             error: None,
         };
         fill(&mut draft);
@@ -899,6 +930,17 @@ impl Engine {
         store.queue_draft(draft.id, now() + delay.as_millis() as i64)
     }
 
+    /// Changes when a waiting message goes out, in milliseconds. False when it is gone, or may be on its way.
+    pub fn reschedule(&self, id: i64, at: i64) -> Result<bool> {
+        self.store().reschedule_draft(id, at)
+    }
+
+    /// When there is something to do next for [`Engine::wake`] or [`Engine::send_waiting`], in milliseconds.
+    pub fn next_due(&self) -> Result<Option<i64>> {
+        let store = self.reader();
+        Ok(store.drafts()?.into_iter().filter_map(|(_, send_at)| send_at).chain(store.first_awake()?).min())
+    }
+
     /// Turns a waiting message back into a draft. Returns `None` when it is already gone.
     pub fn take_back(&self, id: i64) -> Result<Option<Draft>> {
         let find = |store: &Store| Ok::<_, Error>(store.drafts()?.into_iter().map(|(d, _)| d).find(|d| d.draft.id == id));
@@ -920,7 +962,7 @@ impl Engine {
             store.reopen_draft(id, None)?;
         }
         lock(&self.on_screen).insert(id);
-        Ok(Some(Draft { state: DraftState::Writing, ..waiting.draft }))
+        Ok(Some(Draft { state: DraftState::Writing, send_at: None, ..waiting.draft }))
     }
 
     /// Accounts with messages to send, and how long until the first of them is due.

@@ -236,6 +236,14 @@ pub struct Found {
     pub seen: bool,
 }
 
+/// A conversation that is not in the inbox until a time, in milliseconds since 1970.
+#[derive(uniffi::Record)]
+pub struct Snoozed {
+    pub row: InboxRow,
+    pub seen: bool,
+    pub until: i64,
+}
+
 #[derive(uniffi::Enum)]
 pub enum Unsubscribe {
     /// `unsubscribe` does it. `to` is the server or the address that will hear of it, and `page` a web page to try
@@ -306,8 +314,11 @@ pub struct Draft {
     pub formatted: bool,
     pub updated_at: i64,
     pub waiting: bool,
-    /// Why the server refused it.
+    /// Why it was not sent.
     pub error: Option<String>,
+    /// When it goes out, in milliseconds since 1970, while it is waiting for that. Saving the draft does not change this.
+    #[uniffi(default = None)]
+    pub send_at: Option<i64>,
 }
 
 impl From<core::Draft> for Draft {
@@ -329,6 +340,7 @@ impl From<core::Draft> for Draft {
             formatted: d.formatted,
             updated_at: d.updated_at,
             waiting: d.state == core::DraftState::Waiting,
+            send_at: d.send_at,
             error: d.error,
         }
     }
@@ -353,6 +365,7 @@ impl From<Draft> for core::Draft {
             formatted: d.formatted,
             updated_at: d.updated_at,
             state: if d.waiting { core::DraftState::Waiting } else { core::DraftState::Writing },
+            send_at: d.send_at,
             error: d.error,
         }
     }
@@ -404,6 +417,8 @@ pub struct Notice {
     pub category: Category,
     /// Whether it matters. Null until the model has read it.
     pub priority: Option<bool>,
+    /// The user had snoozed it, so it is back rather than new.
+    pub is_back: bool,
 }
 
 /// An open connection on which the server reports changes.
@@ -999,6 +1014,7 @@ impl Mail {
             alert: n.alert,
             category: n.category.into(),
             priority: n.priority,
+            is_back: n.is_back,
         };
         Ok(self.engine.notices()?.into_iter().map(notice).collect())
     }
@@ -1108,13 +1124,43 @@ impl Mail {
         Ok(self.engine.send_later(&draft.into(), Duration::from_millis(delay_ms))?)
     }
 
+    /// Changes when a waiting message goes out, in milliseconds since 1970. False when it is gone, or may be on its way.
+    pub fn reschedule(&self, id: i64, at: i64) -> Result<bool> {
+        Ok(self.engine.reschedule(id, at)?)
+    }
+
+    /// When `wake` or `send_waiting` has something to do next, in milliseconds since 1970.
+    pub fn next_due(&self) -> Result<Option<i64>> {
+        Ok(self.engine.next_due()?)
+    }
+
+    /// Takes a conversation out of the inbox until then, in milliseconds since 1970, or with null puts it back as it was.
+    /// The server knows nothing of it. New mail in the conversation brings it back early.
+    pub fn snooze(&self, account: i64, thread: String, until: Option<i64>) -> Result<()> {
+        Ok(self.engine.snooze(account, &thread, until)?)
+    }
+
+    pub fn snoozed_until(&self, account: i64, thread: String) -> Result<Option<i64>> {
+        Ok(self.engine.snoozed_until(account, &thread)?)
+    }
+
+    /// The next to come back is first.
+    pub fn snoozed(&self) -> Result<Vec<Snoozed>> {
+        Ok(self.engine.snoozed()?.into_iter().map(|s| Snoozed { row: s.row.into(), seen: s.seen, until: s.until }).collect())
+    }
+
+    /// Brings back snoozed conversations whose time has come, as new mail. True when there were any.
+    pub fn wake(&self) -> Result<bool> {
+        Ok(self.engine.wake()?)
+    }
+
     /// Opens a draft for writing. Returns null when it has already been sent.
     pub fn take_back(&self, id: i64) -> Result<Option<Draft>> {
         Ok(self.engine.take_back(id)?.map(Into::into))
     }
 
     /// Sends the messages that are due, for every account, and puts changed drafts on the server. Uses the network.
-    /// Returns true while there is more to do later.
+    /// Returns true while there is more to do soon. For messages that wait longer than a minute, there is `next_due`.
     pub fn send_waiting(&self) -> Result<bool> {
         let due = self.engine.waiting_to_send()?.into_iter().filter(|(_, wait)| wait.is_zero()).map(|(account, _)| account);
         let accounts: std::collections::BTreeSet<i64> = due.chain(self.engine.accounts_with_changed_drafts()?).collect();
@@ -1122,7 +1168,8 @@ impl Mail {
             // A problem with one account must not hold up the others. Its mail stays queued.
             let _ = self.with_backend(account, |backend| self.engine.send_waiting(account, backend));
         }
-        Ok(!self.engine.waiting_to_send()?.is_empty() || !self.engine.accounts_with_changed_drafts()?.is_empty())
+        let soon = self.engine.waiting_to_send()?.iter().any(|(_, wait)| wait.as_secs() < 60);
+        Ok(soon || !self.engine.accounts_with_changed_drafts()?.is_empty())
     }
 
     /// Completes a name or an address from mail received.

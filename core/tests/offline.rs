@@ -1720,3 +1720,115 @@ fn a_server_without_drafts_does_not_stop_the_mail() {
     sync_all(&engine, a, &server);
     assert_eq!(on_server(&server), [pair("Plan B", "")]);
 }
+
+/// Milliseconds since 1970, this many seconds from now.
+fn at(seconds: i64) -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64 + seconds * 1000
+}
+
+#[test]
+fn a_snoozed_conversation_comes_back_on_time() {
+    let engine = Engine::in_memory().unwrap();
+    let a = add(&engine, "a");
+    let server = Fake::with(vec![mail(1, true), mail(2, false), mail(3, false), mail(4, true)]);
+    sync_all(&engine, a, &server);
+    let new = || threads(&engine, None, Section::New);
+    let seen = || threads(&engine, None, Section::Seen);
+    assert_eq!((new(), seen()), (vec!["t3".to_string(), "t2".into()], vec!["t4".to_string(), "t1".into()]));
+    assert!(!engine.wake().unwrap() && engine.next_due().unwrap().is_none());
+
+    let later = at(3600);
+    engine.snooze(a, "t1", Some(later)).unwrap();
+    engine.snooze(a, "t3", Some(later + 5)).unwrap();
+    assert!(!engine.wake().unwrap());
+    assert_eq!((new(), seen()), (vec!["t2".to_string()], vec!["t4".to_string()]));
+    let snoozed: Vec<_> = engine.snoozed().unwrap().into_iter().map(|s| (s.row.thread, s.seen, s.until)).collect();
+    assert_eq!(snoozed, [("t1".into(), true, later), ("t3".into(), false, later + 5)]);
+    assert_eq!((engine.next_due().unwrap(), engine.snoozed_until(a, "t1").unwrap()), (Some(later), Some(later)));
+    sync_all(&engine, a, &server); // the server says nothing of it, and does not hear of it
+    assert_eq!(new(), ["t2"]);
+    engine.mark_all_seen([], Section::New).unwrap();
+    engine.snooze(a, "t3", None).unwrap(); // as it was
+    assert_eq!(new(), ["t3"]);
+    assert!(engine.notices().unwrap().is_empty());
+
+    // What was read is new again, above mail that is younger.
+    let now = at(-1);
+    engine.snooze(a, "t1", Some(now)).unwrap();
+    assert!(engine.wake().unwrap() && !engine.wake().unwrap());
+    assert_eq!(new(), ["t1", "t3"]);
+    let rows = engine.inbox([], Section::New, 0, 9).unwrap();
+    assert_eq!((rows[0].received_at, rows[1].received_at), (now / 1000, 3));
+    let notices: Vec<_> = engine.notices().unwrap().into_iter().map(|n| (n.thread, n.is_back, n.alert, n.received_at)).collect();
+    assert_eq!(notices, [("t1".into(), true, true, now / 1000)]);
+    engine.sync(a, &server).unwrap();
+    assert!(!server.get("e1").seen); // for other programs too
+    assert!(engine.snoozed().unwrap().is_empty() && engine.next_due().unwrap().is_none());
+
+    // It can be put off again. Once it was read, it is back in its old place.
+    engine.snooze(a, "t1", Some(at(-1))).unwrap();
+    engine.wake().unwrap();
+    engine.mark_seen(a, "t1", true).unwrap();
+    assert_eq!(seen(), ["t4", "t2", "t1"]);
+    engine.snooze(a, "t2", Some(at(-1))).unwrap();
+    engine.wake().unwrap();
+    engine.mark_seen(a, "t1", false).unwrap();
+    assert_eq!(new(), ["t2", "t3", "t1"]);
+}
+
+#[test]
+fn an_answer_wakes_a_snoozed_conversation() {
+    let engine = Engine::in_memory().unwrap();
+    let a = add(&engine, "a");
+    let server = Fake::with(vec![mail(1, true), mail(2, true)]);
+    sync_all(&engine, a, &server);
+    engine.snooze(a, "t1", Some(at(3600))).unwrap();
+    engine.snooze(a, "t2", Some(at(3600))).unwrap();
+    let answer = Email { thread: "t1".into(), ..mail(3, false) };
+    *server.changed.lock().unwrap() = Some(vec![answer.id.clone()]);
+    server.mail.lock().unwrap().push(answer);
+    engine.sync(a, &server).unwrap();
+    assert_eq!(threads(&engine, None, Section::New), ["t1"]);
+    assert!(!engine.notices().unwrap()[0].is_back);
+    assert_eq!(engine.snoozed().unwrap().len(), 1);
+
+    // Archived meanwhile, it does not come back, and undoing that leaves it asleep.
+    let undo = engine.archive(a, "t2").unwrap();
+    assert!(engine.snoozed().unwrap().is_empty());
+    engine.undo(&undo).unwrap();
+    assert!(engine.snoozed().unwrap().len() == 1 && threads(&engine, None, Section::Seen).is_empty());
+    engine.archive(a, "t2").unwrap();
+    engine.snooze(a, "t2", Some(at(-1))).unwrap();
+    assert!(!engine.wake().unwrap() && engine.next_due().unwrap().is_none());
+    assert_eq!(threads(&engine, None, Section::New), ["t1"]);
+    // Whoever moves it to the inbox wants to see it there.
+    engine.snooze(a, "t2", Some(at(3600))).unwrap();
+    engine.move_to(a, "t2", None, &Folder::Role(Role::Inbox)).unwrap();
+    assert_eq!(threads(&engine, None, Section::Seen), ["t2"]);
+}
+
+#[test]
+fn a_message_is_sent_at_its_time() {
+    let (engine, server, a) = with_mail(Envelope::default());
+    let d = Draft { to: "bob@x.org".into(), ..stored(&engine, &server, a) };
+    engine.send_later(&d, Duration::from_secs(7200)).unwrap();
+    let due = engine.drafts().unwrap()[0].send_at.unwrap();
+    assert!((at(7100)..at(7300)).contains(&due) && engine.next_due().unwrap() == Some(due));
+    let sooner = at(3600);
+    assert!(engine.reschedule(d.id, sooner).unwrap());
+    sync_all(&engine, a, &server);
+    assert!(server.sent.lock().unwrap().is_empty() && engine.drafts().unwrap()[0].send_at == Some(sooner));
+    assert!(engine.reschedule(d.id, at(0)).unwrap());
+    engine.send_waiting(a, &server).unwrap();
+    assert_eq!(server.sent.lock().unwrap().len(), 1);
+    assert!(!engine.reschedule(d.id, sooner).unwrap() && engine.drafts().unwrap().is_empty());
+
+    // Another program may send it before. Then it must not go out twice.
+    let d = Draft { to: "bob@x.org".into(), ..stored(&engine, &server, a) };
+    engine.send_later(&d, Duration::from_secs(3600)).unwrap();
+    server.drafts.lock().unwrap().as_mut().unwrap().clear();
+    sync_all(&engine, a, &server);
+    let back = engine.drafts().unwrap().remove(0);
+    assert!(back.state == DraftState::Writing && back.send_at.is_none() && back.error.is_some());
+    assert!(!engine.reschedule(d.id, at(0)).unwrap()); // it waits for nothing
+}
