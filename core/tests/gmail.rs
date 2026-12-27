@@ -515,7 +515,7 @@ fn labels_are_folders() {
     let trip = Folder::Own { account: a, mailbox: folders[0].mailbox.clone() };
     let is = |folder: &Folder, expected: &[&str]| {
         engine.load_folder(a, folder, None, &server).unwrap();
-        let rows: Vec<_> = engine.folder(folder, &Default::default(), 99).unwrap().into_iter().map(|f| f.row.subject).collect();
+        let rows: Vec<_> = engine.folder(folder, &[], &Default::default(), 99).unwrap().into_iter().map(|f| f.row.subject).collect();
         assert_eq!(rows, expected, "{folder:?}");
     };
     let role = Folder::Role;
@@ -548,7 +548,7 @@ fn labels_are_folders() {
 
 /// What is stored of Junk.
 fn spam(engine: &Engine) -> Vec<InboxRow> {
-    engine.folder(&Folder::Role(Role::Junk), &Default::default(), 999).unwrap().into_iter().map(|f| f.row).collect()
+    engine.folder(&Folder::Role(Role::Junk), &[], &Default::default(), 999).unwrap().into_iter().map(|f| f.row).collect()
 }
 
 #[test]

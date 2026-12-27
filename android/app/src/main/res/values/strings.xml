@@ -165,7 +165,9 @@
     <string name="message_unavailable">This message has not been downloaded yet. Connect to the internet to read it.</string>
     <string name="show_images">Show images</string>
     <string name="images_always">Always from this sender</string>
+    <string name="images_always_long">Always show images from this sender</string>
     <string name="images_not_always">Stop showing images from this sender</string>
+    <string name="more">More</string>
     <string name="darken">Dark background</string>
     <string name="lighten">Original colors</string>
 

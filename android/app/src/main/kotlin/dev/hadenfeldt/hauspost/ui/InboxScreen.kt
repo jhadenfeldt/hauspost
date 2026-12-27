@@ -223,10 +223,13 @@ fun GroupScreen(
     state: UiState, group: Category, onBack: () -> Unit,
     onOpen: (InboxRow) -> Unit, onSwipe: (InboxRow, Swipe, Boolean) -> Unit, onAllSeen: () -> Unit, onArchiveAll: () -> Unit,
     onPeek: (InboxRow, Boolean) -> Unit = { _, _ -> }, list: LazyListState = rememberLazyListState(),
+    onTab: (Long?) -> Unit = {}, onToggle: (Long) -> Unit = {},
 ) {
     val accounts = state.accounts.associateBy { it.id }
     Column(Modifier.fillMaxSize().systemBarsPadding()) {
         TopBar(group.title, onBack)
+        // Those of the inbox, but their numbers are not of this group.
+        if (accounts.size > 1) Tabs(state.copy(counts = emptyMap()), onTab, onToggle)
         Problems(state)
         if (state.grouped.isEmpty()) {
             Text(stringResource(if (state.loadingList) R.string.loading_message else R.string.nothing_new), Modifier.padding(16.dp), LocalPalette.current.faint)
@@ -281,11 +284,11 @@ internal fun Tabs(state: UiState, onTab: (Long?) -> Unit, onToggle: ((Long) -> U
     }
 }
 
-/** The same for a list that has mail of every account, here one [of] each. The numbers count what is in the list. */
+/** The same for a list that has mail of every account, here one [of] each. The numbers count what is in the list. Null if that is not known. */
 @Composable
-internal fun ListTabs(state: UiState, of: List<Long>, onTab: (Long?) -> Unit, onToggle: (Long) -> Unit) {
-    if (state.accounts.size < 2 || of.isEmpty()) return
-    Tabs(state.copy(tabs = state.listTabs, counts = of.groupingBy<Long, Long?> { it }.eachCount() + (null to of.size)), onTab, onToggle)
+internal fun ListTabs(state: UiState, of: List<Long>?, onTab: (Long?) -> Unit, onToggle: (Long) -> Unit) {
+    if (state.accounts.size < 2 || of?.isEmpty() == true) return
+    Tabs(state.copy(tabs = state.listTabs, counts = of?.run { groupingBy<Long, Long?> { it }.eachCount() + (null to size) }.orEmpty()), onTab, onToggle)
 }
 
 /** Whether mail of this account is shown there. */

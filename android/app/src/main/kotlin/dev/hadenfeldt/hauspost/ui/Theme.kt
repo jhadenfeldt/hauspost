@@ -215,6 +215,7 @@ object Icons {
     val Browser = icon("M10 5H5v14h14v-5M13.500 4.500h6v6M19.500 4.500l-9 9")
     val Unread = icon("M4 6h16v12.500H4zM4 7l8 6 8-6")
     val Clock = icon("M12 4a8 8 0 1 0 .01 0zM12 7.500V12l3.200 2")
+    val More = icon("M12 5v.1M12 12v.1M12 19v.1", 2.4f)
     val Keyboard = icon("M3.500 6.500h17v11h-17zM7 10v.1M10.300 10v.1M13.700 10v.1M17 10v.1M8.500 14h7")
     val Settings = icon("M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4")
     val Look = icon("M12 4a8 8 0 1 0 .01 0zM12 4v16M12 8.500l5-2M12 13l7.500-3M12 17.500l6.500-2.500")
@@ -224,10 +225,10 @@ object Icons {
     val Save = icon("M12 4v11M7 10.500l5 5 5-5M5 20h14")
     val Clip = icon("M18 11l-6.5 6.5a3.5 3.5 0 0 1-5-5L13.500 5.500a2.300 2.300 0 0 1 3.300 3.300L10 15.500")
 
-    private fun icon(path: String) = ImageVector.Builder(defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f)
+    private fun icon(path: String, width: Float = 1.7f) = ImageVector.Builder(defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f)
         .addPath(
             addPathNodes(path),
-            stroke = SolidColor(Color.Black), strokeLineWidth = 1.7f,
+            stroke = SolidColor(Color.Black), strokeLineWidth = width,
             strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round,
         )
         .build()

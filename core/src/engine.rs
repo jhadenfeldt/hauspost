@@ -351,16 +351,18 @@ impl Engine {
 
     /// Conversations with mail in a folder, newest first. `reached` says for each account that has more mail there
     /// up to where it was downloaded, as [`Engine::load_folder`] returns it. Mail older than the latest of these is
-    /// left out, because what comes later would fill gaps above mail already on screen.
-    pub fn folder(&self, folder: &Folder, reached: &HashMap<i64, i64>, limit: u32) -> Result<Vec<Found>> {
+    /// left out, because what comes later would fill gaps above mail already on screen. Only that of `accounts`, or
+    /// with none given that of all.
+    pub fn folder(&self, folder: &Folder, accounts: &[i64], reached: &HashMap<i64, i64>, limit: u32) -> Result<Vec<Found>> {
         let store = self.reader();
-        let (mailboxes, role) = match folder {
+        let (mut mailboxes, role): (Vec<(i64, String)>, _) = match folder {
             Folder::Own { account, mailbox } => (vec![(*account, mailbox.clone())], None),
             Folder::Role(role) => {
                 let all = store.mailboxes()?.into_iter().filter(|(_, m)| m.role.as_deref() == Some(role.as_str()));
                 (all.map(|(account, m)| (account, m.id)).collect(), Some(*role))
             }
         };
+        mailboxes.retain(|(account, _)| accounts.is_empty() || accounts.contains(account));
         store.folder(&mailboxes, role, reached.values().copied().max().unwrap_or(i64::MIN), limit)
     }
 

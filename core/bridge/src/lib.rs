@@ -987,9 +987,10 @@ impl Mail {
         Ok(self.engine.folders()?.into_iter().map(folder).collect())
     }
 
-    /// What is stored of a folder, newest first. `reached` is what `load_folder` returned last for each account.
-    pub fn folder(&self, folder: Folder, reached: HashMap<i64, i64>, limit: u32) -> Result<Vec<Found>> {
-        let found = self.engine.folder(&folder.into(), &reached, limit)?;
+    /// What is stored of a folder, newest first. `reached` is what `load_folder` returned last for each of `accounts`,
+    /// or with none given for all.
+    pub fn folder(&self, folder: Folder, accounts: Vec<i64>, reached: HashMap<i64, i64>, limit: u32) -> Result<Vec<Found>> {
+        let found = self.engine.folder(&folder.into(), &accounts, &reached, limit)?;
         Ok(found.into_iter().map(|f| Found { row: f.row.into(), seen: f.seen }).collect())
     }
 

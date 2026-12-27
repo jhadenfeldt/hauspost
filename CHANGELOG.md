@@ -1,5 +1,13 @@
 # What's new
 
+## 0.16.3
+
+**Account tabs everywhere.** **Sent**, **Archive**, **Trash**, **Spam**, **Updates** and **Promotions** now have the account tabs at the
+top too, as in the inbox.
+
+**A tidier mail view.** The buttons above a mail are now in one row: **Show images** and **Unsubscribe**. The dark background, and
+always showing images from a sender, are in the new menu next to the time.
+
 ## 0.16.2
 
 **Drafts by account.** If you have more than one account, each draft now shows the account it belongs to. The account tabs from

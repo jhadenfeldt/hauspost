@@ -1362,13 +1362,13 @@ fn a_folder_loads_page_by_page_without_gaps() {
     sync_all(&engine, a, &server);
     let x = own(a, "x");
     let none = HashMap::new();
-    assert_eq!(engine.folder(&x, &none, 999).unwrap(), []);
+    assert_eq!(engine.folder(&x, &[], &none, 999).unwrap(), []);
 
     // An old one was read on its own before, as a search does.
     engine.load_conversation(a, "t3", &server).unwrap();
     let next = engine.load_folder(a, &x, None, &server).unwrap().unwrap();
     assert_eq!(next, 151);
-    let shown = |next: Option<i64>| found(engine.folder(&x, &next.map(|n| (a, n)).into_iter().collect(), 999).unwrap());
+    let shown = |next: Option<i64>| found(engine.folder(&x, &[], &next.map(|n| (a, n)).into_iter().collect(), 999).unwrap());
     assert_eq!((shown(Some(next)).len(), shown(None).len()), (100, 101));
     let next = engine.load_folder(a, &x, Some(next), &server).unwrap().unwrap();
     assert_eq!(shown(Some(next)).len(), 199);
@@ -1385,7 +1385,7 @@ fn a_folder_loads_page_by_page_without_gaps() {
 
     let trash = Folder::Role(Role::Trash);
     engine.load_folder(a, &trash, None, &server).unwrap();
-    assert_eq!(engine.folder(&trash, &none, 5).unwrap().len(), 5);
+    assert_eq!(engine.folder(&trash, &[], &none, 5).unwrap().len(), 5);
     assert_eq!(engine.conversation(a, "t1001").unwrap(), []);
     assert_eq!(engine.conversation_in(a, "t1001", Role::Trash).unwrap().len(), 1);
     // This account has no such place.
@@ -1406,11 +1406,31 @@ fn sent_says_whom_it_went_to_and_archive_leaves_out_the_inbox() {
     sync_all(&engine, a, &server);
     let sent = Folder::Role(Role::Sent);
     engine.load_folder(a, &sent, None, &server).unwrap();
-    let rows: Vec<_> = engine.folder(&sent, &HashMap::new(), 9).unwrap().into_iter().map(|f| (f.row.from_name, f.row.from_address)).collect();
+    let rows: Vec<_> = engine.folder(&sent, &[], &HashMap::new(), 9).unwrap().into_iter().map(|f| (f.row.from_name, f.row.from_address)).collect();
     assert_eq!(rows, [("Nora, Ben".into(), String::new()), ("Nora".into(), "nora@example.net".into())]);
     engine.load_folder(a, &own(a, "x"), None, &server).unwrap();
-    let x = engine.folder(&own(a, "x"), &HashMap::new(), 9).unwrap();
+    let x = engine.folder(&own(a, "x"), &[], &HashMap::new(), 9).unwrap();
     assert_eq!((x.len(), x[0].seen), (1, false));
+}
+
+#[test]
+fn a_folder_of_some_accounts() {
+    let engine = Engine::in_memory().unwrap();
+    let server = Fake::with(vec![is_in(1, "bin"), is_in(2, "bin")]);
+    let (a, b) = (add(&engine, "a"), add(&engine, "b"));
+    let trash = Folder::Role(Role::Trash);
+    for account in [a, b] {
+        sync_all(&engine, account, &server);
+        engine.load_folder(account, &trash, None, &server).unwrap();
+    }
+    let of = |accounts: &[i64], reached: &[(i64, i64)]| -> Vec<i64> {
+        let rows = engine.folder(&trash, accounts, &reached.iter().copied().collect::<HashMap<_, _>>(), 9).unwrap();
+        rows.into_iter().map(|f| f.row.account).collect()
+    };
+    assert_eq!(of(&[], &[]).len(), 4);
+    assert_eq!(of(&[b], &[]), [b, b]);
+    assert_eq!(of(&[a, b], &[]).len(), 4);
+    assert!(of(&[a], &[(a, i64::MAX)]).is_empty());
 }
 
 #[test]
@@ -1426,7 +1446,7 @@ fn moves_mail_to_a_folder_and_back() {
         engine.load_folder(a, &x, None, &server).unwrap();
         let is = |inbox: &[&str], in_x: usize, in_y: usize| {
             assert_eq!(threads(&engine, None, Section::Seen), inbox);
-            let count = |f| engine.folder(f, &HashMap::new(), 9).unwrap().first().map_or(0, |f| f.row.messages as usize);
+            let count = |f| engine.folder(f, &[], &HashMap::new(), 9).unwrap().first().map_or(0, |f| f.row.messages as usize);
             assert_eq!((count(&x), count(&y)), (in_x, in_y));
         };
         is(&["t3", "t1"], 1, 0);
@@ -1470,7 +1490,7 @@ fn moves_mail_to_a_folder_and_back() {
 
 /// What is stored of Junk.
 fn spam(engine: &Engine) -> Vec<InboxRow> {
-    engine.folder(&Folder::Role(Role::Junk), &Default::default(), 999).unwrap().into_iter().map(|f| f.row).collect()
+    engine.folder(&Folder::Role(Role::Junk), &[], &Default::default(), 999).unwrap().into_iter().map(|f| f.row).collect()
 }
 
 #[test]

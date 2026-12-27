@@ -667,6 +667,18 @@ class ScreensTest {
         FolderScreen(inbox, OpenFolder(Folder.Sent, rows.map { Found(it, true) }, loading = false, failed = true), {}, {}, {})
     }
 
+    @Test fun foldersOfOneAccount() {
+        val open = OpenFolder(Folder.Archive, (new + seen).map { Found(it, true) }, loading = false)
+        var state by mutableStateOf(inbox)
+        compose.setContent { HauspostTheme(true) { Box(Modifier.background(LocalPalette.current.background)) { FolderScreen(state, open, {}, {}, {}, onTab = { state = state.copy(listTabs = setOfNotNull(it)) }) } } }
+        compose.onRoot().captureRoboImage("build/screens/archive-all.png")
+        val hidden = (new + seen).first { it.account != 3L }.subject
+        compose.onNodeWithText(hidden).assertExists()
+        compose.onAllNodesWithText(inbox.accounts.first { it.id == 3L }.name)[0].performClick()
+        compose.onNodeWithText(hidden).assertDoesNotExist()
+        compose.onRoot().captureRoboImage("build/screens/archive-one.png")
+    }
+
     /** The end of the list asks for more, once for each page. */
     @Test fun folderAsksForMore() {
         var asked = 0
@@ -1135,19 +1147,46 @@ class ScreensTest {
         compose.setContent {
             HauspostTheme(true) { ConversationScreen(open, home, {}, {}, {}, {}, {}, {}, {}, onImages = { address, on -> did += "$address $on"; open = withPictures(on) }) }
         }
-        compose.onNodeWithText("Always from this sender").performClick()
+        fun choose(text: String) {
+            compose.onNodeWithContentDescription("More").performClick()
+            compose.onNodeWithText(text).performClick()
+            compose.waitForIdle()
+        }
+        choose("Always show images from this sender")
+        compose.onNodeWithText("Show images").assertDoesNotExist()
+        choose("Stop showing images from this sender")
+        compose.onNodeWithText("Show images").performClick()
         compose.waitForIdle()
         compose.onNodeWithText("Show images").assertDoesNotExist()
-        compose.onNodeWithText("Stop showing images from this sender").performClick()
-        compose.waitForIdle()
-        compose.onNodeWithText("Show images").performClick()
-        compose.onNodeWithText("Always from this sender").assertExists() // still offered
-        val address = parcel.messages.last().address
-        assertEquals(listOf("$address true", "$address false"), did)
-        open = withPictures(false, spam = true)
+        compose.onNodeWithText("Always from this sender").performClick() // offered in its place
         compose.waitForIdle()
         compose.onNodeWithText("Always from this sender").assertDoesNotExist()
+        choose("Dark background")
+        choose("Original colors")
+        val address = parcel.messages.last().address
+        assertEquals(listOf("$address true", "$address false", "$address true"), did)
+        open = withPictures(false, spam = true)
+        compose.waitForIdle()
+        compose.onNodeWithText("Show images").performClick()
+        compose.onNodeWithText("Always from this sender").assertDoesNotExist()
+        compose.onNodeWithContentDescription("More").performClick()
+        compose.onNodeWithText("Always show images from this sender").assertDoesNotExist()
     }
+
+    private val designed = newsletter(request).let { open -> open.copy(messages = open.messages.map { it.copy(html = withPictures(false).messages.last().html, text = null) }) }
+
+    @Test fun designedNewsletter() {
+        compose.setContent { HauspostTheme(true) { Box(Modifier.background(LocalPalette.current.background)) { ConversationScreen(designed, home, {}, {}, {}, {}, {}, {}, {}) } } }
+        compose.onRoot().captureRoboImage("build/screens/conversation-designed.png")
+        compose.onNodeWithContentDescription("More").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Dark background").assertExists()
+        compose.onNode(androidx.compose.ui.test.isPopup()).captureRoboImage("build/screens/mail-menu.png")
+    }
+
+    @Test
+    @Config(qualifiers = "w390dp-h844dp-xhdpi", fontScale = 1.6f)
+    fun designedNewsletterWithLargeText() = show("conversation-designed-large", dark = false) { ConversationScreen(designed, home, {}, {}, {}, {}, {}, {}, {}) }
 
     private fun appearance(name: String, look: Look) {
         compose.setContent { HauspostTheme(look) { Box(Modifier.fillMaxSize().background(LocalPalette.current.background)) { AppearanceScreen(look, {}, {}) } } }

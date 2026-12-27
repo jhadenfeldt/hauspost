@@ -14,6 +14,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Box
 import androidx.core.net.toUri
@@ -32,7 +34,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.systemBarsPadding
@@ -146,8 +150,12 @@ fun ConversationScreen(
                 var expanded by rememberSaveable { mutableStateOf(false) }
                 // It stays open when an answer comes in below.
                 if (last && !open.loading) LaunchedEffect(Unit) { expanded = true }
-                if (last || expanded) MessageView(message, account, open.loading, open.spam, { onImages(message.address, it) }) {
-                    message.unsubscribe?.let { UnsubscribeLine(it, knownName(message.sender, message.address, false), open.unsubscribing[message.id]) { onUnsubscribe(message.id) } }
+                val leaving = open.unsubscribing[message.id]
+                val unsubscribe: (@Composable () -> Unit)? = message.unsubscribe?.takeIf { leaving == null || leaving == Unsubscribing.Failed }?.let {
+                    { UnsubscribeButton(it, knownName(message.sender, message.address, false), leaving != null) { onUnsubscribe(message.id) } }
+                }
+                if (last || expanded) MessageView(message, account, open.loading, open.spam, { onImages(message.address, it) }, unsubscribe) {
+                    if (message.unsubscribe != null) UnsubscribeState(leaving)
                     if (message.attachments.isNotEmpty()) FileList(message, open.files, onFile, onSaveFile)
                 } else Collapsed(message, account, open.spam) { expanded = true }
             } }
@@ -221,29 +229,31 @@ private fun MoveLine(priority: Boolean, onMove: () -> Unit) = Row(
     Text(stringResource(if (priority) R.string.move_to_other else R.string.move_to_priority), color = faint)
 }
 
-/** Offers to get no more of this mail, and says what became of it. */
+/** Says what became of it. */
 @Composable
-private fun UnsubscribeLine(way: Unsubscribe, sender: String, state: Unsubscribing?, onUnsubscribe: () -> Unit) {
-    val palette = LocalPalette.current
+private fun UnsubscribeState(state: Unsubscribing?) = Box(Modifier.semantics { liveRegion = LiveRegionMode.Polite }) {
+    val line = when (state) {
+        null -> return@Box
+        Unsubscribing.Asking -> R.string.unsubscribe_asking
+        Unsubscribing.Asked -> R.string.unsubscribe_asked
+        Unsubscribing.Failed -> R.string.unsubscribe_failed
+    }
+    Text(stringResource(line), Modifier.padding(bottom = 14.dp), LocalPalette.current.faint)
+}
+
+/** Offers to get no more of this mail, or to try again. */
+@Composable
+private fun UnsubscribeButton(way: Unsubscribe, sender: String, failed: Boolean, onUnsubscribe: () -> Unit) {
     val context = LocalContext.current
     var asking by remember { mutableStateOf(false) }
     val page = when (way) {
         is Unsubscribe.Ask -> way.page
         is Unsubscribe.Page -> way.page
     }
-    val line = when (state) {
-        null -> null
-        Unsubscribing.Asking -> R.string.unsubscribe_asking
-        Unsubscribing.Asked -> R.string.unsubscribe_asked
-        Unsubscribing.Failed -> R.string.unsubscribe_failed
-    }
-    Column(Modifier.padding(bottom = 8.dp).semantics { liveRegion = LiveRegionMode.Polite }) {
-        if (line != null) Text(stringResource(line), Modifier.padding(vertical = 6.dp), palette.faint)
-        when {
-            state == null -> LineButton(R.string.unsubscribe) { asking = true }
-            state == Unsubscribing.Failed && page != null -> LineButton(R.string.open_page) { browse(context, page) }
-            state == Unsubscribing.Failed -> LineButton(R.string.try_again, onUnsubscribe)
-        }
+    when {
+        !failed -> MailButton(R.string.unsubscribe) { asking = true }
+        page != null -> MailButton(R.string.open_page) { browse(context, page) }
+        else -> MailButton(R.string.try_again, onUnsubscribe)
     }
     if (asking) {
         val (text, button) = when (way) {
@@ -262,6 +272,29 @@ private fun UnsubscribeLine(way: Unsubscribe, sender: String, state: Unsubscribi
             },
             dismissButton = { TextButton({ asking = false }) { Text(stringResource(R.string.cancel)) } },
         )
+    }
+}
+
+/** One of the small buttons above a mail. Looks lower than the space that can be touched. */
+@Composable
+private fun MailButton(text: Int, onClick: () -> Unit) = Box(
+    Modifier.clip(RoundedCornerShape(8.dp)).clickable(role = Role.Button, onClick = onClick).heightIn(min = 48.dp).padding(vertical = 6.dp)
+        .clip(RoundedCornerShape(8.dp)).background(LocalPalette.current.button).heightIn(min = 36.dp).padding(horizontal = 14.dp),
+    Alignment.Center,
+) { Text(stringResource(text), fontWeight = FontWeight.Medium) }
+
+/** What is seldom needed for a mail. */
+@Composable
+private fun MoreMenu(choices: List<Pair<Int, () -> Unit>>) {
+    var shown by remember { mutableStateOf(false) }
+    // Takes less room than can be touched, and its dots end where the mail does.
+    Box(Modifier.size(20.dp, 40.dp), Alignment.Center) {
+        Box(Modifier.requiredSize(48.dp).offset(x = 7.dp)) {
+            IconButton(Icons.More, stringResource(R.string.more)) { shown = true }
+            DropdownMenu(shown, { shown = false }, containerColor = LocalPalette.current.button) {
+                choices.forEach { (text, choose) -> DropdownMenuItem({ Text(stringResource(text)) }, { shown = false; choose() }) }
+            }
+        }
     }
 }
 
@@ -312,8 +345,21 @@ private fun Collapsed(message: Message, account: Account, spam: Boolean, onOpen:
 }
 
 @Composable
-internal fun MessageView(message: Message, account: Account, loading: Boolean, spam: Boolean, onImages: ((Boolean) -> Unit)? = null, belowSender: @Composable () -> Unit = {}) = Column(Modifier.padding(vertical = 12.dp)) {
+internal fun MessageView(
+    message: Message, account: Account, loading: Boolean, spam: Boolean,
+    /** Null when it cannot be chosen to always show the pictures of this sender. */
+    onImages: ((Boolean) -> Unit)? = null,
+    /** A button for it, if there is anything to press. */
+    unsubscribe: (@Composable () -> Unit)? = null, belowSender: @Composable () -> Unit = {},
+) = Column(Modifier.padding(vertical = 12.dp)) {
     val palette = LocalPalette.current
+    val text = message.text
+    val html = message.html?.takeIf { message.loaded && (text == null || isDesigned(it)) }
+    val pictures = remember(html) { html != null && hasRemote(html) }
+    val always = message.showImages
+    val onAlways = onImages.takeIf { pictures && !spam && !message.possibleSpam }
+    var once by rememberSaveable { mutableStateOf(false) }
+    var dark by rememberSaveable { mutableStateOf(false) }
     // The address too, because anyone can choose a name that looks right.
     val details = when {
         isMine(message, account) -> message.recipients.takeIf { it.isNotEmpty() }?.let { stringResource(R.string.to_people, it) }
@@ -332,13 +378,22 @@ internal fun MessageView(message: Message, account: Account, loading: Boolean, s
             // Wraps, so that the end of a long address, its domain, is never cut off.
             if (details != null) Text(details, color = palette.faint, maxLines = 8, overflow = TextOverflow.Ellipsis)
         }
+        val choices = listOfNotNull(
+            onAlways?.let { (if (always) R.string.images_not_always else R.string.images_always_long) to { once = false; it(!always) } },
+            if (html != null && palette.dark) (if (dark) R.string.lighten else R.string.darken) to { dark = !dark } else null,
+        )
+        if (choices.isNotEmpty()) MoreMenu(choices)
     }
     belowSender()
-    val text = message.text
-    val html = message.html
+    // Once the pictures are there, it is clear whether they are wanted every time.
+    val offer = pictures && !always && (!once || onAlways != null)
+    if (offer || unsubscribe != null) FlowRow(Modifier.padding(bottom = 8.dp), Arrangement.spacedBy(8.dp)) {
+        if (offer) if (once) MailButton(R.string.images_always) { once = false; onAlways?.invoke(true) } else MailButton(R.string.show_images) { once = true }
+        unsubscribe?.invoke()
+    }
     when {
         !message.loaded -> Text(stringResource(if (loading) R.string.loading_message else R.string.message_unavailable), color = palette.faint)
-        html != null && (text == null || isDesigned(html)) -> HtmlBody(html, message.showImages, onImages.takeIf { !spam && !message.possibleSpam })
+        html != null -> HtmlBody(html, once || always, dark)
         else -> SelectionContainer {
             Text(withLinks(text.orEmpty().replace("\r", "").trim(), palette.accent), fontSize = 16.sp, lineHeight = 25.sp)
         }

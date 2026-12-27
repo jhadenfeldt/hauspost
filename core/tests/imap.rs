@@ -618,7 +618,7 @@ fn mail_moves_between_folders() {
     let done = Folder::Own { account: b, mailbox: folders[1].mailbox.clone() };
     let list = |folder: &Folder| {
         engine.load_folder(b, folder, None, &bob).unwrap();
-        engine.folder(folder, &Default::default(), 9).unwrap().into_iter().map(|f| (f.row.from_name, f.row.subject)).collect::<Vec<_>>()
+        engine.folder(folder, &[], &Default::default(), 9).unwrap().into_iter().map(|f| (f.row.from_name, f.row.subject)).collect::<Vec<_>>()
     };
     assert_eq!(list(&Folder::Role(Role::Sent)), [("Nora, ben@example.net".into(), "three".into())]);
 
@@ -631,7 +631,7 @@ fn mail_moves_between_folders() {
     assert_eq!((subjects(&engine, Section::New), list(&done).len()), (vec!["one".into()], 1));
 
     // From there to Trash, which a sync does not look at either.
-    let two = engine.folder(&done, &Default::default(), 9).unwrap().remove(0).row.thread;
+    let two = engine.folder(&done, &[], &Default::default(), 9).unwrap().remove(0).row.thread;
     engine.delete(b, &two, Some(&done)).unwrap();
     sync_all(&engine, b, &bob);
     let trash = Folder::Role(Role::Trash);
@@ -645,7 +645,7 @@ fn mail_moves_between_folders() {
 
 /// What is stored of Junk.
 fn spam(engine: &Engine) -> Vec<InboxRow> {
-    engine.folder(&Folder::Role(Role::Junk), &Default::default(), 999).unwrap().into_iter().map(|f| f.row).collect()
+    engine.folder(&Folder::Role(Role::Junk), &[], &Default::default(), 999).unwrap().into_iter().map(|f| f.row).collect()
 }
 
 #[test]

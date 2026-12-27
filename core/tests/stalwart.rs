@@ -528,7 +528,7 @@ fn mail_moves_between_folders() {
     let clients = Folder::Own { account: b, mailbox: clients };
     let list = |folder: &Folder| {
         assert_eq!(engine.load_folder(b, folder, None, &bob).unwrap().and_then(|until| engine.load_folder(b, folder, Some(until), &bob).unwrap()), None);
-        engine.folder(folder, &Default::default(), 9).unwrap().into_iter().map(|f| (f.row.from_name, f.row.subject)).collect::<Vec<_>>()
+        engine.folder(folder, &[], &Default::default(), 9).unwrap().into_iter().map(|f| (f.row.from_name, f.row.subject)).collect::<Vec<_>>()
     };
     assert_eq!(list(&Folder::Role(Role::Sent))[0], ("Nora".into(), "three".into()));
     assert_eq!(list(&clients).len(), 1);
@@ -549,7 +549,7 @@ fn mail_moves_between_folders() {
 
 /// What is stored of Junk.
 fn spam(engine: &Engine) -> Vec<InboxRow> {
-    engine.folder(&Folder::Role(Role::Junk), &Default::default(), 999).unwrap().into_iter().map(|f| f.row).collect()
+    engine.folder(&Folder::Role(Role::Junk), &[], &Default::default(), 999).unwrap().into_iter().map(|f| f.row).collect()
 }
 
 #[test]

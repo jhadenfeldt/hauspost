@@ -73,6 +73,7 @@ fun FolderScreen(
     state: UiState, open: OpenFolder, onBack: () -> Unit, onOpen: (InboxRow) -> Unit,
     /** Loads older mail, or asks again. */
     onMore: () -> Unit, list: LazyListState = rememberLazyListState(),
+    onTab: (Long?) -> Unit = {}, onToggle: (Long) -> Unit = {},
 ) {
     val accounts = state.accounts.associateBy { it.id }
     val isSpam = open.folder == Folder.Spam
@@ -84,13 +85,15 @@ fun FolderScreen(
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }
+        if (open.folder !is Folder.Own) ListTabs(state, null, onTab, onToggle)
         Problems(state)
+        val rows = open.rows.filter { open.folder is Folder.Own || state.lists(it.row.account) } // at once, before they are read again
         LazyColumn(state = list, contentPadding = PaddingValues(bottom = 72.dp)) { // room for the message about what was done
-            items(open.rows, key = { "${it.row.account} ${it.row.thread}" }) { (row, seen) ->
+            items(rows, key = { "${it.row.account} ${it.row.thread}" }) { (row, seen) ->
                 val account = accounts[row.account] ?: return@items
                 // Every row in Spam is that, so there is no need to say it on each.
                 if (isSpam) SeenRow(row.copy(possibleSpam = false), account, suspicious = true) { onOpen(row) }
-                else NewRow(row, account, showAccount = open.folder !is Folder.Own && accounts.size > 1, seen = seen, sent = open.folder == Folder.Sent) { onOpen(row) }
+                else NewRow(row, account, showAccount = open.folder !is Folder.Own && accounts.size > 1 && state.listTabs.size != 1, seen = seen, sent = open.folder == Folder.Sent) { onOpen(row) }
             }
             item("end") {
                 val faint = LocalPalette.current.faint
@@ -101,7 +104,7 @@ fun FolderScreen(
                         SmallButton(R.string.try_again, onMore)
                     }
                     open.more -> LaunchedEffect(open) { onMore() }
-                    open.rows.isEmpty() -> Text(stringResource(if (isSpam) R.string.no_spam else R.string.folder_empty), Modifier.padding(16.dp), faint)
+                    rows.isEmpty() -> Text(stringResource(if (isSpam) R.string.no_spam else R.string.folder_empty), Modifier.padding(16.dp), faint)
                 }
             }
         }

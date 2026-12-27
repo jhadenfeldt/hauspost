@@ -167,7 +167,7 @@ fun HauspostApp(model: MailViewModel) {
                 }
                 folder != null -> {
                     BackHandler(onBack = model::closeFolder)
-                    FolderScreen(state, folder, onBack = model::closeFolder, model::open, onMore = model::loadMoreOfFolder, places.at("folder"))
+                    FolderScreen(state, folder, onBack = model::closeFolder, model::open, onMore = model::loadMoreOfFolder, places.at("folder", "${state.listTabs.sorted()}"), model::showListTab, model::toggleListTab)
                 }
                 state.accounts.any { it.id == state.editing } -> {
                     val account = state.accounts.first { it.id == state.editing }
@@ -210,7 +210,7 @@ fun HauspostApp(model: MailViewModel) {
                     BackHandler { model.showGroup(null) }
                     GroupScreen(
                         state, group, onBack = { model.showGroup(null) }, model::open, model::swipe,
-                        onAllSeen = model::markGroupSeen, onArchiveAll = model::archiveGroup, onPeek = model::peek, places.at("group"),
+                        onAllSeen = model::markGroupSeen, onArchiveAll = model::archiveGroup, onPeek = model::peek, places.at("group", "${state.tabs.sorted()}"), model::showTab, model::toggleTab,
                     )
                 }
                 else -> {

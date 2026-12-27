@@ -89,7 +89,7 @@ data class UiState(
     /** Mail that is not in the inbox for now. */
     val snoozed: List<Snoozed> = emptyList(),
     val showSnoozed: Boolean = false,
-    /** The accounts shown in the drafts or the snoozed mail, or none for all. Apart from [tabs], so that the inbox hides nothing here. */
+    /** The accounts shown in the drafts, the snoozed mail or a folder, or none for all. Apart from [tabs], so that the inbox hides nothing here. */
     val listTabs: Set<Long> = emptySet(),
     /** The conversation for which the user is choosing a time. */
     val snoozing: Snoozing? = null,
@@ -399,6 +399,7 @@ class MailViewModel(
         val open = _state.value.open
         val group = _state.value.group
         val folder = _state.value.folder
+        val listTabs = _state.value.listTabs
         val ready = _state.value.priority.ready
         val read = withContext(io) {
             mail.wake()
@@ -429,7 +430,7 @@ class MailViewModel(
                 drafts = Log.timed("inbox: drafts") { mail.drafts() },
                 snoozed = mail.snoozed(),
                 folders = mail.folders(),
-                folder = folder?.let { it.copy(rows = Log.timed("folder: on the phone") { mail.folder(it.folder, reached, folderLimit.toUInt()) }) },
+                folder = folder?.let { it.copy(rows = Log.timed("folder: on the phone") { mail.folder(it.folder, listTabs.toList(), reached.filterKeys(among(listTabs)::contains), folderLimit.toUInt()) }) },
                 search = _state.value.search?.let { search ->
                     if (search.asked) search.copy(rows = Log.timed("search: on the phone") { mail.search(search.words, search.attached, search.onServer, names(search.words)) }) else search
                 },
@@ -458,7 +459,7 @@ class MailViewModel(
                 // What it looks for may have changed by now. Then that search shows its own.
                 search = now.search?.let { if (it.words == inbox.search?.words && it.attached == inbox.search.attached && it.onServer == inbox.search.onServer) it.copy(rows = inbox.search.rows) else it },
                 folders = inbox.folders,
-                folder = now.folder?.let { if (it.folder == folder?.folder) it.copy(rows = inbox.folder?.rows ?: it.rows) else it },
+                folder = now.folder?.let { if (it.folder == folder?.folder && now.listTabs == listTabs) it.copy(rows = inbox.folder?.rows ?: it.rows) else it },
                 tabs = if (now.tabs == tabs) inbox.tabs else now.tabs,
                 new = if (now.tabs == tabs) inbox.new else now.new,
                 rest = if (now.tabs == tabs) inbox.rest else now.rest,
@@ -963,8 +964,8 @@ class MailViewModel(
             is Folder.Own -> setOf(folder.account)
             else -> _state.value.accounts.map { it.id }.toSet()
         }
-        _state.update { it.copy(folder = OpenFolder(folder)) }
-        loadFolder(folder)
+        _state.update { it.copy(folder = OpenFolder(folder), listTabs = emptySet()) }
+        loadFolder(folder, unasked)
     }
 
     /** Shows older mail, or asks again for what could not be loaded. */
@@ -976,17 +977,22 @@ class MailViewModel(
             viewModelScope.launch { reload() }
             return
         }
+        val shown = among(_state.value.listTabs)
         // Only those that hold the others up.
-        if (unasked.isEmpty()) unasked = reached.filterValues { it == reached.values.max() }.keys
-        if (unasked.isEmpty()) return
+        val next = (unasked intersect shown).ifEmpty { reached.filterKeys(shown::contains).run { filterValues { it == values.max() }.keys } }
+        if (next.isEmpty()) return
+        unasked = unasked + next
         _state.update { it.copy(folder = open.copy(loading = true, failed = false)) }
-        loadFolder(open.folder)
+        loadFolder(open.folder, next)
     }
 
-    private fun loadFolder(folder: Folder) {
+    /** The accounts that these tabs show. */
+    private fun among(tabs: Set<Long>) = tabs.ifEmpty { (reached.keys + unasked) }
+
+    private fun loadFolder(folder: Folder, of: Set<Long>) {
         folderLoading = viewModelScope.launch {
             reload()
-            unasked.map { account ->
+            of.map { account ->
                 launch {
                     try {
                         val next = withContext(io) { Log.timed("folder: load a page") { mail.loadFolder(account, folder, reached[account]) } }
@@ -998,10 +1004,13 @@ class MailViewModel(
                 }
             }.joinAll()
             reload()
-            _state.update { now ->
-                now.copy(folder = now.folder?.run { copy(loading = false, failed = unasked.isNotEmpty(), more = reached.isNotEmpty() || rows.size >= folderLimit) })
-            }
+            folderLoaded()
         }
+    }
+
+    private fun folderLoaded() = _state.update { now ->
+        val shown = among(now.listTabs)
+        now.copy(folder = now.folder?.run { copy(loading = false, failed = unasked.any(shown::contains), more = reached.keys.any(shown::contains) || rows.size >= folderLimit) })
     }
 
     fun closeFolder() {
@@ -1210,10 +1219,20 @@ class MailViewModel(
 
     fun showDrafts(show: Boolean) = _state.update { it.copy(showDrafts = show, listTabs = emptySet()) }
 
-    /** Chooses the account to show in the drafts or the snoozed mail. */
-    fun showListTab(account: Long?) = _state.update { it.copy(listTabs = setOfNotNull(account)) }
+    /** Chooses the account to show in the drafts, the snoozed mail or a folder. */
+    fun showListTab(account: Long?) = showListTabs { setOfNotNull(account) }
 
-    fun toggleListTab(account: Long) = _state.update { it.copy(listTabs = if (account in it.listTabs) it.listTabs - account else it.listTabs + account) }
+    fun toggleListTab(account: Long) = showListTabs { if (account in it) it - account else it + account }
+
+    private fun showListTabs(change: (Set<Long>) -> Set<Long>) {
+        folderLimit = FOLDER_PAGE
+        // No more is asked for until it is known what there is of these.
+        _state.update { it.copy(listTabs = change(it.listTabs), folder = it.folder?.copy(loading = true, more = false, failed = false)) }
+        if (_state.value.folder != null) viewModelScope.launch {
+            reload()
+            if (folderLoading?.isActive != true) folderLoaded() // otherwise that does it
+        }
+    }
 
     fun compose() {
         val from = _state.value.run { accounts.firstOrNull { it.id in tabs }?.id }

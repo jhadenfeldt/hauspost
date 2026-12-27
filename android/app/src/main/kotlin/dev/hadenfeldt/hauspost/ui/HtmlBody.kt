@@ -10,26 +10,19 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import dev.hadenfeldt.hauspost.R
 import kotlinx.coroutines.delay
 
 private val REMOTE = Regex("(src|background)\\s*=\\s*[\"']?https?:|url\\(\\s*[\"']?https?:", RegexOption.IGNORE_CASE)
@@ -54,47 +47,29 @@ fun htmlPage(html: String, images: Boolean, dark: Boolean): String {
         html.replace(VIEWPORT, "")
 }
 
-/** Designed mail keeps its own colors on a white panel. A button darkens it. */
+/** Whether it has pictures that would have to be fetched. */
+fun hasRemote(html: String) = REMOTE.containsMatchIn(html)
+
+/** Designed mail keeps its own colors on a white panel, unless it is to be [dark]. */
 @Composable
-fun HtmlBody(
-    html: String,
-    /** The user wants the pictures of this sender in every mail. */
-    always: Boolean = false,
-    /** Null when that cannot be chosen. */
-    onAlways: ((Boolean) -> Unit)? = null,
-) {
-    val palette = LocalPalette.current
-    var once by rememberSaveable { mutableStateOf(false) }
-    val images = once || always
-    var dark by rememberSaveable { mutableStateOf(false) }
+fun HtmlBody(html: String, images: Boolean, dark: Boolean) {
     // An empty white panel would flash before the page is drawn. The delay is for a page that never says it is ready.
     var drawn by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { delay(1000); drawn = true }
     val alpha by animateFloatAsState(if (drawn) 1f else 0f, tween(150))
-    Column {
-        FlowRow {
-            if (remember(html) { REMOTE.containsMatchIn(html) }) {
-                if (!images) TextButton({ once = true }) { Text(stringResource(R.string.show_images)) }
-                if (onAlways != null) TextButton({ once = false; onAlways(!always) }) {
-                    Text(stringResource(if (always) R.string.images_not_always else R.string.images_always))
-                }
+    AndroidView(
+        factory = { context -> mailView(context) { drawn = true } },
+        update = { view ->
+            val page = htmlPage(html, images, dark)
+            if (view.tag != page) {
+                view.tag = page
+                view.settings.blockNetworkLoads = !images
+                view.loadDataWithBaseURL(null, page, "text/html", "utf-8", null)
             }
-            if (palette.dark) TextButton({ dark = !dark }) { Text(stringResource(if (dark) R.string.lighten else R.string.darken)) }
-        }
-        AndroidView(
-            factory = { context -> mailView(context) { drawn = true } },
-            update = { view ->
-                val page = htmlPage(html, images, dark)
-                if (view.tag != page) {
-                    view.tag = page
-                    view.settings.blockNetworkLoads = !images
-                    view.loadDataWithBaseURL(null, page, "text/html", "utf-8", null)
-                }
-            },
-            onRelease = WebView::destroy,
-            modifier = Modifier.fillMaxWidth().graphicsLayer { this.alpha = alpha }.clip(RoundedCornerShape(10.dp)),
-        )
-    }
+        },
+        onRelease = WebView::destroy,
+        modifier = Modifier.fillMaxWidth().graphicsLayer { this.alpha = alpha }.clip(RoundedCornerShape(10.dp)),
+    )
 }
 
 @SuppressLint("SetJavaScriptEnabled") // it is turned off

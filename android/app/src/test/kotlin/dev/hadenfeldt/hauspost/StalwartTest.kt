@@ -43,9 +43,9 @@ class StalwartTest {
         override fun remove(key: String) { saved -= key }
     }
 
-    private fun jmap(calls: String): String {
+    private fun jmap(calls: String, user: String = "bob"): String {
         val call = URI("$server/jmap").toURL().openConnection() as HttpURLConnection
-        call.setRequestProperty("Authorization", "Basic " + Base64.getEncoder().encodeToString("bob@example.org:hauspost-bob-pw".toByteArray()))
+        call.setRequestProperty("Authorization", "Basic " + Base64.getEncoder().encodeToString("$user@example.org:hauspost-$user-pw".toByteArray()))
         call.setRequestProperty("Content-Type", "application/json")
         call.doOutput = true
         call.outputStream.use { it.write("""{"using":["urn:ietf:params:jmap:core","urn:ietf:params:jmap:mail"],"methodCalls":[$calls]}""".toByteArray()) }
@@ -552,6 +552,48 @@ class StalwartTest {
         }
     }
 
+    @Test fun aFolderOfOneAccount() {
+        assumeTrue(server.isNotEmpty())
+        val mail = Mail.open(folder.root.resolve("mail.db").path, Memory())
+        // The mail of one is all older than the first page of the other.
+        val (bob, carol) = listOf("bob" to 130, "carol" to 3).map { (user, count) ->
+            val id = account(user)
+            jmap("""["Email/query",{"accountId":"$id"},"0"],["Email/set",{"accountId":"$id","#destroy":{"resultOf":"0","name":"Email/query","path":"/ids"}},"1"]""", user)
+            val trash = org.json.JSONObject(jmap("""["Mailbox/query",{"accountId":"$id","filter":{"role":"trash"}},"0"]""", user)).getJSONArray("methodResponses").getJSONArray(0).getJSONObject(1).getJSONArray("ids").getString(0)
+            val start = java.time.Instant.parse(if (user == "bob") "2026-01-01T00:00:00Z" else "2020-01-01T00:00:00Z")
+            val all = (1..count).joinToString(",") { """"m$it":{"mailboxIds":{"$trash":true},"subject":"$user $it","receivedAt":"${start.plusSeconds(it * 60L)}","from":[{"email":"nora@example.net"}],"bodyStructure":{"type":"text/plain","partId":"1"},"bodyValues":{"1":{"value":"Text"}}}""" }
+            assertTrue("\"created\"" in jmap("""["Email/set",{"accountId":"$id","create":{$all}},"0"]""", user))
+            mail.addAccount(signIn("$user@example.org", findServer("", server), "$user@example.org", "hauspost-$user-pw"), id, user, 1u, true)
+        }
+        listOf(bob, carol).forEach { while (mail.sync(it)) Unit }
+        val model = MailViewModel(ApplicationProvider.getApplicationContext(), Dispatchers.IO) { mail }
+        model.until("start") { it.ready }
+        model.showFolder(Folder.Trash)
+        val first = model.until("first page") { it.folder?.run { !loading && more } == true }.folder!!.rows
+        assertTrue(first.isNotEmpty() && first.size < 130 && first.all { it.row.account == bob })
+
+        // Nothing holds back what is there of the other.
+        model.showListTab(carol)
+        val hers = model.until("hers") { it.folder?.run { !loading && rows.isNotEmpty() } == true }.folder!!
+        assertEquals(listOf("carol 3", "carol 2", "carol 1"), hers.rows.map { it.row.subject })
+        model.loadMoreOfFolder()
+        assertEquals(hers.rows, model.until("no more of hers") { it.folder?.run { !loading && !more } == true }.folder!!.rows)
+        assertTrue(!model.state.value.folder!!.failed)
+        model.showListTab(bob)
+        // No more was loaded of the one that was hidden.
+        assertEquals(first, model.until("his") { it.folder?.run { !loading && more } == true }.folder!!.rows)
+        val his = model.until("all of his") {
+            if (it.folder?.more == true) model.loadMoreOfFolder() // as the end of the list does
+            it.folder?.run { !loading && !more } == true
+        }
+        assertEquals(130, his.folder!!.rows.size)
+        model.toggleListTab(carol)
+        model.until("both") { it.folder?.run { !loading && rows.size == 133 } == true }
+        // Another folder starts with all.
+        model.showFolder(Folder.Spam)
+        model.until("spam") { it.listTabs.isEmpty() && it.folder?.run { !loading && rows.isEmpty() && !failed } == true }
+    }
+
     @Test fun snoozesAndSendsLater() {
         assumeTrue(server.isNotEmpty())
         deleteAllMail()
@@ -723,9 +765,9 @@ class StalwartTest {
         scope.cancel()
     }
 
-    private fun account(): String {
+    private fun account(user: String = "bob"): String {
         val call = URI("$server/jmap/session").toURL().openConnection() as HttpURLConnection
-        call.setRequestProperty("Authorization", "Basic " + Base64.getEncoder().encodeToString("bob@example.org:hauspost-bob-pw".toByteArray()))
+        call.setRequestProperty("Authorization", "Basic " + Base64.getEncoder().encodeToString("$user@example.org:hauspost-$user-pw".toByteArray()))
         return org.json.JSONObject(call.inputStream.reader().readText()).getJSONObject("accounts").keys().next()
     }
 }
