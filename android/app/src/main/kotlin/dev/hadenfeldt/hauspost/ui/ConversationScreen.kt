@@ -1,5 +1,8 @@
 package dev.hadenfeldt.hauspost.ui
 
+import androidx.compose.ui.draw.alpha
+import androidx.compose.runtime.key
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.material3.AlertDialog
@@ -86,8 +89,8 @@ fun ConversationScreen(
             IconButton(Icons.Back, stringResource(R.string.back), onBack)
             Spacer(Modifier.weight(1f))
             if (!open.spam) {
-                IconButton(Icons.Spam, stringResource(R.string.mark_spam), onSpam)
-                IconButton(Icons.Archive, stringResource(R.string.archive), onArchive)
+                if (open.messages.isEmpty() || open.messages.any { !isMine(it, account) }) IconButton(Icons.Spam, stringResource(R.string.mark_spam), onSpam)
+                if (open.inInbox) IconButton(Icons.Archive, stringResource(R.string.archive), onArchive)
             }
             IconButton(Icons.Delete, stringResource(R.string.delete), onDelete)
         }
@@ -103,34 +106,39 @@ fun ConversationScreen(
                     open.priority?.let { MoveLine(it) { onPriority(!it) } }
                 }
             }
-            open.messages.forEachIndexed { i, message ->
+            if (open.messages.isEmpty() && !open.loading) Text(stringResource(R.string.mail_gone), color = LocalPalette.current.faint)
+            // By message, so that what was chosen for one, such as showing its pictures, never moves to another.
+            open.messages.forEachIndexed { i, message -> key(message.id) {
                 HorizontalDivider(color = LocalPalette.current.line)
-                var expanded by rememberSaveable(message.id) { mutableStateOf(false) }
-                if (i == open.messages.lastIndex || expanded) MessageView(message, account, open.loading, open.spam) {
+                val last = i == open.messages.lastIndex
+                var expanded by rememberSaveable { mutableStateOf(false) }
+                // It stays open when an answer comes in below.
+                if (last && !open.loading) LaunchedEffect(Unit) { expanded = true }
+                if (last || expanded) MessageView(message, account, open.loading, open.spam) {
                     message.unsubscribe?.let { UnsubscribeLine(it, knownName(message.sender, message.address, false), open.unsubscribing[message.id]) { onUnsubscribe(message.id) } }
                 } else Collapsed(message, account, open.spam) { expanded = true }
-            }
+            } }
         }
-        if (onReply != null && open.messages.isNotEmpty()) ReplyBar(open.messages.last().toOthers, onReply)
+        if (onReply != null && open.messages.isNotEmpty()) ReplyBar(open.messages.last().toOthers, open.messages.last().loaded, onReply)
     }
 }
 
 internal val ReplyBarHeight = 65.dp
 
-/** At the bottom, where the thumb is. */
+/** At the bottom, where the thumb is. The text is needed first: it says whom to answer, and what to quote. */
 @Composable
-private fun ReplyBar(toOthers: Boolean, onReply: (all: Boolean) -> Unit) {
+private fun ReplyBar(toOthers: Boolean, ready: Boolean, onReply: (all: Boolean) -> Unit) {
     HorizontalDivider(color = LocalPalette.current.line)
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), Arrangement.spacedBy(8.dp)) {
-        BarButton(Icons.Reply, R.string.reply, Modifier.weight(1f)) { onReply(false) }
-        if (toOthers) BarButton(Icons.ReplyAll, R.string.reply_all, Modifier.weight(1f)) { onReply(true) }
+        BarButton(Icons.Reply, R.string.reply, Modifier.weight(1f), ready) { onReply(false) }
+        if (toOthers) BarButton(Icons.ReplyAll, R.string.reply_all, Modifier.weight(1f), ready) { onReply(true) }
     }
 }
 
 @Composable
-private fun BarButton(icon: ImageVector, text: Int, modifier: Modifier, onClick: () -> Unit) = Row(
-    modifier.clip(RoundedCornerShape(8.dp)).background(LocalPalette.current.button).clickable(role = Role.Button, onClick = onClick)
-        .heightIn(min = 48.dp).padding(horizontal = 8.dp),
+private fun BarButton(icon: ImageVector, text: Int, modifier: Modifier, enabled: Boolean, onClick: () -> Unit) = Row(
+    modifier.clip(RoundedCornerShape(8.dp)).background(LocalPalette.current.button).clickable(enabled, role = Role.Button, onClick = onClick)
+        .alpha(if (enabled) 1f else .4f).heightIn(min = 48.dp).padding(horizontal = 8.dp),
     Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), Alignment.CenterVertically,
 ) {
     Glyph(icon, null)

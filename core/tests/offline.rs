@@ -20,6 +20,8 @@ struct Fake {
     /// What is in the Sent mailbox. `None` when there is no such mailbox.
     written: Mutex<Option<Vec<Written>>>,
     sent: Mutex<Vec<(Outgoing, bool)>>,
+    /// Changes do not say what happens to the mail here.
+    unwatched: bool,
     answer: Mutex<Option<Outcome>>,
     /// Sends, but the connection drops before the answer.
     drop_answer: Mutex<bool>,
@@ -89,12 +91,15 @@ impl Backend for Fake {
     fn emails(&self, _: &str, ids: &[String]) -> Result<Vec<Email>> {
         Ok(self.mail.lock().unwrap().iter().filter(|e| ids.contains(&e.id)).cloned().collect())
     }
-    fn search(&self, _: &str, words: &[String], attached: bool, skip: &[String], limit: usize) -> Result<Vec<Email>> {
+    fn search(&self, _: &str, words: &[String], attached: bool, skip: &[String], limit: usize, _: &dyn Fn() -> bool) -> Result<Vec<Email>> {
         self.check()?;
         // It also knows the text of each, "Text of" and the id.
         let fits = |e: &&Email| words.iter().all(|w| format!("{} text of {}", e.subject, e.id).to_lowercase().contains(w));
         let mail = self.mail.lock().unwrap();
         Ok(mail.iter().filter(|e| e.mailboxes.iter().any(|m| !skip.contains(m)) && (!attached || e.has_attachment)).filter(fits).take(limit).cloned().collect())
+    }
+    fn unwatched(&self, _: &str, ids: &[String]) -> Result<Vec<String>> {
+        Ok(ids.iter().filter(|_| self.unwatched).cloned().collect())
     }
     fn written(&self, _: &str, _: &str, limit: u32) -> Result<Vec<Written>> {
         self.check()?;
@@ -1050,7 +1055,7 @@ fn pages_of_a_large_archive_open_quickly() {
     assert!(start.elapsed() < Duration::from_secs(1), "{:?}", start.elapsed());
     for words in ["please", "nothing like it"] {
         let start = std::time::Instant::now();
-        let found = engine.search(words, false, &HashMap::new(), 200).unwrap().len();
+        let found = engine.search(words, false, &HashMap::new(), &Default::default(), 200).unwrap().len();
         println!("search: {found} in {:?}", start.elapsed());
         assert!(start.elapsed() < Duration::from_secs(1), "{:?}", start.elapsed());
     }
@@ -1070,7 +1075,7 @@ fn search_finds_what_is_here_and_what_the_server_has() {
     sync_all(&engine, b, &second);
     let none = HashMap::new();
     let find = |words: &str, attached, found: &HashMap<_, _>| {
-        engine.search(words, attached, found, 100).unwrap().into_iter().map(|f| f.row.thread).collect::<Vec<_>>().join(" ")
+        engine.search(words, attached, found, &Default::default(), 100).unwrap().into_iter().map(|f| f.row.thread).collect::<Vec<_>>().join(" ")
     };
     // On the phone, in any case and order. Mail in Junk is left out.
     assert_eq!(find(" INVOICE ", false, &none), "t5 t2");
@@ -1078,7 +1083,7 @@ fn search_finds_what_is_here_and_what_the_server_has() {
     assert_eq!(find("münchen", false, &none), "t1");
     assert_eq!(find("", true, &none), "t2");
     assert_eq!((find("", false, &none), find("\"", false, &none)), (String::new(), String::new()));
-    assert_eq!(engine.search("inv", false, &none, 100).unwrap().iter().map(|f| f.seen).collect::<Vec<_>>(), [false, true]);
+    assert_eq!(engine.search("inv", false, &none, &Default::default(), 100).unwrap().iter().map(|f| f.seen).collect::<Vec<_>>(), [false, true]);
 
     // The server knows older mail, which stays here, and texts.
     let ids = engine.search_server(a, "invoice", false, 100, &first).unwrap();
@@ -1092,7 +1097,88 @@ fn search_finds_what_is_here_and_what_the_server_has() {
     // Opening mail that was filed away unread marks it as read, and asking again does not undo that.
     engine.mark_seen(a, "t4", true).unwrap();
     engine.search_server(a, "invoice", false, 100, &first).unwrap();
-    assert!(engine.search("may", false, &none, 100).unwrap()[0].seen);
+    assert!(engine.search("may", false, &none, &Default::default(), 100).unwrap()[0].seen);
     sync_all(&engine, a, &first);
     assert!(first.mail.lock().unwrap().iter().any(|e| e.thread == "t4" && e.seen));
+}
+
+/// Mail that is not in the inbox, with an answer by the user.
+fn filed() -> (Engine, Fake, i64) {
+    let engine = Engine::in_memory().unwrap();
+    let a = add(&engine, "a");
+    let old = |n, from: &str| Email { seen: true, mailboxes: vec!["old".into()], thread: "t4".into(), from_address: from.into(), ..about(n, "Invoice") };
+    let server = Fake { unwatched: true, ..Fake::with(vec![old(4, "nora@x.org"), old(5, "user@example.org")]) };
+    sync_all(&engine, a, &server);
+    assert_eq!(engine.search_server(a, "invoice", false, 100, &server).unwrap().len(), 2);
+    (engine, server, a)
+}
+
+fn finds(engine: &Engine) -> usize {
+    engine.search("invoice", false, &HashMap::new(), &HashMap::new(), 100).unwrap().iter().map(|f| f.row.messages as usize).sum()
+}
+
+#[test]
+fn mail_outside_the_inbox_can_be_deleted_and_marked() {
+    let (engine, server, a) = filed();
+    let places = || { sync_all(&engine, a, &server); server.mail.lock().unwrap().iter().map(|e| (e.mailboxes[0].clone(), e.seen)).collect::<Vec<_>>() };
+    let at = |one: &str, two: &str| vec![(one.to_string(), true), (two.to_string(), true)];
+    assert!(!engine.in_inbox(a, "t4").unwrap());
+    assert!(engine.archive(a, "t4").unwrap().is_empty()); // it is out of the inbox already
+
+    let undo = engine.delete(a, "t4").unwrap();
+    assert_eq!((undo.is_empty(), finds(&engine)), (false, 0));
+    assert_eq!(places(), at("bin", "bin"));
+    engine.undo(&undo).unwrap();
+    assert_eq!((places(), finds(&engine)), (at("old", "old"), 2));
+
+    // The filter must not learn that the user writes spam.
+    let undo = engine.mark_spam(a, "t4").unwrap();
+    assert_eq!(places(), at("junk", "old"));
+    engine.undo(&undo).unwrap();
+    assert_eq!(places(), at("old", "old"));
+
+    engine.mark_seen(a, "t4", false).unwrap();
+    assert_eq!(places(), [("old".to_string(), false), ("old".to_string(), true)]);
+    assert!(!engine.search("invoice", false, &HashMap::new(), &HashMap::new(), 9).unwrap()[0].seen);
+}
+
+#[test]
+fn mail_that_no_sync_looks_after_follows_the_server() {
+    let (engine, server, a) = filed();
+    engine.mark_seen(a, "t4", false).unwrap();
+    server.mail.lock().unwrap()[1].seen = false;
+    // What the user did a moment ago stays, and the rest is as on the server.
+    engine.search_server(a, "invoice", false, 100, &server).unwrap();
+    assert!(engine.conversation(a, "t4").unwrap().iter().all(|m| !m.seen));
+    server.mail.lock().unwrap().remove(1);
+    engine.load_conversation(a, "t4", &server).unwrap();
+    assert_eq!(finds(&engine), 1);
+    server.mail.lock().unwrap().clear();
+    engine.load_conversation(a, "t4", &server).unwrap();
+    assert_eq!(finds(&engine), 1); // still has to be marked as unread
+    sync_all(&engine, a, &server);
+    engine.load_conversation(a, "t4", &server).unwrap();
+    assert_eq!(finds(&engine), 0);
+}
+
+#[test]
+fn search_knows_what_the_user_calls_people() {
+    let (engine, _, _) = filed();
+    let names = HashMap::from([("nora@x.org".to_string(), "Tante Frieda".to_string())]);
+    let find = |words: &str| engine.search(words, false, &HashMap::new(), &names, 9).unwrap().len();
+    assert_eq!((find("frieda inv"), find("frieda march")), (1, 0));
+}
+
+#[test]
+fn an_answer_to_all_adds_who_is_missing_in_the_one_begun() {
+    let people = vec![address("", "user@example.org"), address("Bob", "bob@x.org")];
+    let (engine, _, a) = with_mail(Envelope { to: people, cc: vec![address("", "eve@x.org")], ..Default::default() });
+    let mut d = engine.reply(a, "t1", false, intro).unwrap();
+    (d.body, d.to) = ("Hi".into(), format!("{}, ", d.to));
+    engine.save_draft(&d).unwrap();
+    for _ in 0..2 {
+        let all = engine.reply(a, "t1", true, intro).unwrap();
+        assert_eq!((all.id, all.body.as_str(), all.to.as_str(), all.cc.as_str()), (d.id, "Hi", "Sender 1 <sender@example.org>, Bob <bob@x.org>", "eve@x.org"));
+        assert_eq!(engine.drafts().unwrap()[0].cc, "eve@x.org");
+    }
 }

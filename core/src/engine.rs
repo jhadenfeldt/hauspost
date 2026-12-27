@@ -1,14 +1,14 @@
 use crate::backend::*;
 use crate::log::{note, went};
 use crate::profile::{self, Held, hold};
-use crate::store::{Account, Draft, DraftState, Found, InboxRow, Message, NEW_ARCHIVE, NewMail, Notice, Section, Sender, Sorting, Source, Store};
+use crate::store::{Account, Draft, DraftState, Found, InThread, InboxRow, Message, NEW_ARCHIVE, NewMail, Notice, Section, Sender, Sorting, Source, Store};
 use crate::text::{Address, html_to_text, join, parse_addresses, reply_subject, with_quote};
 use crate::unsubscribe::{self, Unsubscribe};
 use crate::{Error, Result};
 use std::collections::HashMap;
 use std::path::Path;
 use crate::priority::{Priority, take_old_choices};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -21,7 +21,8 @@ pub struct Undo {
 }
 
 impl Undo {
-    fn is_empty(&self) -> bool {
+    /// Nothing was done.
+    pub fn is_empty(&self) -> bool {
         self.updates.iter().all(|(_, updates)| updates.is_empty())
     }
 }
@@ -37,6 +38,8 @@ pub struct Engine {
     syncing: Mutex<HashMap<i64, Arc<Mutex<()>>>>,
     /// Ids that changed since the app started, from old to new. An [`Undo`] may have the old one.
     moved: Mutex<HashMap<(i64, String), String>>,
+    /// Goes up when the searches that are running are no longer wanted.
+    searches: AtomicU64,
     /// Whether Priority has taken every choice of the user into account.
     learned: AtomicBool,
 }
@@ -54,6 +57,13 @@ fn same(a: &str, b: &str) -> bool {
     a.eq_ignore_ascii_case(b)
 }
 
+/// The messages to act on: those in the inbox, or when there are none, all that the conversation shows, except
+/// what the user wrote from the addresses in `mine`.
+fn at_hand(store: &Store, account: i64, thread: &str, mine: &[String]) -> Result<Vec<InThread>> {
+    let here = store.thread_in(Role::Inbox, account, thread)?;
+    if here.is_empty() { store.thread_shown(account, thread, mine) } else { Ok(here) }
+}
+
 impl Engine {
     pub fn open(path: &Path) -> Result<Self> {
         let store = Store::open(path)?; // first, because it may change the tables
@@ -65,7 +75,7 @@ impl Engine {
     }
 
     fn with(store: Store) -> Self {
-        Self { store: Mutex::new(store), reader: None, syncing: Mutex::default(), moved: Mutex::default(), learned: AtomicBool::new(true) }
+        Self { store: Mutex::new(store), reader: None, syncing: Mutex::default(), moved: Mutex::default(), searches: AtomicU64::new(0), learned: AtomicBool::new(true) }
     }
 
     #[track_caller]
@@ -282,19 +292,26 @@ impl Engine {
         let exchange = self.exchange_lock(account);
         let _one_at_a_time = lock(&exchange);
         let known = self.store().ids_in(account, thread)?;
-        let messages = backend.conversation(&self.remote_id(account)?, thread, &known)?;
-        self.store().save_conversation(account, &messages)
+        let remote = self.remote_id(account)?;
+        let messages = backend.conversation(&remote, thread, &known)?;
+        // A sync does not notice when these go away.
+        let mut gone = backend.unwatched(&remote, &known)?;
+        let mut store = self.store();
+        let waiting = store.pending(account)?;
+        gone.retain(|id| messages.iter().all(|(e, _)| e.id != *id) && waiting.iter().all(|p| p.email != *id));
+        store.save_conversation(account, &messages, &gone)
     }
 
     /// Conversations with mail that has all these words, newest first, of every account. `found` is mail of which a
     /// server said that it has them, by [`Engine::search_server`]. What is stored here is searched for the rest.
-    pub fn search(&self, words: &str, attached: bool, found: &HashMap<i64, Vec<String>>, limit: u32) -> Result<Vec<Found>> {
+    /// `names` is what the user calls people, by address in lower case.
+    pub fn search(&self, words: &str, attached: bool, found: &HashMap<i64, Vec<String>>, names: &HashMap<String, String>, limit: u32) -> Result<Vec<Found>> {
         let words = search_words(words);
-        if words.is_empty() && !attached { Ok(Vec::new()) } else { self.reader().search(&words, attached, found, limit) }
+        if words.is_empty() && !attached { Ok(Vec::new()) } else { self.reader().search(&words, attached, found, names, limit) }
     }
 
     /// Lets the server search all mail of an account, and keeps what it finds. Returns the ids. This does not wait
-    /// for a sync, which looks after mail that is stored already, so only what is not stored is added.
+    /// for a sync, which looks after most mail that is stored already, so that is left as it is.
     pub fn search_server(&self, account: i64, words: &str, attached: bool, limit: u32, backend: &dyn Backend) -> Result<Vec<String>> {
         let words = search_words(words);
         if words.is_empty() && !attached {
@@ -304,9 +321,19 @@ impl Engine {
         for role in [Role::Junk, Role::Trash, Role::Drafts] {
             skip.extend(self.reader().mailbox(account, role)?);
         }
-        let emails = backend.search(&self.remote_id(account)?, &words, attached, &skip, limit as usize)?;
-        self.store().add_emails(account, &emails)?;
-        Ok(emails.into_iter().map(|e| e.id).collect())
+        let turn = self.searches.load(Ordering::Relaxed);
+        let wanted = || self.searches.load(Ordering::Relaxed) == turn;
+        let remote = self.remote_id(account)?;
+        let emails = backend.search(&remote, &words, attached, &skip, limit as usize, &wanted)?;
+        let ids: Vec<String> = emails.iter().map(|e| e.id.clone()).collect();
+        let update = if wanted() { backend.unwatched(&remote, &ids)? } else { Vec::new() };
+        self.store().add_emails(account, &emails, &update)?;
+        Ok(ids)
+    }
+
+    /// Lets searches on the servers end early, because the user looks for something else now.
+    pub fn stop_searching(&self) {
+        self.searches.fetch_add(1, Ordering::Relaxed);
     }
 
     fn exchange_lock(&self, account: i64) -> Arc<Mutex<()>> {
@@ -318,12 +345,23 @@ impl Engine {
         Ok(found.ok_or(Error::UnknownAccount(account))?.remote_id)
     }
 
+    /// Whether any of a conversation is in the inbox.
+    pub fn in_inbox(&self, account: i64, thread: &str) -> Result<bool> {
+        Ok(!self.reader().thread_in(Role::Inbox, account, thread)?.is_empty())
+    }
+
+    /// The addresses of an account, which are asked for before the storage is held.
+    fn mine(&self, account: i64) -> Result<Vec<String>> {
+        Ok(self.senders()?.into_iter().filter(|s| s.account == account).map(|s| s.email).collect())
+    }
+
     pub fn mark_seen(&self, account: i64, thread: &str, seen: bool) -> Result<()> {
+        let mine = self.mine(account)?;
         let mut store = self.store();
         let ids: Vec<String> = if seen {
             store.unread_in(account, thread)? // also what was archived unread
         } else {
-            store.thread_in(Role::Inbox, account, thread)?.into_iter().filter(|(_, seen, _)| *seen).map(|(id, ..)| id).collect()
+            at_hand(&store, account, thread, &mine)?.into_iter().filter(|(_, seen, _)| *seen).map(|(id, ..)| id).collect()
         };
         let updates: Vec<_> = ids.into_iter().map(|id| (id, EmailUpdate::Seen(seen))).collect();
         store.enqueue(account, &updates)
@@ -351,7 +389,7 @@ impl Engine {
     }
 
     pub fn archive(&self, account: i64, thread: &str) -> Result<Undo> {
-        self.move_thread(Role::Inbox, account, thread, |store, mut mailboxes| {
+        self.move_messages(account, |store| store.thread_in(Role::Inbox, account, thread), |store, mut mailboxes| {
             let inbox = store.mailbox(account, Role::Inbox)?;
             mailboxes.retain(|m| Some(m) != inbox.as_ref());
             mailboxes.push(store.mailbox(account, Role::Archive)?.unwrap_or_else(|| NEW_ARCHIVE.into()));
@@ -373,13 +411,22 @@ impl Engine {
             Some(trash) => Ok(EmailUpdate::Mailboxes(vec![trash])),
             None => Err(Error::Protocol("this account has no mailbox for deleted mail".into())),
         };
-        let undo = self.move_thread(Role::Inbox, account, thread, trash)?;
-        if undo.is_empty() { self.move_thread(Role::Junk, account, thread, trash) } else { Ok(undo) }
+        let which = |store: &Store| {
+            for role in [Role::Inbox, Role::Junk] {
+                let messages = store.thread_in(role, account, thread)?;
+                if !messages.is_empty() {
+                    return Ok(messages);
+                }
+            }
+            store.thread_shown(account, thread, &[])
+        };
+        self.move_messages(account, which, trash)
     }
 
-    /// Moves a conversation from the inbox to Junk. The server's filter learns from it.
+    /// Moves a conversation to Junk. The server's filter learns from it.
     pub fn mark_spam(&self, account: i64, thread: &str) -> Result<Undo> {
-        self.move_thread(Role::Inbox, account, thread, |store, _| match store.mailbox(account, Role::Junk)? {
+        let mine = self.mine(account)?;
+        self.move_messages(account, |store| at_hand(store, account, thread, &mine), |store, _| match store.mailbox(account, Role::Junk)? {
             Some(junk) => Ok(EmailUpdate::Spam { spam: true, to: vec![junk] }),
             None => Err(Error::Protocol("this account has no mailbox for spam".into())),
         })
@@ -391,23 +438,23 @@ impl Engine {
             Some(inbox) => Ok(EmailUpdate::Spam { spam: false, to: vec![inbox] }),
             None => Err(Error::Protocol("this account has no inbox".into())),
         };
-        let undo = self.move_thread(Role::Junk, account, thread, inbox)?;
+        let undo = self.move_messages(account, |store| store.thread_in(Role::Junk, account, thread), inbox)?;
         if !undo.is_empty() {
             return Ok(undo);
         }
-        self.move_thread(Role::Inbox, account, thread, |_, to| Ok(EmailUpdate::Spam { spam: false, to }))
+        let mine = self.mine(account)?;
+        self.move_messages(account, |store| at_hand(store, account, thread, &mine), |_, to| Ok(EmailUpdate::Spam { spam: false, to }))
     }
 
-    fn move_thread(
+    fn move_messages(
         &self,
-        from: Role,
         account: i64,
-        thread: &str,
+        which: impl Fn(&Store) -> Result<Vec<InThread>>,
         change: impl Fn(&Store, Vec<String>) -> Result<EmailUpdate>,
     ) -> Result<Undo> {
         let mut store = self.store();
         let (mut updates, mut undo) = (Vec::new(), Vec::new());
-        for (id, _, mailboxes) in store.thread_in(from, account, thread)? {
+        for (id, _, mailboxes) in which(&store)? {
             let update = change(&store, mailboxes.clone())?;
             undo.push((id.clone(), match update {
                 // The server has learned from it, so tell it the opposite.
@@ -492,14 +539,16 @@ impl Engine {
         self.start_draft(from, None, |_| {})
     }
 
-    /// Starts an answer to the newest message of a conversation, or returns the one already begun.
+    /// Starts an answer to the newest message of a conversation, or returns the one already begun. An answer to
+    /// `all` then gets the people who are missing in it.
     /// `intro` writes the line above the quote from the sender and the time.
     pub fn reply(&self, account: i64, thread: &str, all: bool, intro: impl Fn(&str, i64) -> String) -> Result<Draft> {
         let begun = self.store().drafts()?.into_iter().find(|(d, _)| {
             d.draft.state == DraftState::Writing && d.source.as_ref().is_some_and(|s| s.account == account && s.thread == thread)
         });
-        if let Some((begun, _)) = begun {
-            return Ok(begun.draft);
+        let begun = begun.map(|(d, _)| d.draft);
+        if let Some(begun) = begun.as_ref().filter(|_| !all) {
+            return Ok(begun.clone());
         }
         let message = self.conversation(account, thread)?.pop();
         let message = message.ok_or_else(|| Error::Protocol("there is no message to answer".into()))?;
@@ -536,6 +585,21 @@ impl Engine {
         };
         to.retain(&mut first_time);
         cc.retain(&mut first_time);
+
+        if let Some(mut begun) = begun {
+            let there = [&begun.to, &begun.cc, &begun.bcc].map(|field| field.to_lowercase());
+            let add = |field: &mut String, people: Vec<Address>| {
+                let missing: Vec<Address> = people.into_iter().filter(|a| !there.iter().any(|f| f.contains(&a.email.to_lowercase()))).collect();
+                if !missing.is_empty() {
+                    let written = field.trim().trim_end_matches(',').to_string();
+                    *field = if written.is_empty() { join(&missing) } else { format!("{written}, {}", join(&missing)) };
+                }
+            };
+            add(&mut begun.to, to);
+            add(&mut begun.cc, cc);
+            self.save_draft(&begun)?;
+            return Ok(begun);
+        }
 
         let mut references = envelope.references;
         references.extend(envelope.message_id.iter().cloned());

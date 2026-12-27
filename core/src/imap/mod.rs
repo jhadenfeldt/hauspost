@@ -739,6 +739,8 @@ pub struct ImapBackend {
     trust: Trust,
     accounts: Vec<RemoteAccount>,
     session: Mutex<Option<Session>>,
+    /// For searching, which can take long and must not hold up the rest.
+    searching: Mutex<Option<Session>>,
     /// The person's name, as it is in mail they sent.
     name: Mutex<Option<String>>,
     /// Ids of messages that went out but are not in Sent yet.
@@ -770,6 +772,7 @@ impl ImapBackend {
             trust: Trust(certificates),
             accounts: vec![RemoteAccount { id: "mail".into(), name: address.into(), personal: true, read_only: false }],
             session: Mutex::default(),
+            searching: Mutex::default(),
             name: Mutex::default(),
             delivered: Mutex::default(),
         };
@@ -794,7 +797,11 @@ impl ImapBackend {
     /// Works on the open connection, or on a new one. An error ends it, so that nothing
     /// half-read is left for the next command.
     fn with<T>(&self, work: impl FnOnce(&mut Session) -> Result<T>) -> Result<T> {
-        let mut held = lock(&self.session);
+        self.on(&self.session, work)
+    }
+
+    fn on<T>(&self, session: &Mutex<Option<Session>>, work: impl FnOnce(&mut Session) -> Result<T>) -> Result<T> {
+        let mut held = lock(session);
         let works = |s: &mut Session| s.used.elapsed() < Duration::from_secs(30) || s.connection.is_alive();
         let mut session = match held.take().and_then(|mut s| works(&mut s).then_some(s)) {
             Some(session) => session,
@@ -927,8 +934,8 @@ impl Backend for ImapBackend {
         })
     }
 
-    fn search(&self, _: &str, words: &[String], attached: bool, skip: &[String], limit: usize) -> Result<Vec<Email>> {
-        self.with(|s| {
+    fn search(&self, _: &str, words: &[String], attached: bool, skip: &[String], limit: usize, wanted: &dyn Fn() -> bool) -> Result<Vec<Email>> {
+        self.on(&self.searching, |s| {
             // Gmail keeps everything in one folder.
             let all_mail = s.folder(Role::Archive).filter(|_| s.gmail);
             let folders = match all_mail {
@@ -938,6 +945,9 @@ impl Backend for ImapBackend {
             let look = attached && !s.gmail;
             let (mut found, mut refused, mut searched) = (Vec::new(), None, false);
             for folder in folders {
+                if !wanted() {
+                    return Ok(Vec::new());
+                }
                 let mut uids = match s.look_for(&folder, words, attached) {
                     Ok(uids) => uids,
                     Err(e @ Error::Protocol(_)) => {
@@ -969,6 +979,13 @@ impl Backend for ImapBackend {
                 emails.extend(s.read(&folder, &uids, true)?.into_iter().map(|(_, email, _)| email));
             }
             Ok(emails)
+        })
+    }
+
+    fn unwatched(&self, _: &str, ids: &[String]) -> Result<Vec<String>> {
+        self.with(|s| {
+            let watched = s.watched();
+            Ok(ids.iter().filter(|id| Id::parse(id).is_some_and(|id| !watched.contains(&id.folder))).cloned().collect())
         })
     }
 

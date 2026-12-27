@@ -166,7 +166,7 @@ pub struct Message {
     pub has_attachment: bool,
 }
 
-/// How many conversations of each account a search shows.
+/// How many conversations of each account a search shows. The app has the same number, to say so.
 const MOST_FOUND: u32 = 200;
 
 /// A conversation with mail that was searched for.
@@ -280,6 +280,14 @@ pub trait Secrets: Send + Sync {
 
 #[derive(uniffi::Object)]
 pub struct Undo(core::Undo);
+
+#[uniffi::export]
+impl Undo {
+    /// Nothing was done.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
 
 /// New mail in one conversation, to notify the user of.
 #[derive(uniffi::Record)]
@@ -644,15 +652,26 @@ impl Mail {
     }
 
     /// Conversations of every account with mail that has all these words, newest first, from what is on this device.
-    /// `found` is what `search_server` returned, for each account.
-    pub fn search(&self, words: String, attached: bool, found: HashMap<i64, Vec<String>>) -> Result<Vec<Found>> {
-        let found = self.engine.search(&words, attached, &found, MOST_FOUND)?;
+    /// `found` is what `search_server` returned, for each account. `names` is what the user calls people, by address
+    /// in lower case.
+    pub fn search(&self, words: String, attached: bool, found: HashMap<i64, Vec<String>>, names: HashMap<String, String>) -> Result<Vec<Found>> {
+        let found = self.engine.search(&words, attached, &found, &names, MOST_FOUND)?;
         Ok(found.into_iter().map(|f| Found { row: f.row.into(), seen: f.seen }).collect())
     }
 
     /// Lets the server search all mail of an account. Returns what to pass to `search`. Uses the network.
     pub fn search_server(&self, account: i64, words: String, attached: bool) -> Result<Vec<String>> {
         self.with_backend(account, |backend| self.engine.search_server(account, &words, attached, MOST_FOUND / 2, backend))
+    }
+
+    /// Lets searches on the servers end early, because the user looks for something else now.
+    pub fn stop_searching(&self) {
+        self.engine.stop_searching();
+    }
+
+    /// Whether any of a conversation is in the inbox.
+    pub fn in_inbox(&self, account: i64, thread: String) -> Result<bool> {
+        Ok(self.engine.in_inbox(account, &thread)?)
     }
 
     /// How much is stored, to understand how long things take.

@@ -183,7 +183,31 @@ class StalwartTest {
         model.until("open from search") { it.open?.loading == false }
         model.closeConversation()
         assertTrue(model.state.value.search != null)
+
+        // Mail that is not in the inbox can be deleted too, but not archived.
+        model.archive(row.account, row.thread)
+        model.until("archived again") { it.seen.isEmpty() && it.toast != null }
+        model.open(again.search!!.rows.single().row)
+        assertTrue(!model.until("open from the archive") { it.open?.loading == false }.open!!.inInbox)
+        model.delete(row.account, row.thread)
+        val deleted = model.until("deleted") { it.search?.rows?.isEmpty() == true && it.toast != null && it.open == null }.toast!!
+        model.undo(deleted)
+        model.until("found once more") { it.search?.rows?.size == 1 }
+        model.archive(row.account, row.thread) // nothing to do, so nothing to say
+        model.until("synced") { it.toast == null }
         model.closeSearch()
+
+        // Two taps start one message, and a notification closes the settings.
+        model.compose()
+        model.compose()
+        model.until("writing") { model.composing != null }
+        model.closeDraft()
+        model.until("no empty draft") { model.composing == null && it.drafts.isEmpty() }
+        model.showSettings(true)
+        model.showInboxSettings(true)
+        model.openFromNotification(row.account, row.thread)
+        model.until("opened from the settings") { it.open?.messages?.isNotEmpty() == true && !it.showSettings && !it.showInboxSettings }
+        model.closeConversation()
 
         model.removeAccount(row.account)
         model.until("removed") { it.accounts.isEmpty() }

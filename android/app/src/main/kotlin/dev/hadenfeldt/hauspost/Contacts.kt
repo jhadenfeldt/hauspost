@@ -49,6 +49,12 @@ class Contacts(val all: List<Contact> = emptyList(), private val readPhoto: (Str
         return (mine.take(5) + mail.filter { person -> found.none { it.address.equals(bareAddress(person), true) } }).take(6)
     }
 
+    /** The names in which any of these words is, by address, to find mail by what the user calls people. */
+    fun named(words: String): Map<String, String> {
+        val each = words.split(' ').filter { it.isNotBlank() }
+        return byAddress.filterValues { contact -> each.any { contact.name.contains(it, ignoreCase = true) } }.mapValues { it.value.name }
+    }
+
     companion object {
         private fun settings(context: Context) = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
 

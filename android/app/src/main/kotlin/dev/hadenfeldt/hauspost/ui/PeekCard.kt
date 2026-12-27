@@ -1,5 +1,6 @@
 package dev.hadenfeldt.hauspost.ui
 
+import androidx.compose.ui.draw.alpha
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -65,8 +66,8 @@ fun PeekCard(
         Row(Modifier.padding(4.dp)) {
             val action = Modifier.weight(1f)
             Action(Icons.Browser, R.string.open, action, onClick = onOpen)
-            onReply?.let { Action(Icons.Reply, R.string.reply, action, onClick = it) }
-            Action(Icons.Archive, R.string.archive, action, onClick = onArchive)
+            onReply?.let { Action(Icons.Reply, R.string.reply, action, enabled = peek.message?.loaded == true, onClick = it) }
+            if (peek.inInbox) Action(Icons.Archive, R.string.archive, action, onClick = onArchive)
             Action(if (peek.seen) Icons.Unread else Icons.Check, if (peek.seen) R.string.mark_unread else R.string.mark_read, action, onClick = onRead)
             peek.priority?.let {
                 Action(Icons.Move, if (it) R.string.to_other else R.string.to_priority, action, if (it) R.string.move_to_other else R.string.move_to_priority) { onPriority(!it) }
@@ -77,10 +78,10 @@ fun PeekCard(
 
 /** The word on it is short, so [says] can tell a screen reader more. */
 @Composable
-private fun Action(icon: ImageVector, text: Int, modifier: Modifier, says: Int = text, onClick: () -> Unit) {
+private fun Action(icon: ImageVector, text: Int, modifier: Modifier, says: Int = text, enabled: Boolean = true, onClick: () -> Unit) {
     val label = stringResource(says)
     Column(
-        modifier.clip(RoundedCornerShape(8.dp)).clickable(role = Role.Button, onClick = onClick).heightIn(min = 60.dp).padding(horizontal = 2.dp, vertical = 8.dp)
+        modifier.clip(RoundedCornerShape(8.dp)).clickable(enabled, role = Role.Button, onClick = onClick).alpha(if (enabled) 1f else .4f).heightIn(min = 60.dp).padding(horizontal = 2.dp, vertical = 8.dp)
             .semantics(mergeDescendants = true) { contentDescription = label },
         Arrangement.spacedBy(4.dp), Alignment.CenterHorizontally,
     ) {

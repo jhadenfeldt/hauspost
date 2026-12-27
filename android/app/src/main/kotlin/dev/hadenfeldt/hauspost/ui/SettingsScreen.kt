@@ -1,5 +1,8 @@
 package dev.hadenfeldt.hauspost.ui
 
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.listSaver
+import androidx.activity.compose.BackHandler
 import dev.hadenfeldt.hauspost.PriorityState
 import androidx.compose.material3.LinearProgressIndicator
 import android.text.format.Formatter
@@ -197,11 +200,18 @@ private val Swipe.title
 /** How one account appears in the app. */
 @Composable
 fun AccountScreen(account: Account, onBack: () -> Unit, onSave: (Account) -> Unit, onRemove: () -> Unit, canSort: Boolean = true, hasPriority: Boolean = false, refused: Boolean = false) {
-    var edited by remember(account.id) { mutableStateOf(account) }
+    // What is stored can change meanwhile, so only what the user sees here is kept.
+    val saver = listSaver<Account, Any>({ listOf(it.name, it.color.toInt(), it.inUnified, it.sorting, it.priority) }) { (name, color, inUnified, sorting, priority) ->
+        account.copy(name = name as String, color = (color as Int).toUByte(), inUnified = inUnified as Boolean, sorting = sorting as Boolean, priority = priority as Boolean)
+    }
+    var edited by rememberSaveable(account.id, stateSaver = saver) { mutableStateOf(account) }
     var removing by remember { mutableStateOf(false) }
     val save = { if (edited.name.isNotBlank()) onSave(edited.copy(name = edited.name.trim())) }
+    // Like everywhere in the settings, changes stay. An empty name is no name.
+    val leave = { if (edited == account) onBack() else onSave(edited.copy(name = edited.name.trim().ifEmpty { account.name })) }
+    BackHandler(onBack = leave)
     Column(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
-        TopBar(R.string.account, onBack)
+        TopBar(R.string.account, leave)
         Column(
             Modifier.widthIn(max = 520.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 22.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp),

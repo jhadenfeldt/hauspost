@@ -507,7 +507,7 @@ fn searches_every_folder() {
     person.receive("trash", 3, &plain("three", ""));
     let find = |words: &str, attached| {
         let ids = engine.search_server(a, words, attached, 50, &alice).unwrap();
-        let found = engine.search(words, attached, &std::collections::HashMap::from([(a, ids)]), 50).unwrap();
+        let found = engine.search(words, attached, &std::collections::HashMap::from([(a, ids)]), &Default::default(), 50).unwrap();
         found.into_iter().map(|f| f.row.subject).collect::<Vec<_>>()
     };
     let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
@@ -518,4 +518,51 @@ fn searches_every_folder() {
     assert_eq!(find("spare tin", false), ["one"]); // not what was deleted
     assert_eq!(find("", true), ["two"]);
     assert!(find("spare köln", false).is_empty());
+}
+
+#[test]
+#[ignore = "needs dev/stalwart.sh up"]
+fn mail_in_other_folders_follows_the_server() {
+    let person = Person::start_empty("bob");
+    let old: Vec<_> = person.mailboxes().iter().filter(|m| m["name"] == "Projects").map(|m| m["id"].clone()).collect();
+    for id in old {
+        jmap("bob", json!([["Mailbox/set", { "accountId": person.remote, "destroy": [id] }, "0"]]));
+    }
+    let got = jmap("bob", json!([["Mailbox/set", { "accountId": person.remote, "create": { "p": { "name": "Projects" } } }, "0"]]));
+    let id = got[0][1]["created"]["p"]["id"].as_str().unwrap().to_string();
+    person.boxes.lock().unwrap().push(json!({ "role": "projects", "id": id }));
+    // Some apps send files this way.
+    person.receive("projects", 1, "From: Nora <nora@example.net>\nSubject: filed\nMessage-ID: <1@x>\nMIME-Version: 1.0\nContent-Type: multipart/mixed; boundary=b\n\n--b\nContent-Type: text/plain\n\nhello\n--b\nContent-Type: application/pdf; name=a.pdf\nContent-Disposition: inline; filename=a.pdf\nContent-Transfer-Encoding: base64\n\nAAAA\n--b--\n");
+    let bob = sign_in("bob");
+    let engine = Engine::in_memory().unwrap();
+    let a = add(&engine, &bob);
+    sync_all(&engine, a, &bob);
+    let find = || {
+        engine.search_server(a, "filed", true, 50, &bob).unwrap();
+        engine.search("filed", true, &Default::default(), &Default::default(), 50).unwrap()
+    };
+    let until = |what: &str, done: &dyn Fn() -> bool| {
+        assert!((0..80).any(|_| done() || { std::thread::sleep(Duration::from_millis(250)); false }), "{what}");
+    };
+    until("found", &|| find().len() == 1);
+    assert!(!find()[0].seen);
+    let all = jmap("bob", json!([["Email/query", { "accountId": person.remote }, "0"]]));
+    let mail = all[0][1]["ids"][0].as_str().unwrap().to_string();
+    let set = |change: serde_json::Value| jmap("bob", json!([["Email/set", { "accountId": person.remote, "update": { &mail: change } }, "0"]]));
+    set(json!({ "keywords/$seen": true }));
+    until("read elsewhere", &|| find()[0].seen);
+
+    let thread = find()[0].row.thread.clone();
+    set(json!({ "mailboxIds": { person.mailbox("inbox"): true } }));
+    until("moved elsewhere", &|| {
+        sync_all(&engine, a, &bob);
+        engine.load_conversation(a, &thread, &bob).unwrap();
+        engine.in_inbox(a, &thread).unwrap()
+    });
+    assert_eq!(engine.conversation(a, &thread).unwrap().len(), 1);
+    // A search that is no longer wanted ends at once.
+    let gone = bob.search("mail", &["filed".into()], false, &[], 50, &|| false).unwrap();
+    assert!(gone.is_empty());
+    person.destroy(json!({}));
+    jmap("bob", json!([["Mailbox/set", { "accountId": person.remote, "destroy": [id] }, "0"]]));
 }

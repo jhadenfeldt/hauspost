@@ -52,8 +52,7 @@ fn part(item: &Item, section: String) -> Part {
     let disposition = disposition.list().first().map(|d| d.text().to_ascii_lowercase()).unwrap_or_default();
     let attached = match disposition.as_str() {
         "attachment" => true,
-        "inline" => false,
-        // A picture that the text shows has an id.
+        // A picture that the text shows has an id. Some apps send every file as `inline`.
         _ => !kind.starts_with("text/") && *field(3) == Item::Nil,
     };
     let charset = field(2).get("CHARSET").map(Item::text).unwrap_or_default();

@@ -45,6 +45,10 @@
     <string name="search_nothing">Nothing found</string>
     <string name="searching">Searching the server…</string>
     <string name="search_failed">%1$s could not be searched on the server. This is what is on the phone.</string>
+    <plurals name="search_found_newest">
+        <item quantity="one">The newest conversation</item>
+        <item quantity="other">The newest %d conversations</item>
+    </plurals>
     <plurals name="search_found">
         <item quantity="one">%1$d conversation</item>
         <item quantity="other">%1$d conversations</item>
@@ -69,6 +73,10 @@
     <string name="message">Message</string>
     <string name="remove_quote">Remove quote</string>
     <string name="sending_from">Sending from %1$s</string>
+    <string name="action_failed">That did not work</string>
+    <string name="mail_gone">This mail is no longer on the server</string>
+    <string name="newest_only">Only the newest %1$d are shown</string>
+    <string name="unread">Unread</string>
     <string name="already_sent">Already sent</string>
     <string name="error_address">“%1$s” is not an email address.</string>
     <string name="error_recipient">Enter at least one recipient.</string>
@@ -214,7 +222,7 @@
     <string name="priority_remove_title">Turn off Priority?</string>
     <string name="priority_remove_text">New mail is in one list again. The model and what it learned from you are deleted from this phone.</string>
     <string name="account_priority">Priority and Other</string>
-    <string name="account_priority_text">When off, all mail of this account is in Priority</string>
+    <string name="account_priority_text">When off, its mail is in Priority, except Updates and Promotions</string>
     <string name="only_priority">Only for Priority</string>
     <string name="only_priority_text">No notifications for mail in Other</string>
     <string name="preview">Preview</string>
@@ -256,8 +264,9 @@
     <string name="error_insecure">This server has no encrypted connection, so your password would be readable on the way. It cannot be used.</string>
     <string name="error_offline">Could not reach the server. Check your connection and try again.</string>
     <string name="error_other">Something went wrong: %1$s</string>
+    <string name="status_offline_some">%1$s cannot be reached. Showing saved mail.</string>
     <string name="status_offline">Offline. Showing saved mail.</string>
     <string name="status_auth">%1$s: sign-in was refused</string>
-    <string name="refused_text">Sign-in was refused, so no new mail arrives. If the password has changed, remove the account and add it again.</string>
+    <string name="refused_text">Sign-in was refused, so no new mail arrives. If the password has changed, add the account again with the new one. Its mail and drafts stay.</string>
     <string name="status_other">%1$s could not be updated: %2$s</string>
 </resources>

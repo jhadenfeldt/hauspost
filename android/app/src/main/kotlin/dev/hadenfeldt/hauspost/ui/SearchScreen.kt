@@ -1,5 +1,9 @@
 package dev.hadenfeldt.hauspost.ui
 
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -53,6 +57,8 @@ fun SearchScreen(
     text: String,
     onSearch: (text: String, attached: Boolean) -> Unit, onAccount: (Long?) -> Unit, onBack: () -> Unit,
     onOpen: (InboxRow) -> Unit, onPeek: (InboxRow, Boolean) -> Unit,
+    /** Asks the servers again that did not answer. */
+    onAgain: () -> Unit = {}, list: LazyListState = rememberLazyListState(),
 ) {
     val palette = LocalPalette.current
     val accounts = state.accounts.associateBy { it.id }
@@ -73,7 +79,7 @@ fun SearchScreen(
                     BasicTextField(
                         text, { onSearch(it, search.attached) }, Modifier.fillMaxWidth().focusRequester(field).semantics { contentDescription = label },
                         textStyle = LocalTextStyle.current.copy(color = palette.ink), singleLine = true, cursorBrush = SolidColor(palette.accent),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions { focus.clearFocus() },
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions { focus.clearFocus(); onAgain() },
                     )
                 }
                 if (text.isNotEmpty()) IconButton(Icons.Close, stringResource(R.string.search_clear)) { onSearch("", search.attached); field.requestFocus() }
@@ -95,23 +101,24 @@ fun SearchScreen(
         }
         val shown = search.shown
         if (search.asked) {
-            val found = pluralStringResource(R.plurals.search_found, shown.size, shown.size)
-            Section(
+            val found = pluralStringResource(if (search.more) R.plurals.search_found_newest else R.plurals.search_found, shown.size, shown.size)
+            Box(Modifier.semantics { liveRegion = LiveRegionMode.Polite }) { Section(
                 when {
                     search.busy && shown.isEmpty() -> stringResource(R.string.searching)
                     search.busy -> "$found · ${stringResource(R.string.searching)}"
                     shown.isEmpty() -> stringResource(R.string.search_nothing)
                     else -> found
                 },
-            )
+            ) }
             val failed = state.accounts.filter { it.id in search.failed && (search.account == null || it.id == search.account) }
-            if (failed.isNotEmpty()) Text(
-                stringResource(R.string.search_failed, failed.joinToString { it.name }), Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp), palette.faint, fontSize = 13.sp,
-            )
+            if (failed.isNotEmpty()) Row(Modifier.padding(start = 16.dp, end = 4.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(stringResource(R.string.search_failed, failed.joinToString { it.name }), Modifier.weight(1f), palette.faint, fontSize = 13.sp)
+                if (!search.busy) SmallButton(R.string.try_again, onAgain)
+            }
         } else {
             Text(stringResource(R.string.search_hint), Modifier.padding(16.dp), palette.faint)
         }
-        if (search.asked) LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 24.dp)) {
+        if (search.asked) LazyColumn(Modifier.weight(1f), list, contentPadding = PaddingValues(bottom = 24.dp)) {
             items(shown, key = { "${it.row.account} ${it.row.thread}" }) { found ->
                 val account = accounts[found.row.account] ?: return@items
                 NewRow(found.row, account, showAccount = search.account == null && accounts.size > 1, { onPeek(found.row, found.seen) }, found.seen) { onOpen(found.row) }

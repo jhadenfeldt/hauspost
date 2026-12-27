@@ -460,7 +460,7 @@ fn searches_all_mail_at_once() {
     gmail.receive(SPAM, &[], 3, 3, raw("Fake invoice", ""));
     let find = |words: &str| {
         let ids = engine.search_server(account, words, false, 50, &backend).unwrap();
-        let found = engine.search(words, false, &std::collections::HashMap::from([(account, ids)]), 50).unwrap();
+        let found = engine.search(words, false, &std::collections::HashMap::from([(account, ids)]), &Default::default(), 50).unwrap();
         found.into_iter().map(|f| f.row.subject).collect::<Vec<_>>()
     };
     assert_eq!(find("Invoice"), ["Old invoice", "Invoice"]);

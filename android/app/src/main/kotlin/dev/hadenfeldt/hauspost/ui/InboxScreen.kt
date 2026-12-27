@@ -1,5 +1,9 @@
 package dev.hadenfeldt.hauspost.ui
 
+import dev.hadenfeldt.hauspost.MOST_NEW
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.animation.core.animate
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -105,6 +109,7 @@ fun InboxScreen(
     /** Shows a preview. Also says whether the conversation has been read. */
     onPeek: (InboxRow, Boolean) -> Unit = { _, _ -> },
     onSearch: () -> Unit = {},
+    list: LazyListState = rememberLazyListState(),
 ) {
     val palette = LocalPalette.current
     val accounts = state.accounts.associateBy { it.id }
@@ -126,7 +131,7 @@ fun InboxScreen(
             Problems(state, onAccount)
             PullToRefreshBox(state.refreshing, onRefresh, Modifier.weight(1f)) {
                 val bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-                LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = bottom + 88.dp)) {
+                LazyColumn(Modifier.fillMaxSize(), list, PaddingValues(bottom = bottom + 88.dp)) {
                     if (state.halves != null && state.priority.sorting) item("sorting") {
                         Text(stringResource(R.string.sorting_mail), Modifier.padding(horizontal = 16.dp, vertical = 8.dp), palette.faint, fontSize = 13.sp)
                     }
@@ -154,6 +159,9 @@ fun InboxScreen(
                                 NewRow(row, account, showAccount = state.tabs.size != 1 && accounts.size > 1, { onPeek(row, false) }) { onOpen(row) }
                             }
                         }
+                    }
+                    if (state.page.size >= MOST_NEW) item("older") {
+                        Text(stringResource(R.string.newest_only, MOST_NEW), Modifier.padding(horizontal = 16.dp, vertical = 12.dp), palette.faint, fontSize = 13.sp)
                     }
                     if (state.groups.isNotEmpty()) item("groups") { Groups(state.groups, onGroup) }
                     if (state.pageSeen.isNotEmpty()) {
@@ -214,21 +222,21 @@ private fun GroupLine(group: Category, count: Int, onOpen: () -> Unit) = Row(
 fun GroupScreen(
     state: UiState, group: Category, onBack: () -> Unit,
     onOpen: (InboxRow) -> Unit, onSwipe: (InboxRow, Swipe, Boolean) -> Unit, onAllSeen: () -> Unit, onArchiveAll: () -> Unit,
-    onPeek: (InboxRow, Boolean) -> Unit = { _, _ -> },
+    onPeek: (InboxRow, Boolean) -> Unit = { _, _ -> }, list: LazyListState = rememberLazyListState(),
 ) {
     val accounts = state.accounts.associateBy { it.id }
     Column(Modifier.fillMaxSize().systemBarsPadding()) {
         TopBar(group.title, onBack)
         Problems(state)
         if (state.grouped.isEmpty()) {
-            Text(stringResource(R.string.nothing_new), Modifier.padding(16.dp), LocalPalette.current.faint)
+            Text(stringResource(if (state.loadingList) R.string.loading_message else R.string.nothing_new), Modifier.padding(16.dp), LocalPalette.current.faint)
         } else {
             Section(stringResource(R.string.section_new)) {
                 SmallButton(R.string.mark_all_read, onAllSeen)
                 SmallButton(R.string.archive_all, onArchiveAll)
             }
         }
-        LazyColumn(contentPadding = PaddingValues(bottom = 72.dp)) { // room for the message about what was done
+        LazyColumn(state = list, contentPadding = PaddingValues(bottom = 72.dp)) { // room for the message about what was done
             items(state.grouped, key = { "${it.account} ${it.thread}" }) { row ->
                 val account = accounts[row.account] ?: return@items
                 Swipeable(state.swipes, seen = false, onSwipe = { onSwipe(row, it, false) }, Modifier.animateItem()) {
@@ -240,7 +248,7 @@ fun GroupScreen(
 }
 
 @Composable
-private fun SmallButton(text: Int, onClick: () -> Unit) = TextButton(onClick) {
+internal fun SmallButton(text: Int, onClick: () -> Unit) = TextButton(onClick) {
     Text(stringResource(text), color = LocalPalette.current.accent, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
 }
 
@@ -306,9 +314,10 @@ private fun Problems(state: UiState, onAccount: ((Long) -> Unit)? = null) {
             else -> Notice(stringResource(R.string.status_other, account.name, problem.words))
         }
     }
-    if (faults.isEmpty() && state.problems.isNotEmpty()) {
+    val offline = state.accounts.filter { state.problems[it.id] is MailException.Offline }
+    if (offline.isNotEmpty()) {
         Text(
-            stringResource(R.string.status_offline), Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+            if (offline.size == state.accounts.size) stringResource(R.string.status_offline) else stringResource(R.string.status_offline_some, offline.joinToString { it.name }), Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
             LocalPalette.current.faint, fontSize = 13.sp,
         )
     }
@@ -337,11 +346,14 @@ internal fun Section(title: String, action: @Composable () -> Unit = {}) =
         action()
     }
 
+/** [seen] is for lists where read and unread are mixed. */
 @Composable
-internal fun NewRow(row: InboxRow, account: Account, showAccount: Boolean, onPeek: (() -> Unit)? = null, seen: Boolean = false, onOpen: () -> Unit) {
+internal fun NewRow(row: InboxRow, account: Account, showAccount: Boolean, onPeek: (() -> Unit)? = null, seen: Boolean? = null, onOpen: () -> Unit) {
     val palette = LocalPalette.current
+    val unread = stringResource(R.string.unread)
     Row(
-        Modifier.fillMaxWidth().background(palette.background).opens(onPeek, onOpen).height(IntrinsicSize.Min).padding(horizontal = 16.dp, vertical = 11.dp),
+        Modifier.fillMaxWidth().background(palette.background).semantics { if (seen == false) stateDescription = unread }.opens(onPeek, onOpen)
+            .height(IntrinsicSize.Min).padding(horizontal = 16.dp, vertical = 11.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         val sender = knownName(row.sender, row.address, row.possibleSpam)
@@ -350,14 +362,14 @@ internal fun NewRow(row: InboxRow, account: Account, showAccount: Boolean, onPee
         Column(Modifier.weight(1f), Arrangement.spacedBy(1.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Row(Modifier.weight(1f), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-                    Text(sender, Modifier.weight(1f, fill = false), fontSize = 16.sp, fontWeight = if (seen) FontWeight.Normal else Strong, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(sender, Modifier.weight(1f, fill = false), fontSize = 16.sp, fontWeight = if (seen == true) FontWeight.Normal else Strong, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (row.messages > 1u) Small("${row.messages}")
                 }
                 if (row.hasAttachment) Clip()
                 if (showAccount) Small(account.name)
                 Small(shortTime(LocalContext.current, row.receivedAt))
             }
-            Line(row.subject.ifEmpty { stringResource(R.string.no_subject) }, faint = seen)
+            Line(row.subject.ifEmpty { stringResource(R.string.no_subject) }, faint = seen == true)
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (row.possibleSpam) {
                     Glyph(Icons.Spam, null, Modifier.size(16.dp))
@@ -370,7 +382,7 @@ internal fun NewRow(row: InboxRow, account: Account, showAccount: Boolean, onPee
 }
 
 @Composable
-fun SpamScreen(state: UiState, spam: List<InboxRow>, onBack: () -> Unit, onOpen: (InboxRow) -> Unit) {
+fun SpamScreen(state: UiState, spam: List<InboxRow>, onBack: () -> Unit, onOpen: (InboxRow) -> Unit, list: LazyListState = rememberLazyListState()) {
     val accounts = state.accounts.associateBy { it.id }
     Column(Modifier.fillMaxSize().systemBarsPadding()) {
         Row(Modifier.padding(start = 6.dp, top = 8.dp, end = 6.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -378,8 +390,8 @@ fun SpamScreen(state: UiState, spam: List<InboxRow>, onBack: () -> Unit, onOpen:
             Text(stringResource(R.string.spam), Modifier.semantics { heading() }, fontSize = 20.sp, fontWeight = Strong)
         }
         Problems(state)
-        if (spam.isEmpty()) Text(stringResource(R.string.no_spam), Modifier.padding(16.dp), LocalPalette.current.faint)
-        LazyColumn {
+        if (spam.isEmpty()) Text(stringResource(if (state.loadingList) R.string.loading_message else R.string.no_spam), Modifier.padding(16.dp), LocalPalette.current.faint)
+        LazyColumn(state = list) {
             items(spam, key = { "${it.account} ${it.thread}" }) { row ->
                 // Every row here is spam, so there is no need to say it on each.
                 accounts[row.account]?.let { SeenRow(row.copy(possibleSpam = false), it, suspicious = true) { onOpen(row) } }

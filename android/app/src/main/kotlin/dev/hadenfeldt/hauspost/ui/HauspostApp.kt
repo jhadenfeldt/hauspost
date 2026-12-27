@@ -1,5 +1,6 @@
 package dev.hadenfeldt.hauspost.ui
 
+import androidx.compose.runtime.SideEffect
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Intent
@@ -75,6 +76,7 @@ import uniffi.hauspost.MailException
 fun HauspostApp(model: MailViewModel) {
     val state by model.state.collectAsStateWithLifecycle()
     val useContacts = askForContacts(model::useContacts)
+    val places = rememberPlaces()
     HauspostTheme {
         CompositionLocalProvider(LocalContacts provides state.contacts) { Box(Modifier.fillMaxSize().background(LocalPalette.current.background)) {
             val adding = state.adding
@@ -83,6 +85,12 @@ fun HauspostApp(model: MailViewModel) {
             val spam = state.spam
             val group = state.group
             val search = state.search
+            // Opened anew, these start at the top.
+            SideEffect {
+                if (search == null) places.forget("search")
+                if (group == null) places.forget("group")
+                if (spam == null) places.forget("spam")
+            }
             when {
                 !state.ready -> Unit
                 adding != null || state.accounts.isEmpty() -> {
@@ -116,15 +124,17 @@ fun HauspostApp(model: MailViewModel) {
                 }
                 search != null -> {
                     BackHandler(onBack = model::closeSearch)
-                    SearchScreen(state, search, model.searchText, model::search, model::searchIn, onBack = model::closeSearch, model::open, model::peek)
+                    SearchScreen(
+                        state, search, model.searchText, model::search, model::searchIn, onBack = model::closeSearch, model::open, model::peek,
+                        onAgain = model::searchAgain, places.at("search", "${search.words} ${search.attached} ${search.account}"),
+                    )
                 }
                 spam != null -> {
                     BackHandler(onBack = model::closeSpam)
-                    SpamScreen(state, spam, onBack = model::closeSpam, model::open)
+                    SpamScreen(state, spam, onBack = model::closeSpam, model::open, places.at("spam"))
                 }
                 state.accounts.any { it.id == state.editing } -> {
                     val account = state.accounts.first { it.id == state.editing }
-                    BackHandler { model.editAccount(null) }
                     AccountScreen(account, onBack = { model.editAccount(null) }, model::saveAccount, onRemove = { model.removeAccount(account.id) }, canSort = state.categories.isNotEmpty(), hasPriority = state.priority.ready, refused = state.problems[account.id] is MailException.AuthFailed)
                 }
                 state.delivery != null -> {
@@ -156,12 +166,12 @@ fun HauspostApp(model: MailViewModel) {
                     BackHandler { model.showGroup(null) }
                     GroupScreen(
                         state, group, onBack = { model.showGroup(null) }, model::open, model::swipe,
-                        onAllSeen = model::markGroupSeen, onArchiveAll = model::archiveGroup, onPeek = model::peek,
+                        onAllSeen = model::markGroupSeen, onArchiveAll = model::archiveGroup, onPeek = model::peek, places.at("group"),
                     )
                 }
                 else -> {
                     AskOnce()
-                    Home(state, model)
+                    Home(state, model, places)
                 }
             }
             state.peek?.takeIf { open == null && composing == null }?.let { peek ->
@@ -248,7 +258,7 @@ private fun Notifications(state: UiState, model: MailViewModel) {
 }
 
 @Composable
-private fun Home(state: UiState, model: MailViewModel) {
+private fun Home(state: UiState, model: MailViewModel, places: Places) {
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     BackHandler(drawer.isOpen) { scope.launch { drawer.close() } }
@@ -274,6 +284,7 @@ private fun Home(state: UiState, model: MailViewModel) {
             onOpen = model::open, onSwipe = model::swipe, onAllSeen = model::markAllSeen, onGroup = model::showGroup,
             onCompose = model::compose, onDrafts = { model.showDrafts(true) }, onAccount = model::editAccount, onToggle = model::toggleTab,
             onOther = model::showOther, onPeek = model::peek, onSearch = model::showSearch,
+            list = places.at("inbox", "${state.tabs.sorted()}", if (state.halves != null && state.other) "other" else ""),
         )
     }
 }
@@ -352,9 +363,10 @@ fun ToastBar(toast: Toast, onUndo: () -> Unit, onGone: () -> Unit, modifier: Mod
             is Toast.Sending -> stringResource(R.string.sending_from, toast.account)
             is Toast.Sorted -> stringResource(if (toast.priority) R.string.moved_to_priority else R.string.moved_to_other)
             is Toast.AlreadySent -> stringResource(R.string.already_sent)
+            is Toast.Note -> stringResource(toast.text)
         }
         Text(text, Modifier.weight(1f).padding(vertical = 14.dp), color = palette.background)
-        if (toast !is Toast.AlreadySent) TextButton(onUndo) { Text(stringResource(R.string.undo), color = palette.background, fontWeight = FontWeight.Bold) }
+        if (toast !is Toast.AlreadySent && toast !is Toast.Note) TextButton(onUndo) { Text(stringResource(R.string.undo), color = palette.background, fontWeight = FontWeight.Bold) }
     }
 }
 

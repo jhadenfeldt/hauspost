@@ -457,7 +457,7 @@ fn searches_mail_that_is_not_on_the_phone() {
         let start = std::time::Instant::now();
         let ids = engine.search_server(b, words, attached, 50, &bob).unwrap();
         println!("server: {:?}", start.elapsed());
-        let found = engine.search(words, attached, &std::collections::HashMap::from([(b, ids)]), 50).unwrap();
+        let found = engine.search(words, attached, &std::collections::HashMap::from([(b, ids)]), &Default::default(), 50).unwrap();
         found.into_iter().map(|f| f.row.subject).collect::<Vec<_>>()
     };
     let end = std::time::Instant::now() + std::time::Duration::from_secs(20);

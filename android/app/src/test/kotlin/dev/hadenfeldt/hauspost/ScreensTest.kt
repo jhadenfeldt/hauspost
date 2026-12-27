@@ -1,5 +1,16 @@
 package dev.hadenfeldt.hauspost
 
+import dev.hadenfeldt.hauspost.ui.Places
+import androidx.compose.ui.test.performTextClearance
+import androidx.compose.ui.test.isToggleable
+import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onLast
+import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasStateDescription
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.runtime.saveable.SaverScope
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -527,6 +538,71 @@ class ScreensTest {
     }
 
     @Test fun refusedAccountPage() = show("account-refused") { AccountScreen(studio, {}, {}, {}, refused = true) }
+
+    @Test fun aReplyWaitsForTheText() {
+        val did = mutableListOf<Boolean>()
+        val waiting = conversation.copy(messages = conversation.messages.map { it.copy(loaded = false) }, inInbox = false)
+        compose.setContent { HauspostTheme { ConversationScreen(waiting, home, {}, { did += it }, {}, {}, {}, {}, {}) } }
+        compose.onNodeWithText("Reply").assertIsNotEnabled()
+        compose.onNodeWithContentDescription("Archive").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Delete").assertExists()
+        assertEquals(emptyList<Boolean>(), did)
+    }
+
+    @Test fun aMailStaysOpenWhenAnAnswerArrives() {
+        val first = conversation.messages.last().copy(id = "a", html = null, text = "The first text")
+        var open by mutableStateOf(conversation.copy(messages = listOf(first), loading = false))
+        compose.setContent { HauspostTheme { ConversationScreen(open, home, {}, {}, {}, {}, {}, {}, {}) } }
+        compose.onNodeWithText("The first text").assertExists()
+        open = open.copy(messages = listOf(first.copy(id = "0", text = "An older text"), first, first.copy(id = "b", text = "The answer")))
+        compose.onNodeWithText("The first text").assertExists()
+        compose.onNodeWithText("The answer").assertExists()
+        compose.onNodeWithText("An older text").assertDoesNotExist()
+        open = open.copy(messages = emptyList())
+        compose.onNodeWithText("This mail is no longer on the server").assertExists()
+    }
+
+    @Test fun listsKeepTheirPlace() {
+        val rows = (1..100).map { inbox.new.first().copy(thread = "$it", subject = "Subject $it") }
+        val places = Places()
+        var shown by mutableStateOf("a")
+        compose.setContent {
+            HauspostTheme { if (shown != "mail") SearchScreen(inbox, Search("x", rows = rows.map { Found(it, true) }), "x", { _, _ -> }, {}, {}, {}, { _, _ -> }, list = places.at("search", shown)) }
+        }
+        compose.onAllNodes(hasScrollToIndexAction()).onLast().performScrollToIndex(50)
+        compose.onNodeWithText("Subject 51").assertExists()
+        shown = "mail"
+        compose.onNodeWithText("Subject 51").assertDoesNotExist()
+        shown = "a"
+        compose.onNodeWithText("Subject 51").assertExists()
+        shown = "b" // other words
+        compose.onNodeWithText("Subject 1").assertExists()
+        with(Places.Saver) { SaverScope { true }.save(places) }.let { saved -> assertEquals(0, Places.Saver.restore(saved!!)!!.at("search", "b").firstVisibleItemIndex) }
+    }
+
+    @Test fun searchSaysWhatIsMissing() {
+        var asked = 0
+        val rows = (1..200).map { Found(inbox.new.first().copy(thread = "$it"), it > 1) }
+        compose.setContent {
+            HauspostTheme { SearchScreen(inbox, Search("x", rows = rows, failed = setOf(home.id)), "x", { _, _ -> }, {}, {}, {}, { _, _ -> }, onAgain = { asked++ }) }
+        }
+        compose.onNodeWithText("The newest 200 conversations").assertExists()
+        compose.onAllNodes(hasStateDescription("Unread")).assertCountEquals(1)
+        compose.onNodeWithText("Try again").performClick()
+        assertEquals(1, asked)
+    }
+
+    @Test fun accountChangesStayOnBack() {
+        var saved: Account? = null
+        var left = false
+        compose.setContent { HauspostTheme { AccountScreen(studio, { left = true }, { saved = it }, {}) } }
+        compose.onNodeWithContentDescription("Back").performClick()
+        assertTrue(left && saved == null)
+        compose.onNodeWithText(studio.name).performTextClearance()
+        compose.onAllNodes(isToggleable()).onFirst().performClick()
+        compose.onNodeWithContentDescription("Back").performClick()
+        assertEquals(studio.copy(inUnified = !studio.inUnified), saved)
+    }
 
     @Test fun replying() {
         val did = mutableListOf<Boolean>()

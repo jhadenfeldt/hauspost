@@ -763,8 +763,12 @@ impl Store {
         Ok(tx.commit()?)
     }
 
-    pub fn save_conversation(&mut self, account: i64, messages: &[(Email, Body)]) -> Result<()> {
+    /// Messages in `gone` are no longer on the server.
+    pub fn save_conversation(&mut self, account: i64, messages: &[(Email, Body)], gone: &[String]) -> Result<()> {
         let tx = self.0.transaction()?;
+        for id in gone {
+            tx.execute("DELETE FROM email WHERE account = ? AND id = ?", params![account, id])?;
+        }
         for (email, body) in messages {
             save_emails(&tx, account, std::slice::from_ref(email))?;
             tx.execute(
@@ -878,7 +882,7 @@ impl Store {
         Ok(tx.commit()?)
     }
 
-    /// Messages of a conversation that are in one mailbox: id, seen, and all their mailboxes.
+    /// What is new in a conversation, wherever it is.
     pub fn unread_in(&self, account: i64, thread: &str) -> Result<Vec<String>> {
         let mut q = self.0.prepare_cached(&format!(
             "SELECT e.id FROM email e INDEXED BY email_thread WHERE e.account = ? AND e.thread = ? AND e.seen = 0 AND NOT {HIDDEN}"
@@ -888,12 +892,12 @@ impl Store {
     }
 
     /// Goes through all mail, at most `limit` conversations of each account. The words are in lower case.
-    /// Mail in `found` fits whatever it says.
-    pub fn search(&self, words: &[String], attached: bool, found: &HashMap<i64, Vec<String>>, limit: u32) -> Result<Vec<Found>> {
+    /// Mail in `found` fits whatever it says. `names` is what the user calls people, by address in lower case.
+    pub fn search(&self, words: &[String], attached: bool, found: &HashMap<i64, Vec<String>>, names: &HashMap<String, String>, limit: u32) -> Result<Vec<Found>> {
         let mut mail = self.0.prepare_cached(
-            "SELECT e.id, e.thread, e.from_name, e.from_address, e.subject, e.preview, b.text, e.received_at
+            "SELECT e.id, e.thread, e.from_name, e.from_address, e.subject, e.preview, b.text, e.received_at, e.has_attachment
              FROM email e INDEXED BY email_time LEFT JOIN body b ON b.account = e.account AND b.email = e.id
-             WHERE e.account = ?1 AND (NOT ?2 OR e.has_attachment) ORDER BY e.received_at DESC, e.id",
+             WHERE e.account = ? ORDER BY e.received_at DESC, e.id",
         )?;
         let mut hidden = self.0.prepare_cached(&format!("SELECT {HIDDEN} FROM email e WHERE e.account = ? AND e.id = ?"))?;
         let mut thread = self.0.prepare_cached(&format!(
@@ -904,11 +908,16 @@ impl Store {
         for account in self.accounts()?.into_iter().map(|a| a.id) {
             let found: HashSet<&str> = found.get(&account).into_iter().flatten().map(String::as_str).collect();
             let mut threads = HashSet::new();
-            let mut rows = mail.query(params![account, attached])?;
+            let mut rows = mail.query([account])?;
             while let Some(r) = rows.next()? {
                 let text = |n: usize| r.get_ref(n).ok().and_then(|v| v.as_str().ok()).unwrap_or_default();
+                let has_attachment: bool = r.get(8)?;
                 let fits = || {
-                    let texts: Vec<String> = (2..7).map(|n| text(n).to_lowercase()).collect();
+                    if attached && !has_attachment {
+                        return false;
+                    }
+                    let mut texts: Vec<String> = (2..7).map(|n| text(n).to_lowercase()).collect();
+                    texts.extend(names.get(&texts[1]).map(|name| name.to_lowercase()));
                     words.iter().all(|w| texts.iter().any(|t| t.contains(w)))
                 };
                 if threads.contains(text(1)) || !(found.contains(text(0)) || fits()) || hidden.query_row(params![account, text(0)], |r| r.get(0))? {
@@ -943,11 +952,11 @@ impl Store {
         Ok(all)
     }
 
-    /// Stores mail that is not here yet, and leaves the rest as it is.
-    pub fn add_emails(&mut self, account: i64, emails: &[Email]) -> Result<()> {
+    /// Stores mail that is not here yet or that is in `update`, and leaves the rest as it is.
+    pub fn add_emails(&mut self, account: i64, emails: &[Email], update: &[String]) -> Result<()> {
         let tx = self.0.transaction()?;
         for e in emails {
-            let known = tx.prepare_cached("SELECT 1 FROM email WHERE account = ? AND id = ?")?.exists(params![account, e.id])?;
+            let known = !update.contains(&e.id) && tx.prepare_cached("SELECT 1 FROM email WHERE account = ? AND id = ?")?.exists(params![account, e.id])?;
             if !known {
                 save_emails(&tx, account, std::slice::from_ref(e))?;
             }
@@ -955,7 +964,8 @@ impl Store {
         Ok(tx.commit()?)
     }
 
-    pub fn thread_in(&self, role: Role, account: i64, thread: &str) -> Result<Vec<(String, bool, Vec<String>)>> {
+    /// Messages of a conversation that are in one mailbox.
+    pub fn thread_in(&self, role: Role, account: i64, thread: &str) -> Result<Vec<InThread>> {
         let mut q = self.0.prepare_cached(
             // Left to choose, SQLite goes through the whole mailbox each time.
             "SELECT e.id, e.seen FROM email e INDEXED BY email_thread
@@ -973,6 +983,17 @@ impl Store {
                 Ok((id, seen, mailboxes))
             })
             .collect()
+    }
+
+    /// Every message that a conversation shows, wherever it is, except those from the addresses in `without`.
+    pub fn thread_shown(&self, account: i64, thread: &str, without: &[String]) -> Result<Vec<InThread>> {
+        let mut q = self.0.prepare_cached(&format!(
+            "SELECT e.id, e.seen, (SELECT json_group_array(mailbox) FROM email_mailbox WHERE account = e.account AND email = e.id)
+             FROM email e INDEXED BY email_thread WHERE e.account = ? AND e.thread = ? AND NOT {HIDDEN}
+                 AND lower(e.from_address) NOT IN (SELECT lower(value) FROM json_each(?))"
+        ))?;
+        let rows = q.query_map(params![account, thread, json(&without)], |r| Ok((r.get(0)?, r.get(1)?, from_json(r, 2)?.unwrap_or_default())))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Conversations in the inboxes of these accounts, or in the unified inbox when there are none.
@@ -1212,6 +1233,9 @@ pub struct Found {
     pub seen: bool,
 }
 
+/// A message of a conversation: id, seen, and all its mailboxes.
+pub type InThread = (String, bool, Vec<String>);
+
 /// True for the message `e` when no conversation shows it.
 const HIDDEN: &str = "EXISTS (SELECT 1 FROM email_mailbox em CROSS JOIN mailbox m ON m.account = em.account AND m.id = em.mailbox
     WHERE em.account = e.account AND em.email = e.id AND m.role IN ('junk', 'trash', 'drafts'))";
@@ -1399,7 +1423,7 @@ fn save_emails(db: &Connection, account: i64, emails: &[Email]) -> Result<()> {
         "INSERT INTO email (account, id, thread, from_name, from_address, subject, preview,
             received_at, seen, flagged, has_attachment, possible_spam, category) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT DO UPDATE SET thread = excluded.thread, seen = excluded.seen, flagged = excluded.flagged,
-             possible_spam = excluded.possible_spam, category = excluded.category",
+             has_attachment = excluded.has_attachment, possible_spam = excluded.possible_spam, category = excluded.category",
     )?;
     let waiting = waiting(db, account)?;
     for e in emails {

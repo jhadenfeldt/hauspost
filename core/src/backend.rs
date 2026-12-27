@@ -197,7 +197,13 @@ pub trait Backend: Send + Sync {
     fn emails(&self, account: &str, ids: &[String]) -> Result<Vec<Email>>;
     /// The newest messages, `limit` at most, that have all these words in their text, subject or addresses, and
     /// with `attached` also an attachment. Those that are only in the mailboxes to `skip` are left out.
-    fn search(&self, account: &str, words: &[String], attached: bool, skip: &[String], limit: usize) -> Result<Vec<Email>>;
+    /// It can stop early once `wanted` says no.
+    fn search(&self, account: &str, words: &[String], attached: bool, skip: &[String], limit: usize, wanted: &dyn Fn() -> bool) -> Result<Vec<Email>>;
+    /// Which of these messages are in places where [`Backend::changes`] does not look, so what is stored of
+    /// them can be out of date.
+    fn unwatched(&self, _account: &str, _ids: &[String]) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
     /// The newest messages in the `sent` mailbox, `limit` at most. Mail from the people they went to is
     /// never sorted out of the inbox. A backend that cannot tell leaves this as it is.
     fn written(&self, _account: &str, _sent: &str, _limit: u32) -> Result<Vec<Written>> {

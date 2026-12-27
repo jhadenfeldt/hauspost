@@ -64,6 +64,8 @@ data class UiState(
     /** The group whose list is open, and what is new in it. */
     val group: Category? = null,
     val grouped: List<InboxRow> = emptyList(),
+    /** The group or Spam is still being read, so an empty list says nothing yet. */
+    val loadingList: Boolean = false,
     /** What has been read, or only what matters in it when there are two halves. */
     val seen: List<InboxRow> = emptyList(),
     val seenRest: List<InboxRow> = emptyList(),
@@ -105,6 +107,12 @@ data class UiState(
     val pageSeen get() = if (halves != null && other) seenRest else seen
 }
 
+/** How many conversations of each account the engine finds at most. A server returns half as many messages. */
+private const val MOST_FOUND = 200
+
+/** How many new conversations the inbox lists. */
+const val MOST_NEW = 1000
+
 data class Search(
     val words: String = "",
     /** Only mail with an attachment. */
@@ -122,6 +130,9 @@ data class Search(
 ) {
     val asked get() = words.isNotBlank() || attached
     val shown get() = rows.filter { account == null || it.row.account == account }
+    /** There may be older mail that is not shown. */
+    val more get() = rows.groupingBy { it.row.account }.eachCount().any { (id, count) -> (account == null || id == account) && count >= MOST_FOUND } ||
+        onServer.any { (id, found) -> (account == null || id == account) && found.size >= MOST_FOUND / 2 }
 }
 
 data class Halves(val priority: Int, val other: Int)
@@ -138,6 +149,8 @@ data class OpenConversation(
     val sorting: Sorting? = null,
     /** Whether it is in Priority or in Other. Null when it is not sorted that way. */
     val priority: Boolean? = null,
+    /** Mail that is elsewhere cannot be archived. */
+    val inInbox: Boolean = true,
     /** By message. */
     val unsubscribing: Map<String, Unsubscribing> = emptyMap(),
 )
@@ -149,6 +162,8 @@ sealed interface Toast {
     /** [before] is what the user had chosen earlier, if anything. */
     data class Sorted(val account: Long, val thread: String, val priority: Boolean, val before: Boolean?) : Toast
     class AlreadySent : Toast
+    /** Only says something, a text from the resources. */
+    class Note(val text: Int) : Toast
 }
 
 enum class Move { Archived, Deleted, Spam, NotSpam }
@@ -175,6 +190,7 @@ data class Peek(
     val loading: Boolean = true,
     /** Null when the conversation is not sorted that way. */
     val priority: Boolean? = null,
+    val inInbox: Boolean = true,
 )
 
 enum class Unsubscribing { Asking, Asked, Failed }
@@ -260,6 +276,8 @@ class MailViewModel(
     private var autosave: Job? = null
     private var lookup: Job? = null
     private var peeking: Job? = null
+    /** A draft is on its way to the screen. */
+    private var opening = false
 
     /** What is in the search field. Compose state for the same reason. */
     var searchText by mutableStateOf("")
@@ -306,7 +324,7 @@ class MailViewModel(
             val accounts = Log.timed("inbox: accounts") { mail.accounts() }
             val shown = accounts.map { it.id }.filter { it in tabs }
             val sorted = ready && accounts.any { it.priority && if (shown.isEmpty()) it.inUnified else it.id in shown }
-            val new = Log.timed("inbox: new mail") { mail.newMail(shown, sorted, group, 1000u) }
+            val new = Log.timed("inbox: new mail") { mail.newMail(shown, sorted, group, MOST_NEW.toUInt()) }
             val counts = Log.timed("inbox: counts") { mail.newCounts(ready) }
             val unified = when {
                 shown.isEmpty() -> new.count
@@ -329,13 +347,14 @@ class MailViewModel(
                 drafts = Log.timed("inbox: drafts") { mail.drafts() },
                 spam = if (_state.value.spam != null) mail.spam() else null,
                 search = _state.value.search?.let { search ->
-                    if (search.asked) search.copy(rows = Log.timed("search: on the phone") { mail.search(search.words, search.attached, search.onServer) }) else search
+                    if (search.asked) search.copy(rows = Log.timed("search: on the phone") { mail.search(search.words, search.attached, search.onServer, names(search.words)) }) else search
                 },
             ) to open?.let {
                 it.copy(
                     messages = Log.timed("inbox: open mail") { mail.conversation(it.account, it.thread, it.spam) },
                     sorting = if (it.spam) null else mail.sorting(it.account, it.thread),
                     priority = if (it.spam || !ready) null else mail.priority(it.account, it.thread),
+                    inInbox = mail.inInbox(it.account, it.thread),
                 )
             }
         }
@@ -361,13 +380,15 @@ class MailViewModel(
                 grouped = if (now.tabs == tabs && now.group == group) inbox.grouped else now.grouped,
                 seen = if (now.tabs == tabs) inbox.seen else now.seen,
                 seenRest = if (now.tabs == tabs) inbox.seenRest else now.seenRest,
-                open = if (current != null && conversation != null) current.copy(messages = conversation.messages, sorting = conversation.sorting, priority = conversation.priority) else now.open,
+                open = if (current != null && conversation != null) current.copy(messages = conversation.messages, sorting = conversation.sorting, priority = conversation.priority, inInbox = conversation.inInbox) else now.open,
             )
         }
         if (_state.value.tabs == tabs) Log.end("tap an account, until its mail shows")
         if (_state.value.open?.run { messages.lastOrNull()?.loaded } == true) Log.end("open a mail, until its text shows")
         Log.end("open the app, until the inbox shows")
     }
+
+    private fun names(words: String) = _state.value.contacts?.named(words).orEmpty()
 
     // ---- Priority and Other ----
 
@@ -466,14 +487,15 @@ class MailViewModel(
         peeking?.cancel()
         peeking = viewModelScope.launch {
             Log.begin("preview, until its text shows")
-            var peek = Peek(row, seen)
+            var peek = Peek(row, seen, inInbox = _state.value.search == null)
             fun show() {
                 _state.update { it.copy(peek = peek) }
                 if (peek.message?.loaded == true) Log.end("preview, until its text shows")
             }
             suspend fun read() {
                 val (message, priority) = withContext(io) { mail.conversation(row.account, row.thread, false).lastOrNull() to mail.priority(row.account, row.thread) }
-                peek = peek.copy(message = message, priority = priority.takeIf { _state.value.priority.ready })
+                val inInbox = withContext(io) { mail.inInbox(row.account, row.thread) }
+                peek = peek.copy(message = message, priority = priority.takeIf { _state.value.priority.ready }, inInbox = inInbox)
             }
             // What is stored is there in a moment, so the card opens with it. If a sync is in the way, it opens without.
             val late = launch { delay(150); show() }
@@ -546,6 +568,7 @@ class MailViewModel(
     fun refresh() {
         viewModelScope.launch {
             _state.update { it.copy(refreshing = true) }
+            if (_state.value.priority.ready) updatePriority { it.copy(error = null) } // tries that again too
             withContext(io) { mail.accounts() }.map { sync(it.id) }.joinAll()
             _state.update { it.copy(refreshing = false) }
         }
@@ -569,6 +592,8 @@ class MailViewModel(
                 e
             }
             _state.update { it.copy(problems = if (problem == null) it.problems - account else it.problems + (account to problem)) }
+            // An answer that came in while the conversation is open has no text yet.
+            _state.value.open?.takeIf { open -> problem == null && open.account == account && !open.loading && open.messages.any { !it.loaded } }?.let { load(it.account, it.thread) }
         }.also { syncs[account] = it }
     }
 
@@ -579,7 +604,7 @@ class MailViewModel(
                 withContext(io) { Log.timed("change mail") { change() } }
             } catch (e: MailException) {
                 Log.write("an action failed: ${e.javaClass.simpleName}")
-                if (account != null) _state.update { it.copy(problems = it.problems + (account to e)) }
+                _state.update { if (account != null) it.copy(problems = it.problems + (account to e)) else it.copy(toast = Toast.Note(R.string.action_failed)) }
                 return@launch
             }
             reload()
@@ -633,8 +658,11 @@ class MailViewModel(
     }
 
     fun showGroup(group: Category?) {
-        _state.update { it.copy(group = group, grouped = emptyList()) }
-        if (group != null) viewModelScope.launch { reload() }
+        _state.update { it.copy(group = group, grouped = emptyList(), loadingList = group != null) }
+        if (group != null) viewModelScope.launch {
+            reload()
+            _state.update { it.copy(loadingList = false) }
+        }
     }
 
     /** Only what is on screen, and not what arrived a moment ago. */
@@ -679,7 +707,7 @@ class MailViewModel(
         if (close) _state.update { it.copy(open = null) }
         act(account) {
             val undo = change()
-            _state.update { it.copy(toast = Toast.Moved(how, undo)) }
+            if (!undo.isEmpty()) _state.update { it.copy(toast = Toast.Moved(how, undo)) }
         }
     }
 
@@ -693,7 +721,7 @@ class MailViewModel(
                 withContext(io) { mail.choosePriority(toast.account, toast.thread, toast.before) }
                 reload()
             }
-            is Toast.AlreadySent -> Unit
+            is Toast.AlreadySent, is Toast.Note -> Unit
         }
     }
 
@@ -707,34 +735,49 @@ class MailViewModel(
     }
 
     fun closeSearch() {
-        searching?.cancel()
+        stopSearching()
         _state.update { it.copy(search = null) }
+    }
+
+    /** The servers stop too, as soon as they can. */
+    private fun stopSearching() {
+        searching?.cancel()
+        mail.stopSearching()
     }
 
     fun searchIn(account: Long?) = _state.update { it.copy(search = it.search?.copy(account = account)) }
 
     /** Shows what is on the phone at once, and lets the servers look through the rest once the user stops typing. */
-    fun search(text: String, attached: Boolean = _state.value.search?.attached == true) {
+    fun search(text: String, attached: Boolean = _state.value.search?.attached == true) = search(text, attached, again = false)
+
+    /** Asks the servers again that did not answer. */
+    fun searchAgain() {
+        val now = _state.value.search ?: return
+        if (!now.busy && now.failed.isNotEmpty()) search(searchText, now.attached, again = true)
+    }
+
+    private fun search(text: String, attached: Boolean, again: Boolean) {
         searchText = text
         val words = text.trim()
         val before = _state.value.search ?: return
-        if (before.words == words && before.attached == attached) return
-        searching?.cancel()
+        if (!again && before.words == words && before.attached == attached) return
+        val asked = _state.value.accounts.filter { !again || it.id in before.failed }
+        stopSearching()
         val ask = attached || words.length > 1
-        _state.update { it.copy(search = it.search?.copy(words = words, attached = attached, onServer = emptyMap(), failed = emptySet(), busy = ask)) }
+        _state.update { it.copy(search = it.search?.copy(words = words, attached = attached, onServer = if (again) before.onServer else emptyMap(), failed = emptySet(), busy = ask)) }
         fun update(change: (Search) -> Search) = _state.update { now ->
             now.copy(search = now.search?.let { if (it.words == words && it.attached == attached) change(it) else it })
         }
         searching = viewModelScope.launch {
             suspend fun look() {
                 val onServer = _state.value.search?.onServer ?: return
-                val rows = withContext(io) { Log.timed("search: on the phone") { mail.search(words, attached, onServer) } }
+                val rows = withContext(io) { Log.timed("search: on the phone") { mail.search(words, attached, onServer, names(words)) } }
                 update { if (it.onServer == onServer) it.copy(rows = rows) else it }
             }
             look()
             if (!ask) return@launch
-            delay(SEARCH_DELAY)
-            _state.value.accounts.map { account ->
+            if (!again) delay(SEARCH_DELAY)
+            asked.map { account ->
                 launch {
                     searches.getOrPut(account.id) { Mutex() }.withLock {
                         try {
@@ -754,7 +797,7 @@ class MailViewModel(
     // ---- Spam ----
 
     fun showSpam() {
-        _state.update { it.copy(spam = emptyList()) }
+        _state.update { it.copy(spam = emptyList(), loadingList = true) }
         viewModelScope.launch {
             reload()
             withContext(io) { mail.accounts() }.map { account ->
@@ -767,6 +810,7 @@ class MailViewModel(
                 }
             }.joinAll()
             reload()
+            _state.update { it.copy(loadingList = false) }
         }
     }
 
@@ -874,7 +918,7 @@ class MailViewModel(
                 if (mail.accounts().any { it.id == account }) mail.conversation(account, thread, false).lastOrNull() else null
             } ?: return@launch
             stopAdding()
-            _state.update { it.copy(spam = null, search = null, group = null, showDrafts = false, delivery = null, showSettings = false, log = null, editing = null) }
+            _state.update { it.copy(spam = null, search = null, group = null, showDrafts = false, delivery = null, showSettings = false, showInboxSettings = false, log = null, editing = null) }
             open(account, thread, newest.subject)
         }
     }
@@ -887,20 +931,24 @@ class MailViewModel(
         val spam = _state.value.spam != null
         Log.begin("open a mail, until its text shows")
         peeking?.cancel()
-        _state.update { it.copy(open = OpenConversation(account, thread, subject, spam), peek = null, toast = null) }
+        _state.update { it.copy(open = OpenConversation(account, thread, subject, spam, inInbox = it.search == null), peek = null, toast = null) }
         if (!spam) act(account) { mail.markSeen(account, thread, true) }
         viewModelScope.launch {
             reload()
-            try {
-                withContext(io) { mail.loadConversation(account, thread) }
-                reload()
-            } catch (_: MailException) {
-                // What is stored stays on screen. The sync reports the problem.
-            }
+            load(account, thread)
             _state.update { now ->
                 val open = now.open
                 if (open?.thread == thread && open.account == account) now.copy(open = open.copy(loading = false)) else now
             }
+        }
+    }
+
+    private suspend fun load(account: Long, thread: String) {
+        try {
+            withContext(io) { mail.loadConversation(account, thread) }
+            reload()
+        } catch (_: MailException) {
+            // What is stored stays on screen. The sync reports the problem.
         }
     }
 
@@ -926,7 +974,8 @@ class MailViewModel(
     fun openDraft(id: Long) = startWriting { mail.takeBack(id) }
 
     private fun startWriting(find: () -> Draft?) {
-        if (composing != null) return
+        if (composing != null || opening) return // tapped twice
+        opening = true
         viewModelScope.launch {
             val draft = try {
                 writing.withLock { // a draft closed a moment ago is saved first
@@ -936,8 +985,11 @@ class MailViewModel(
                     }
                 }
             } catch (e: MailException) {
-                _state.value.accounts.firstOrNull()?.let { a -> _state.update { it.copy(problems = it.problems + (a.id to e)) } }
+                Log.write("a draft could not be opened: ${e.javaClass.simpleName}")
+                _state.update { it.copy(toast = Toast.Note(R.string.action_failed)) }
                 return@launch
+            } finally {
+                opening = false
             }
             if (draft == null) _state.update { it.copy(toast = Toast.AlreadySent()) }
             composing = draft
@@ -1028,6 +1080,7 @@ class MailViewModel(
         editAccount(null)
         act(null) {
             mail.removeAccount(id)
+            _state.update { it.copy(problems = it.problems - id) }
             arrangeDelivery()
         }
     }

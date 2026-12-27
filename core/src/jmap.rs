@@ -531,7 +531,7 @@ impl Backend for JmapBackend {
         Ok(emails)
     }
 
-    fn search(&self, account: &str, words: &[String], attached: bool, skip: &[String], limit: usize) -> Result<Vec<Email>> {
+    fn search(&self, account: &str, words: &[String], attached: bool, skip: &[String], limit: usize, _: &dyn Fn() -> bool) -> Result<Vec<Email>> {
         let mut all: Vec<Value> = words.iter().map(|word| json!({ "text": word })).collect();
         if !skip.is_empty() {
             all.push(json!({ "inMailboxOtherThan": skip }));
