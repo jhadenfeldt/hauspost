@@ -22,6 +22,8 @@ struct Fake {
     sent: Mutex<Vec<(Outgoing, bool)>>,
     /// Changes do not say what happens to the mail here.
     unwatched: bool,
+    /// Folders of the user: id, name and parent.
+    folders: Vec<(&'static str, &'static str, Option<&'static str>)>,
     answer: Mutex<Option<Outcome>>,
     /// Sends, but the connection drops before the answer.
     drop_answer: Mutex<bool>,
@@ -34,6 +36,7 @@ fn mail(n: i64, seen: bool) -> Email {
         mailboxes: vec!["in".into()],
         from_name: format!("Sender {n}"),
         from_address: "sender@example.org".into(),
+        to: vec![],
         subject: format!("Subject {n}"),
         preview: String::new(),
         received_at: n,
@@ -63,6 +66,7 @@ impl Backend for Fake {
         let m = |id: &str, role: &str| Mailbox { id: id.into(), name: role.into(), parent: None, role: Some(role.into()) };
         let mut all = vec![m("in", "inbox"), m("bin", "trash"), m("junk", "junk")];
         all.extend(self.written.lock().unwrap().is_some().then(|| m("sent", "sent")));
+        all.extend(self.folders.iter().map(|(id, name, parent)| Mailbox { id: id.to_string(), name: name.to_string(), parent: parent.map(Into::into), role: None }));
         Ok(all)
     }
     fn create_mailbox(&self, _: &str, _: &str, _: Role) -> Result<String> {
@@ -121,9 +125,14 @@ impl Backend for Fake {
                 EmailUpdate::Flagged(on) => e.flagged = *on,
                 EmailUpdate::Mailboxes(to) if to.iter().any(|m| m.contains(':')) => return Outcome::Rejected("invalid".into()),
                 EmailUpdate::Mailboxes(to) => e.mailboxes = to.clone(),
+                EmailUpdate::Move { add, remove } => {
+                    assert!(add.iter().chain(remove).all(|m| !m.contains(':')), "{update:?}");
+                    e.mailboxes.retain(|m| !remove.contains(m));
+                    e.mailboxes.extend(add.clone());
+                }
                 EmailUpdate::Spam { spam, to } => { e.mailboxes = to.clone(); e.possible_spam = *spam }
             }
-            if self.new_ids && matches!(update, EmailUpdate::Mailboxes(_) | EmailUpdate::Spam { .. }) {
+            if self.new_ids && matches!(update, EmailUpdate::Mailboxes(_) | EmailUpdate::Move { .. } | EmailUpdate::Spam { .. }) {
                 e.id.push('+');
                 return Outcome::Moved(e.id.clone());
             }
@@ -197,7 +206,7 @@ fn undo_restores_the_message() {
     let server = Fake::with(vec![mail(1, false)]);
     let a = add(&engine, "a");
     sync_all(&engine, a, &server);
-    let undo = engine.delete(a, "t1").unwrap();
+    let undo = engine.delete(a, "t1", None).unwrap();
     assert!(threads(&engine, None, Section::New).is_empty());
     sync_all(&engine, a, &server);
     assert_eq!(server.get("e1").mailboxes, ["bin"]);
@@ -225,7 +234,7 @@ fn a_message_that_gets_a_new_id_stays_the_same_message() {
     assert_eq!(server.get("e1++").mailboxes, ["in"]);
     engine.undo(&archived).unwrap(); // twice does no harm
     // Two moves in one go, and the text is still there without asking the server.
-    let spam = engine.mark_spam(a, "t1").unwrap();
+    let spam = engine.mark_spam(a, "t1", None).unwrap();
     engine.sync(a, &server).unwrap();
     engine.undo(&spam).unwrap();
     engine.sync(a, &server).unwrap();
@@ -248,7 +257,7 @@ fn a_refused_action_shows_the_truth_again() {
     sync_all(&engine, a, &server);
     *server.refuse.lock().unwrap() = true;
     engine.mark_seen(a, "t1", true).unwrap();
-    engine.delete(a, "t1").unwrap();
+    engine.delete(a, "t1", None).unwrap();
     sync_all(&engine, a, &server);
     assert_eq!(threads(&engine, None, Section::New), ["t1"]);
     assert!(!engine.has_unsent_actions(a).unwrap());
@@ -778,18 +787,18 @@ fn spam_leaves_the_inbox_and_can_come_back() {
     let server = Fake::with(vec![mail(1, false), suspicious, junk]);
     let a = add(&engine, "a");
     sync_all(&engine, a, &server);
-    let spam = || engine.spam(None).unwrap().into_iter().map(|r| r.thread).collect::<Vec<_>>();
+    let spam = || spam(&engine).into_iter().map(|r| r.thread).collect::<Vec<_>>();
     let suspected = || engine.inbox(None, Section::New, 0, 9).unwrap().into_iter().map(|r| r.possible_spam).collect::<Vec<_>>();
     assert_eq!(suspected(), [true, false]);
     assert!(spam().is_empty());
-    engine.load_spam(a, &server).unwrap();
+    engine.load_folder(a, &Folder::Role(Role::Junk), None, &server).unwrap();
     assert_eq!(spam(), ["t9"]);
     assert_eq!(threads(&engine, None, Section::New), ["t2", "t1"]);
 
-    let undo = engine.mark_spam(a, "t1").unwrap();
+    let undo = engine.mark_spam(a, "t1", None).unwrap();
     assert_eq!((spam(), threads(&engine, None, Section::New)), (vec!["t9".to_string(), "t1".into()], vec!["t2".into()]));
     assert!(engine.conversation(a, "t1").unwrap().is_empty());
-    assert_eq!(engine.spam_conversation(a, "t1").unwrap().len(), 1);
+    assert_eq!(engine.conversation_in(a, "t1", Role::Junk).unwrap().len(), 1);
     engine.undo(&undo).unwrap();
     assert_eq!((spam().len(), suspected()), (1, vec![true, false]));
 
@@ -799,8 +808,8 @@ fn spam_leaves_the_inbox_and_can_come_back() {
     assert_eq!((spam().len(), suspected()), (0, vec![false, false, false]));
     assert_eq!(server.get("e9").mailboxes, ["in"]);
 
-    engine.mark_spam(a, "t9").unwrap();
-    engine.delete(a, "t9").unwrap();
+    engine.mark_spam(a, "t9", None).unwrap();
+    engine.delete(a, "t9", None).unwrap();
     engine.sync(a, &server).unwrap();
     assert_eq!(server.get("e9").mailboxes, ["bin"]);
 }
@@ -1195,14 +1204,14 @@ fn mail_outside_the_inbox_can_be_deleted_and_marked() {
     assert!(!engine.in_inbox(a, "t4").unwrap());
     assert!(engine.archive(a, "t4").unwrap().is_empty()); // it is out of the inbox already
 
-    let undo = engine.delete(a, "t4").unwrap();
+    let undo = engine.delete(a, "t4", None).unwrap();
     assert_eq!((undo.is_empty(), finds(&engine)), (false, 0));
     assert_eq!(places(), at("bin", "bin"));
     engine.undo(&undo).unwrap();
     assert_eq!((places(), finds(&engine)), (at("old", "old"), 2));
 
     // The filter must not learn that the user writes spam.
-    let undo = engine.mark_spam(a, "t4").unwrap();
+    let undo = engine.mark_spam(a, "t4", None).unwrap();
     assert_eq!(places(), at("junk", "old"));
     engine.undo(&undo).unwrap();
     assert_eq!(places(), at("old", "old"));
@@ -1251,4 +1260,153 @@ fn an_answer_to_all_adds_who_is_missing_in_the_one_begun() {
         assert_eq!((all.id, all.body.as_str(), all.to.as_str(), all.cc.as_str()), (d.id, "Hi", "Sender 1 <sender@example.org>, Bob <bob@x.org>", "eve@x.org"));
         assert_eq!(engine.drafts().unwrap()[0].cc, "eve@x.org");
     }
+}
+
+fn is_in(n: i64, mailbox: &str) -> Email {
+    Email { mailboxes: vec![mailbox.into()], seen: true, ..mail(n, true) }
+}
+
+fn found(found: Vec<Found>) -> Vec<String> {
+    found.into_iter().map(|f| f.row.thread).collect()
+}
+
+fn own(account: i64, mailbox: &str) -> Folder {
+    Folder::Own { account, mailbox: mailbox.into() }
+}
+
+#[test]
+fn folders_are_listed_as_a_tree() {
+    let engine = Engine::in_memory().unwrap();
+    let folders = vec![
+        ("w", "work", None), ("a", "Archive 2019", None), ("w1", "Zeta", Some("w")), ("x", "Xmas", None),
+        ("w2", "alpha", Some("w")), ("d", "Deep", Some("w2")), ("i", "Lists", Some("in")), ("t", "Old", Some("bin")),
+        ("c1", "Circle", Some("c2")), ("c2", "Circle", Some("c1")),
+    ];
+    let server = Fake { folders, ..Fake::with(vec![]) };
+    let a = add(&engine, "a");
+    sync_all(&engine, a, &server);
+    let folders: Vec<_> = engine.folders().unwrap().into_iter().filter(|f| !f.mailbox.starts_with('c')).map(|f| (f.name, f.depth)).collect();
+    let names: Vec<_> = folders.iter().map(|f| f.0.as_str()).collect();
+    assert_eq!(names, ["Archive 2019", "Lists", "trash / Old", "work", "alpha", "Deep", "Zeta", "Xmas"]);
+    assert_eq!(folders.iter().map(|f| f.1).collect::<Vec<_>>(), [0, 0, 0, 0, 1, 2, 1, 0]);
+}
+
+#[test]
+fn a_folder_loads_page_by_page_without_gaps() {
+    let engine = Engine::in_memory().unwrap();
+    let mail = (1..=250).map(|n| is_in(n, "x")).chain((1..=30).map(|n| is_in(1000 + n, "bin")));
+    let server = Fake { folders: vec![("x", "Xmas", None)], page_size: Some(100), unwatched: true, ..Fake::with(mail.collect()) };
+    let a = add(&engine, "a");
+    sync_all(&engine, a, &server);
+    let x = own(a, "x");
+    let none = HashMap::new();
+    assert_eq!(engine.folder(&x, &none, 999).unwrap(), []);
+
+    // An old one was read on its own before, as a search does.
+    engine.load_conversation(a, "t3", &server).unwrap();
+    let next = engine.load_folder(a, &x, None, &server).unwrap().unwrap();
+    assert_eq!(next, 151);
+    let shown = |next: Option<i64>| found(engine.folder(&x, &next.map(|n| (a, n)).into_iter().collect(), 999).unwrap());
+    assert_eq!((shown(Some(next)).len(), shown(None).len()), (100, 101));
+    let next = engine.load_folder(a, &x, Some(next), &server).unwrap().unwrap();
+    assert_eq!(shown(Some(next)).len(), 199);
+    let next = engine.load_folder(a, &x, Some(next), &server).unwrap();
+    assert_eq!(next.map(|next| shown(Some(next)).len()), Some(250));
+    assert_eq!(engine.load_folder(a, &x, next, &server).unwrap(), None);
+
+    // Another program moves some away, and deletes one for good. A page only speaks for the time it covers.
+    server.mail.lock().unwrap().retain(|e| e.id != "e200");
+    server.mail.lock().unwrap().iter_mut().filter(|e| e.id == "e10" || e.id == "e240").for_each(|e| e.mailboxes = vec!["bin".into()]);
+    engine.load_folder(a, &x, None, &server).unwrap();
+    let left = shown(None);
+    assert!(left.len() == 248 && left.contains(&"t10".into()) && !left.contains(&"t200".into()));
+
+    let trash = Folder::Role(Role::Trash);
+    engine.load_folder(a, &trash, None, &server).unwrap();
+    assert_eq!(engine.folder(&trash, &none, 5).unwrap().len(), 5);
+    assert_eq!(engine.conversation(a, "t1001").unwrap(), []);
+    assert_eq!(engine.conversation_in(a, "t1001", Role::Trash).unwrap().len(), 1);
+    // This account has no such place.
+    assert_eq!(engine.load_folder(a, &Folder::Role(Role::Archive), None, &server).unwrap(), None);
+}
+
+#[test]
+fn sent_says_whom_it_went_to_and_archive_leaves_out_the_inbox() {
+    let engine = Engine::in_memory().unwrap();
+    let to = |names: &[&str]| names.iter().map(|n| Address { name: n.to_string(), email: format!("{}@example.net", n.to_lowercase()) }).collect::<Vec<_>>();
+    let filed = |n, mailboxes: &[&str]| Email { mailboxes: mailboxes.iter().map(|m| m.to_string()).collect(), ..mail(n, n != 5) };
+    let mail = vec![
+        Email { to: to(&["Nora"]), ..filed(1, &["sent"]) }, Email { to: to(&["Nora", "Ben"]), ..filed(2, &["sent", "arch"]) },
+        filed(3, &["in", "arch"]), filed(4, &["arch"]), filed(5, &["arch", "x"]),
+    ];
+    let server = Fake { folders: vec![("x", "Xmas", None)], written: Mutex::new(Some(vec![])), ..Fake::with(mail) };
+    let a = add(&engine, "a");
+    sync_all(&engine, a, &server);
+    let sent = Folder::Role(Role::Sent);
+    engine.load_folder(a, &sent, None, &server).unwrap();
+    let rows: Vec<_> = engine.folder(&sent, &HashMap::new(), 9).unwrap().into_iter().map(|f| (f.row.from_name, f.row.from_address)).collect();
+    assert_eq!(rows, [("Nora, Ben".into(), String::new()), ("Nora".into(), "nora@example.net".into())]);
+    engine.load_folder(a, &own(a, "x"), None, &server).unwrap();
+    let x = engine.folder(&own(a, "x"), &HashMap::new(), 9).unwrap();
+    assert_eq!((x.len(), x[0].seen), (1, false));
+}
+
+#[test]
+fn moves_mail_to_a_folder_and_back() {
+    for new_ids in [false, true] {
+        let engine = Engine::in_memory().unwrap();
+        let answer = |n, mailbox: &str| Email { thread: "t1".into(), ..is_in(n, mailbox) };
+        let folders = vec![("x", "Xmas", None), ("y", "Yard", None)];
+        let server = Fake { folders, new_ids, ..Fake::with(vec![mail(1, true), answer(2, "x"), mail(3, true)]) };
+        let a = add(&engine, "a");
+        sync_all(&engine, a, &server);
+        let (x, y) = (own(a, "x"), own(a, "y"));
+        engine.load_folder(a, &x, None, &server).unwrap();
+        let is = |inbox: &[&str], in_x: usize, in_y: usize| {
+            assert_eq!(threads(&engine, None, Section::Seen), inbox);
+            let count = |f| engine.folder(f, &HashMap::new(), 9).unwrap().first().map_or(0, |f| f.row.messages as usize);
+            assert_eq!((count(&x), count(&y)), (in_x, in_y));
+        };
+        is(&["t3", "t1"], 1, 0);
+
+        // From the inbox, only what is there.
+        let undo = engine.move_to(a, "t1", None, &y).unwrap();
+        is(&["t3"], 1, 1);
+        sync_all(&engine, a, &server);
+        is(&["t3"], 1, 1);
+        engine.undo(&undo).unwrap();
+        is(&["t3", "t1"], 1, 0);
+        sync_all(&engine, a, &server);
+        is(&["t3", "t1"], 1, 0);
+
+        // From a folder, only what is in that one.
+        engine.move_to(a, "t1", Some(&x), &y).unwrap();
+        is(&["t3", "t1"], 0, 1);
+        assert!(engine.move_to(a, "t1", Some(&y), &y).unwrap().is_empty());
+        engine.move_to(a, "t1", Some(&y), &Folder::Role(Role::Inbox)).unwrap();
+        is(&["t3", "t1"], 0, 0);
+        let undo = engine.delete(a, "t1", None).unwrap();
+        engine.undo(&undo).unwrap();
+        sync_all(&engine, a, &server);
+        assert!(server.mail.lock().unwrap().iter().all(|e| e.mailboxes == ["in"]), "{:?}", server.mail.lock().unwrap());
+
+        // The archive is made when it is needed.
+        engine.move_to(a, "t3", None, &x).unwrap();
+        engine.move_to(a, "t3", Some(&x), &Folder::Role(Role::Archive)).unwrap();
+        sync_all(&engine, a, &server);
+        assert_eq!(server.mail.lock().unwrap().iter().find(|e| e.thread == "t3").unwrap().mailboxes, ["arch"]);
+
+        // Deleting from a folder leaves the rest where it is.
+        engine.move_to(a, "t1", None, &x).unwrap();
+        engine.delete(a, "t1", Some(&x)).unwrap();
+        is(&[], 0, 0);
+        assert_eq!(engine.conversation_in(a, "t1", Role::Trash).unwrap().len(), 2);
+        let folder = own(a + 1, "x"); // of another account
+        assert!(engine.move_to(a, "t3", None, &folder).is_err());
+    }
+}
+
+/// What is stored of Junk.
+fn spam(engine: &Engine) -> Vec<InboxRow> {
+    engine.folder(&Folder::Role(Role::Junk), &Default::default(), 999).unwrap().into_iter().map(|f| f.row).collect()
 }

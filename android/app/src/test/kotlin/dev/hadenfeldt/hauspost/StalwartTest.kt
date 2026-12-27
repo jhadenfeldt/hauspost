@@ -18,6 +18,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import uniffi.hauspost.Category
+import uniffi.hauspost.Folder
 import uniffi.hauspost.Mail
 import uniffi.hauspost.MailException
 import uniffi.hauspost.Secrets
@@ -67,6 +68,7 @@ class StalwartTest {
         val boxes = org.json.JSONObject(jmap("""["Mailbox/get",{"accountId":"${account()}"},"0"]""")).getJSONArray("methodResponses").getJSONArray(0).getJSONObject(1).getJSONArray("list")
         val inbox = (0..<boxes.length()).map(boxes::getJSONObject).first { it.optString("role") == "inbox" }.getString("id")
         deleteAllMail()
+        if ("\"Garten\"" !in boxes.toString()) jmap("""["Mailbox/set",{"accountId":"${account()}","create":{"m":{"name":"Garten"}}},"0"]""")
         jmap("""["Email/set",{"accountId":"${account()}","create":{"m":{"mailboxIds":{"$inbox":true},"subject":"Grüße","from":[{"email":"nora@example.net"}],"bodyStructure":{"type":"text/plain","partId":"1"},"bodyValues":{"1":{"value":"Schöne Feiertage"}}}}},"0"]""")
 
         val secrets = Memory()
@@ -195,18 +197,42 @@ class StalwartTest {
         // Spam, and back.
         model.markSpam(row.account, row.thread)
         model.until("spam") { it.seen.isEmpty() && (it.toast as? Toast.Moved)?.how == Move.Spam }
-        model.showSpam()
-        val caught = model.until("in Spam") { it.spam?.size == 1 }.spam!!.single()
+        model.showFolder(Folder.Spam)
+        val caught = model.until("in Spam") { it.folder?.rows?.size == 1 }.folder!!.rows.single().row
         model.open(caught)
         model.until("spam open") { it.open?.spam == true && it.open.messages.isNotEmpty() }
         model.markNotSpam(caught.account, caught.thread)
-        model.dismiss(model.until("not spam") { it.spam?.isEmpty() == true && it.seen.size == 1 && it.open == null && it.toast != null }.toast!!)
-        model.closeSpam()
+        model.dismiss(model.until("not spam") { it.folder?.rows?.isEmpty() == true && it.seen.size == 1 && it.open == null && it.toast != null }.toast!!)
+        model.closeFolder()
 
         model.archive(row.account, row.thread)
         val toast = model.until("archived") { it.toast != null && it.seen.isEmpty() && it.open == null }.toast!!
         model.undo(toast)
         model.until("back again") { it.seen.size == 1 && it.toast == null }
+
+        // To a folder, to another place from there, and back.
+        val garten = model.until("folders") { it.folders.isNotEmpty() }.folders.single { it.name == "Garten" }
+        val garden = Folder.Own(garten.account, garten.mailbox)
+        model.open(row)
+        model.until("open to move") { it.open?.messages?.isNotEmpty() == true }
+        model.move(garden, garten.name)
+        assertEquals("Garten", (model.until("moved") { it.seen.isEmpty() && it.open == null && it.toast != null }.toast as Toast.Moved).to)
+        model.showFolder(garden)
+        model.until("first page") { it.folder?.run { !loading && more } == true }
+        model.loadMoreOfFolder()
+        val inGarden = model.until("in the folder") { it.folder?.run { !loading && !more && !failed && rows.size == 1 } == true }.folder!!.rows.single()
+        assertTrue(inGarden.seen)
+        model.open(inGarden.row)
+        model.until("open from the folder") { it.open?.from == garden && !it.open.inInbox && it.open.messages.isNotEmpty() && !it.open.loading }
+        model.delete(row.account, row.thread, garden)
+        model.until("deleted") { it.folder?.rows?.isEmpty() == true && it.open == null }
+        model.showFolder(Folder.Trash)
+        val binned = model.until("in Trash") { state -> state.folder?.rows?.any { it.row.thread == row.thread } == true }.folder!!.rows.single { it.row.thread == row.thread }.row
+        model.open(binned)
+        model.until("open from Trash") { it.open?.setAside == true && it.open.messages.isNotEmpty() }
+        model.move(Folder.Inbox, "Inbox")
+        model.dismiss(model.until("back in the inbox") { it.seen.size == 1 && it.open == null && it.toast != null }.toast!!)
+        model.closeFolder()
 
         // Search, first here and then on the server.
         model.showSearch()

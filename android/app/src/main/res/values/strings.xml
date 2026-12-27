@@ -118,6 +118,14 @@
     <string name="marked_not_spam">Marked as not spam</string>
     <string name="no_spam">No spam</string>
 
+    <string name="sent">Sent</string>
+    <string name="trash">Trash</string>
+    <string name="to_whom">To %1$s</string>
+    <string name="folder_empty">Nothing in this folder</string>
+    <string name="folder_failed">Not all mail could be loaded.</string>
+    <string name="move_to">Move to…</string>
+    <string name="moved_to">Moved to %1$s</string>
+
     <string name="you">You</string>
     <string name="to_people">to %1$s</string>
     <string name="address_to">%1$s to %2$s</string>

@@ -135,6 +135,9 @@ impl Gmail {
                     }
                     let uids: Vec<_> = s.mail.iter().filter(|m| shows(m, &folder)).filter(|m| match (words[2], *words.get(3).unwrap_or(&"")) {
                         ("X-GM-RAW", "\"in:inbox\"") => shows(m, "INBOX"),
+                        ("X-GM-RAW", "\"in:sent\"") => shows(m, SENT),
+                        ("X-GM-RAW", "\"-in:inbox") => !shows(m, "INBOX") && !shows(m, SENT),
+                        ("X-GM-LABELS", _) => m.labels.iter().any(|l| *l == what["X-GM-LABELS ".len()..].trim_matches('"')),
                         ("X-GM-RAW", _) => what["X-GM-RAW ".len()..].trim_matches('"').split(' ').all(|w| m.raw.to_lowercase().contains(w)),
                         // The tab a message is in, written into it by the test.
                         ("UID", set) if what.contains("category:") => in_set(m.uid, set) && m.raw.lines().find_map(|l| l.strip_prefix("Tab: ")).is_some_and(|tab| what.contains(&format!("category:{tab}"))),
@@ -178,6 +181,8 @@ impl Gmail {
                             "+FLAGS.SILENT (\\Answered)" => m.labels.push("answered".into()), // easy to look for
                             "+X-GM-LABELS (\\Inbox)" => m.labels.push("\\Inbox".into()),
                             "-X-GM-LABELS (\\Inbox)" => m.labels.retain(|l| l != "\\Inbox"),
+                            "+X-GM-LABELS (\"Reisen & Meer\")" => m.labels.push("Reisen & Meer".into()),
+                            "-X-GM-LABELS (\"Reisen & Meer\")" => m.labels.retain(|l| l != "Reisen & Meer"),
                             other => panic!("{other}"),
                         }
                     }
@@ -193,6 +198,9 @@ impl Gmail {
                         new.push(next_uid.to_string());
                         m.folder = [TRASH, SPAM].into_iter().find(|f| *f == to).unwrap_or(ALL);
                         m.labels.retain(|l| l != "\\Inbox");
+                        if to == "Reisen & Meer" && !m.labels.iter().any(|l| l == to) {
+                            m.labels.push(to.into());
+                        }
                         if to == "INBOX" {
                             m.labels.push("\\Inbox".into());
                         }
@@ -265,7 +273,7 @@ fn subjects(engine: &Engine) -> Vec<String> {
 }
 
 fn thread(engine: &Engine, subject: &str) -> String {
-    let rows = engine.inbox(None, Section::New, 0, 99).unwrap().into_iter().chain(engine.spam(None).unwrap());
+    let rows = engine.inbox(None, Section::New, 0, 99).unwrap().into_iter().chain(spam(engine));
     rows.into_iter().find(|r| r.subject == subject).unwrap().thread
 }
 
@@ -291,12 +299,12 @@ fn archives_deletes_and_brings_back() {
     gmail.receive(SPAM, &[], 104, 9, raw("junk", "X-Spam-Status: Yes\r\n"));
     let (engine, a, server) = start(&gmail);
     assert_eq!(subjects(&engine), ["three", "two", "one"]);
-    engine.load_spam(a, &server).unwrap();
-    assert_eq!(engine.spam(None).unwrap()[0].subject, "junk");
+    engine.load_folder(a, &Folder::Role(Role::Junk), None, &server).unwrap();
+    assert_eq!(spam(&engine)[0].subject, "junk");
 
     let archived = engine.archive(a, &thread(&engine, "one")).unwrap();
-    let deleted = engine.delete(a, &thread(&engine, "two")).unwrap();
-    let spam = engine.mark_spam(a, &thread(&engine, "three")).unwrap();
+    let deleted = engine.delete(a, &thread(&engine, "two"), None).unwrap();
+    let marked = engine.mark_spam(a, &thread(&engine, "three"), None).unwrap();
     gmail.state().slow = 2; // the new place takes a moment
     engine.sync(a, &server).unwrap();
     assert!(!engine.has_unsent_actions(a).unwrap() && subjects(&engine).is_empty());
@@ -304,16 +312,16 @@ fn archives_deletes_and_brings_back() {
     let labels = |l: &[&str]| l.iter().map(|l| l.to_string()).collect::<Vec<_>>();
     assert_eq!(place("one"), (ALL, labels(&["\\Important", "Reisen & Meer"])));
     assert_eq!((place("two").0, place("three").0), (TRASH, SPAM));
-    assert_eq!(engine.spam(None).unwrap().len(), 2);
+    assert_eq!(spam(&engine).len(), 2);
 
-    for undo in [&archived, &deleted, &spam] {
+    for undo in [&archived, &deleted, &marked] {
         engine.undo(undo).unwrap();
     }
     engine.mark_not_spam(a, &thread(&engine, "junk")).unwrap();
     for _ in 0..2 {
         engine.sync(a, &server).unwrap();
         assert_eq!(subjects(&engine), ["junk", "three", "two", "one"]);
-        assert!(engine.spam(None).unwrap().is_empty());
+        assert!(spam(&engine).is_empty());
         assert!(!engine.has_unsent_actions(a).unwrap());
     }
     for subject in ["one", "two", "three", "junk"] {
@@ -466,4 +474,56 @@ fn searches_all_mail_at_once() {
     assert_eq!(find("Invoice"), ["Old invoice", "Invoice"]);
     assert_eq!(find("köln invoice"), ["Old invoice"]);
     assert!(find("nothing").is_empty());
+}
+
+#[test]
+fn labels_are_folders() {
+    let gmail = Gmail::start();
+    let label = "Reisen & Meer";
+    gmail.receive(ALL, &["\\Inbox"], 100, 1, raw("one", ""));
+    gmail.receive(ALL, &["\\Inbox", label], 101, 2, raw("two", ""));
+    gmail.receive(ALL, &[label], 102, 3, raw("three", ""));
+    gmail.receive(ALL, &["\\Sent"], 103, 4, raw("four", ""));
+    gmail.receive(ALL, &[], 104, 5, raw("five", ""));
+    gmail.receive(TRASH, &[], 105, 6, raw("six", ""));
+    let (engine, a, server) = start(&gmail);
+    let folders = engine.folders().unwrap();
+    assert_eq!(folders.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), [label]); // and nothing for stars
+    let trip = Folder::Own { account: a, mailbox: folders[0].mailbox.clone() };
+    let is = |folder: &Folder, expected: &[&str]| {
+        engine.load_folder(a, folder, None, &server).unwrap();
+        let rows: Vec<_> = engine.folder(folder, &Default::default(), 99).unwrap().into_iter().map(|f| f.row.subject).collect();
+        assert_eq!(rows, expected, "{folder:?}");
+    };
+    let role = Folder::Role;
+    is(&trip, &["three", "two"]);
+    is(&role(Role::Sent), &["four"]);
+    is(&role(Role::Archive), &["five", "three"]);
+    is(&role(Role::Trash), &["six"]);
+    let sync = || while engine.sync(a, &server).unwrap() {};
+    let labels = |subject: &str| gmail.find(subject).labels;
+
+    let undo = engine.move_to(a, "100", None, &trip).unwrap();
+    is(&trip, &["three", "two", "one"]); // before Gmail knows of it
+    sync();
+    assert_eq!((labels("one"), subjects(&engine)), (vec![label.to_string()], vec!["two".to_string()]));
+    engine.undo(&undo).unwrap();
+    sync();
+    assert_eq!(labels("one"), ["\\Inbox"]);
+
+    engine.move_to(a, "102", Some(&trip), &role(Role::Archive)).unwrap();
+    engine.move_to(a, "104", Some(&role(Role::Archive)), &trip).unwrap();
+    engine.move_to(a, "105", Some(&role(Role::Trash)), &trip).unwrap();
+    sync();
+    sync();
+    assert_eq!((labels("three"), labels("five"), labels("six")), (vec![], vec![label.into()], vec![label.into()]));
+    assert_eq!(gmail.find("six").folder, ALL);
+    is(&trip, &["six", "five", "two"]);
+    is(&role(Role::Archive), &["six", "five", "three"]);
+    is(&role(Role::Trash), &[]);
+}
+
+/// What is stored of Junk.
+fn spam(engine: &Engine) -> Vec<InboxRow> {
+    engine.folder(&Folder::Role(Role::Junk), &Default::default(), 999).unwrap().into_iter().map(|f| f.row).collect()
 }

@@ -29,12 +29,14 @@ import uniffi.hauspost.Account
 import uniffi.hauspost.Attachment
 import uniffi.hauspost.Category
 import uniffi.hauspost.Draft
+import uniffi.hauspost.Folder
 import uniffi.hauspost.Found
 import uniffi.hauspost.FoundAccount
 import uniffi.hauspost.InboxRow
 import uniffi.hauspost.Mail
 import uniffi.hauspost.MailException
 import uniffi.hauspost.Message
+import uniffi.hauspost.OwnFolder
 import uniffi.hauspost.Priority
 import uniffi.hauspost.QuoteIntro
 import uniffi.hauspost.Sender
@@ -70,7 +72,7 @@ data class UiState(
     /** The group whose list is open, and what is new in it. */
     val group: Category? = null,
     val grouped: List<InboxRow> = emptyList(),
-    /** The group or Spam is still being read, so an empty list says nothing yet. */
+    /** The group is still being read, so an empty list says nothing yet. */
     val loadingList: Boolean = false,
     /** What has been read, or only what matters in it when there are two halves. */
     val seen: List<InboxRow> = emptyList(),
@@ -84,8 +86,10 @@ data class UiState(
     val showDrafts: Boolean = false,
     /** What was searched for, while that screen is open. */
     val search: Search? = null,
-    /** What is in Junk, while that screen is open. */
-    val spam: List<InboxRow>? = null,
+    /** The folder whose list is open. */
+    val folder: OpenFolder? = null,
+    /** Those the user made. */
+    val folders: List<OwnFolder> = emptyList(),
     /** What is chosen on the Notifications screen, while that is open. */
     val delivery: Delivery? = null,
     val onlyPrimary: Boolean = true,
@@ -141,14 +145,27 @@ data class Search(
         onServer.any { (id, found) -> (account == null || id == account) && found.size >= MOST_FOUND / 2 }
 }
 
+data class OpenFolder(
+    val folder: Folder,
+    val rows: List<Found> = emptyList(),
+    val loading: Boolean = true,
+    /** There is older mail to load. */
+    val more: Boolean = false,
+    /** Not every account could be asked. */
+    val failed: Boolean = false,
+)
+
+/** How many conversations of a folder are read at first, and how many more each time. */
+private const val FOLDER_PAGE = 200
+
 data class Halves(val priority: Int, val other: Int)
 
 data class OpenConversation(
     val account: Long,
     val thread: String,
     val subject: String,
-    /** Opened from the Spam screen. */
-    val spam: Boolean = false,
+    /** The folder it was opened from. What is done to it then only goes for what is in there. */
+    val from: Folder? = null,
     val messages: List<Message> = emptyList(),
     val loading: Boolean = true,
     /** Null when there is nothing to choose, as for spam. */
@@ -163,7 +180,11 @@ data class OpenConversation(
     val files: Map<FileKey, FileState> = emptyMap(),
     /** Downloaded, and to be opened as soon as the app is on screen. */
     val fileToOpen: FileToOpen? = null,
-)
+) {
+    val spam get() = from == Folder.Spam
+    /** Only shows what is in Spam or Trash, which is not to be answered or sorted. */
+    val setAside get() = spam || from == Folder.Trash
+}
 
 /** The message, and the place in its list of files. */
 data class FileKey(val message: String, val index: Int)
@@ -173,7 +194,8 @@ enum class FileState { Loading, Failed }
 data class FileToOpen(val file: File, val kind: String)
 
 sealed interface Toast {
-    data class Moved(val how: Move, val undo: Undo, val conversations: Int = 1) : Toast
+    /** [to] is the name of the folder, for [Move.Filed]. */
+    data class Moved(val how: Move, val undo: Undo, val conversations: Int = 1, val to: String = "") : Toast
     data class Read(val undo: Undo) : Toast
     data class Sending(val draft: Long, val account: String) : Toast
     /** [before] is what the user had chosen earlier, if anything. */
@@ -183,7 +205,7 @@ sealed interface Toast {
     class Note(val text: Int) : Toast
 }
 
-enum class Move { Archived, Deleted, Spam, NotSpam }
+enum class Move { Archived, Deleted, Spam, NotSpam, Filed }
 
 /** The model that tells what matters. */
 data class PriorityState(
@@ -347,6 +369,7 @@ class MailViewModel(
         val limit = seenLimit
         val open = _state.value.open
         val group = _state.value.group
+        val folder = _state.value.folder
         val ready = _state.value.priority.ready
         val read = withContext(io) {
             val accounts = Log.timed("inbox: accounts") { mail.accounts() }
@@ -373,15 +396,16 @@ class MailViewModel(
                 seenRest = if (sorted) Log.timed("inbox: seen in Other") { mail.seenBy(shown, false, limit.toUInt()) } else emptyList(),
                 senders = mail.senders(),
                 drafts = Log.timed("inbox: drafts") { mail.drafts() },
-                spam = if (_state.value.spam != null) mail.spam() else null,
+                folders = mail.folders(),
+                folder = folder?.let { it.copy(rows = Log.timed("folder: on the phone") { mail.folder(it.folder, reached, folderLimit.toUInt()) }) },
                 search = _state.value.search?.let { search ->
                     if (search.asked) search.copy(rows = Log.timed("search: on the phone") { mail.search(search.words, search.attached, search.onServer, names(search.words)) }) else search
                 },
             ) to open?.let {
                 it.copy(
-                    messages = Log.timed("inbox: open mail") { mail.conversation(it.account, it.thread, it.spam) },
-                    sorting = if (it.spam) null else mail.sorting(it.account, it.thread),
-                    priority = if (it.spam || !ready) null else mail.priority(it.account, it.thread),
+                    messages = Log.timed("inbox: open mail") { mail.conversation(it.account, it.thread, it.from) },
+                    sorting = if (it.setAside) null else mail.sorting(it.account, it.thread),
+                    priority = if (it.setAside || !ready) null else mail.priority(it.account, it.thread),
                     inInbox = mail.inInbox(it.account, it.thread),
                 )
             }
@@ -399,7 +423,8 @@ class MailViewModel(
                 drafts = inbox.drafts,
                 // What it looks for may have changed by now. Then that search shows its own.
                 search = now.search?.let { if (it.words == inbox.search?.words && it.attached == inbox.search.attached && it.onServer == inbox.search.onServer) it.copy(rows = inbox.search.rows) else it },
-                spam = if (now.spam != null) inbox.spam ?: now.spam else null,
+                folders = inbox.folders,
+                folder = now.folder?.let { if (it.folder == folder?.folder) it.copy(rows = inbox.folder?.rows ?: it.rows) else it },
                 tabs = if (now.tabs == tabs) inbox.tabs else now.tabs,
                 new = if (now.tabs == tabs) inbox.new else now.new,
                 rest = if (now.tabs == tabs) inbox.rest else now.rest,
@@ -521,7 +546,7 @@ class MailViewModel(
                 if (peek.message?.loaded == true) Log.end("preview, until its text shows")
             }
             suspend fun read() {
-                val (message, priority) = withContext(io) { mail.conversation(row.account, row.thread, false).lastOrNull() to mail.priority(row.account, row.thread) }
+                val (message, priority) = withContext(io) { mail.conversation(row.account, row.thread, null).lastOrNull() to mail.priority(row.account, row.thread) }
                 val inInbox = withContext(io) { mail.inInbox(row.account, row.thread) }
                 peek = peek.copy(message = message, priority = priority.takeIf { _state.value.priority.ready }, inInbox = inInbox)
             }
@@ -723,19 +748,25 @@ class MailViewModel(
 
     fun archive(account: Long, thread: String) = remove(account, Move.Archived) { mail.archive(account, thread) }
 
-    fun delete(account: Long, thread: String) = remove(account, Move.Deleted) { mail.delete(account, thread) }
+    fun delete(account: Long, thread: String, from: Folder? = null) = remove(account, Move.Deleted) { mail.delete(account, thread, from) }
 
-    fun markSpam(account: Long, thread: String) = remove(account, Move.Spam) { mail.markSpam(account, thread) }
+    fun markSpam(account: Long, thread: String, from: Folder? = null) = remove(account, Move.Spam) { mail.markSpam(account, thread, from) }
+
+    /** Moves the open conversation to a folder with this name. */
+    fun move(to: Folder, name: String) {
+        val open = _state.value.open ?: return
+        remove(open.account, Move.Filed, name = name) { mail.moveTo(open.account, open.thread, open.from, to) }
+    }
 
     /** The conversation goes to the inbox. When it is there already, it stays open. */
     fun markNotSpam(account: Long, thread: String) =
         remove(account, Move.NotSpam, close = _state.value.open?.spam == true) { mail.markNotSpam(account, thread) }
 
-    private fun remove(account: Long, how: Move, close: Boolean = true, change: () -> Undo) {
+    private fun remove(account: Long, how: Move, close: Boolean = true, name: String = "", change: () -> Undo) {
         if (close) _state.update { it.copy(open = null) }
         act(account) {
             val undo = change()
-            if (!undo.isEmpty()) _state.update { it.copy(toast = Toast.Moved(how, undo)) }
+            if (!undo.isEmpty()) _state.update { it.copy(toast = Toast.Moved(how, undo, to = name)) }
         }
     }
 
@@ -822,27 +853,68 @@ class MailViewModel(
         }
     }
 
-    // ---- Spam ----
+    // ---- Folders ----
 
-    fun showSpam() {
-        _state.update { it.copy(spam = emptyList(), loadingList = true) }
-        viewModelScope.launch {
+    private var folderLoading: Job? = null
+    /** Up to where the open folder was downloaded, for each account that has more. */
+    private var reached = emptyMap<Long, Long>()
+    /** Accounts whose next page is missing. */
+    private var unasked = emptySet<Long>()
+    private var folderLimit = FOLDER_PAGE
+
+    fun showFolder(folder: Folder) {
+        folderLoading?.cancel()
+        reached = emptyMap()
+        folderLimit = FOLDER_PAGE
+        unasked = when (folder) {
+            is Folder.Own -> setOf(folder.account)
+            else -> _state.value.accounts.map { it.id }.toSet()
+        }
+        _state.update { it.copy(folder = OpenFolder(folder)) }
+        loadFolder(folder)
+    }
+
+    /** Shows older mail, or asks again for what could not be loaded. */
+    fun loadMoreOfFolder() {
+        val open = _state.value.folder ?: return
+        if (open.loading) return
+        if (open.rows.size >= folderLimit) {
+            folderLimit += FOLDER_PAGE
+            viewModelScope.launch { reload() }
+            return
+        }
+        // Only those that hold the others up.
+        if (unasked.isEmpty()) unasked = reached.filterValues { it == reached.values.max() }.keys
+        if (unasked.isEmpty()) return
+        _state.update { it.copy(folder = open.copy(loading = true, failed = false)) }
+        loadFolder(open.folder)
+    }
+
+    private fun loadFolder(folder: Folder) {
+        folderLoading = viewModelScope.launch {
             reload()
-            withContext(io) { mail.accounts() }.map { account ->
+            unasked.map { account ->
                 launch {
                     try {
-                        withContext(io) { mail.loadSpam(account.id) }
+                        val next = withContext(io) { Log.timed("folder: load a page") { mail.loadFolder(account, folder, reached[account]) } }
+                        reached = if (next == null) reached - account else reached + (account to next)
+                        unasked = unasked - account
                     } catch (e: MailException) {
-                        _state.update { it.copy(problems = it.problems + (account.id to e)) }
+                        _state.update { it.copy(problems = it.problems + (account to e)) }
                     }
                 }
             }.joinAll()
             reload()
-            _state.update { it.copy(loadingList = false) }
+            _state.update { now ->
+                now.copy(folder = now.folder?.run { copy(loading = false, failed = unasked.isNotEmpty(), more = reached.isNotEmpty() || rows.size >= folderLimit) })
+            }
         }
     }
 
-    fun closeSpam() = _state.update { it.copy(spam = null) }
+    fun closeFolder() {
+        folderLoading?.cancel()
+        _state.update { it.copy(folder = null) }
+    }
 
     // ---- Settings ----
 
@@ -943,10 +1015,10 @@ class MailViewModel(
         viewModelScope.launch {
             // It may have been deleted since, or its account removed.
             val newest = withContext(io) {
-                if (mail.accounts().any { it.id == account }) mail.conversation(account, thread, false).lastOrNull() else null
+                if (mail.accounts().any { it.id == account }) mail.conversation(account, thread, null).lastOrNull() else null
             } ?: return@launch
             stopAdding()
-            _state.update { it.copy(spam = null, search = null, group = null, showDrafts = false, delivery = null, showSettings = false, showInboxSettings = false, log = null, editing = null) }
+            _state.update { it.copy(folder = null, search = null, group = null, showDrafts = false, delivery = null, showSettings = false, showInboxSettings = false, log = null, editing = null) }
             open(account, thread, newest.subject)
         }
     }
@@ -956,11 +1028,11 @@ class MailViewModel(
     fun open(row: InboxRow) = open(row.account, row.thread, row.subject)
 
     private fun open(account: Long, thread: String, subject: String) {
-        val spam = _state.value.spam != null
+        val from = _state.value.run { folder?.folder.takeIf { search == null } }
         Log.begin("open a mail, until its text shows")
         peeking?.cancel()
-        _state.update { it.copy(open = OpenConversation(account, thread, subject, spam, inInbox = it.search == null), peek = null, toast = null) }
-        if (!spam) act(account) { mail.markSeen(account, thread, true) }
+        _state.update { it.copy(open = OpenConversation(account, thread, subject, from, inInbox = it.search == null && from == null), peek = null, toast = null) }
+        if (_state.value.open?.setAside == false) act(account) { mail.markSeen(account, thread, true) }
         viewModelScope.launch {
             reload()
             load(account, thread)

@@ -74,7 +74,9 @@ import dev.hadenfeldt.hauspost.R
 import dev.hadenfeldt.hauspost.Unsubscribing
 import uniffi.hauspost.Account
 import uniffi.hauspost.Category
+import uniffi.hauspost.Folder
 import uniffi.hauspost.Message
+import uniffi.hauspost.OwnFolder
 import uniffi.hauspost.Sorting
 import uniffi.hauspost.Unsubscribe
 
@@ -96,18 +98,27 @@ fun ConversationScreen(
     /** Asks the sender of a message to send no more. */
     onUnsubscribe: (message: String) -> Unit = {},
     onForward: () -> Unit = {},
+    folders: List<OwnFolder> = emptyList(),
+    onMove: (Folder, name: String) -> Unit = { _, _ -> },
 ) {
+    val targets = open.targets(folders)
+    var moving by rememberSaveable { mutableStateOf(false) }
+    if (moving) MoveDialog(targets, onClose = { moving = false }) { to, name ->
+        moving = false
+        onMove(to, name)
+    }
     Column(Modifier.fillMaxSize().systemBarsPadding()) {
         Row(Modifier.padding(horizontal = 6.dp, vertical = 8.dp)) {
             IconButton(Icons.Back, stringResource(R.string.back), onBack)
             Spacer(Modifier.weight(1f))
-            if (!open.spam) {
+            if (!open.setAside) {
                 if (open.messages.isEmpty() || open.messages.any { !isMine(it, account) }) IconButton(Icons.Spam, stringResource(R.string.mark_spam), onSpam)
                 if (open.inInbox) IconButton(Icons.Archive, stringResource(R.string.archive), onArchive)
             }
-            IconButton(Icons.Delete, stringResource(R.string.delete), onDelete)
+            if (!open.spam && targets.isNotEmpty()) IconButton(Icons.Folder, stringResource(R.string.move_to)) { moving = true }
+            if (open.from != Folder.Trash) IconButton(Icons.Delete, stringResource(R.string.delete), onDelete)
         }
-        if (open.spam || open.messages.any { it.possibleSpam }) SpamNotice(open.spam, onNotSpam)
+        if (open.spam || !open.setAside && open.messages.any { it.possibleSpam }) SpamNotice(open.spam, onNotSpam)
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 28.dp)) {
             Text(
                 open.subject.ifEmpty { stringResource(R.string.no_subject) }, Modifier.padding(bottom = if (open.sorting == null && open.priority == null) 18.dp else 0.dp).semantics { heading() },

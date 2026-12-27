@@ -235,7 +235,7 @@ fn shows_the_whole_mailbox_and_keeps_up_with_it() {
     assert_eq!(subjects(&engine, Section::Seen), names[..15].iter().rev().cloned().collect::<Vec<_>>());
 
     // Spam goes to the folder that Yahoo learns from.
-    engine.mark_spam(a, &thread("late00")).unwrap();
+    engine.mark_spam(a, &thread("late00"), None).unwrap();
     sync();
     assert_eq!(yahoo.count("Bulk"), 2);
     let commands = yahoo.state().commands.clone();

@@ -305,7 +305,7 @@ private fun HalfSwitch(halves: Halves, other: Boolean, onOther: (Boolean) -> Uni
 
 /** What keeps mail from arriving. Being offline is no fault, so it stays quiet. */
 @Composable
-private fun Problems(state: UiState, onAccount: ((Long) -> Unit)? = null) {
+internal fun Problems(state: UiState, onAccount: ((Long) -> Unit)? = null) {
     val faults = state.problems.filterValues { it !is MailException.Offline }
     state.accounts.forEach { account ->
         when (val problem = faults[account.id]) {
@@ -348,7 +348,7 @@ internal fun Section(title: String, action: @Composable () -> Unit = {}) =
 
 /** [seen] is for lists where read and unread are mixed. */
 @Composable
-internal fun NewRow(row: InboxRow, account: Account, showAccount: Boolean, onPeek: (() -> Unit)? = null, seen: Boolean? = null, onOpen: () -> Unit) {
+internal fun NewRow(row: InboxRow, account: Account, showAccount: Boolean, onPeek: (() -> Unit)? = null, seen: Boolean? = null, sent: Boolean = false, onOpen: () -> Unit) {
     val palette = LocalPalette.current
     val unread = stringResource(R.string.unread)
     Row(
@@ -362,7 +362,7 @@ internal fun NewRow(row: InboxRow, account: Account, showAccount: Boolean, onPee
         Column(Modifier.weight(1f), Arrangement.spacedBy(1.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Row(Modifier.weight(1f), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-                    Text(sender, Modifier.weight(1f, fill = false), fontSize = 16.sp, fontWeight = if (seen == true) FontWeight.Normal else Strong, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(if (sent) stringResource(R.string.to_whom, sender) else sender, Modifier.weight(1f, fill = false), fontSize = 16.sp, fontWeight = if (seen == true) FontWeight.Normal else Strong, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (row.messages > 1u) Small("${row.messages}")
                 }
                 if (row.hasAttachment) Clip()
@@ -376,25 +376,6 @@ internal fun NewRow(row: InboxRow, account: Account, showAccount: Boolean, onPee
                     Line(stringResource(R.string.possible_spam))
                 }
                 Text(row.preview, Modifier.weight(1f), palette.faint, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-        }
-    }
-}
-
-@Composable
-fun SpamScreen(state: UiState, spam: List<InboxRow>, onBack: () -> Unit, onOpen: (InboxRow) -> Unit, list: LazyListState = rememberLazyListState()) {
-    val accounts = state.accounts.associateBy { it.id }
-    Column(Modifier.fillMaxSize().systemBarsPadding()) {
-        Row(Modifier.padding(start = 6.dp, top = 8.dp, end = 6.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(Icons.Back, stringResource(R.string.back), onBack)
-            Text(stringResource(R.string.spam), Modifier.semantics { heading() }, fontSize = 20.sp, fontWeight = Strong)
-        }
-        Problems(state)
-        if (spam.isEmpty()) Text(stringResource(if (state.loadingList) R.string.loading_message else R.string.no_spam), Modifier.padding(16.dp), LocalPalette.current.faint)
-        LazyColumn(state = list) {
-            items(spam, key = { "${it.account} ${it.thread}" }) { row ->
-                // Every row here is spam, so there is no need to say it on each.
-                accounts[row.account]?.let { SeenRow(row.copy(possibleSpam = false), it, suspicious = true) { onOpen(row) } }
             }
         }
     }

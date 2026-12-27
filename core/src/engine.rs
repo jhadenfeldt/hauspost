@@ -5,7 +5,7 @@ use crate::store::{Account, Draft, DraftFile, DraftState, Found, InThread, Inbox
 use crate::text::{Address, forward_subject, html_to_text, join, parse_addresses, reply_subject, with_forwarded, with_quote};
 use crate::unsubscribe::{self, Unsubscribe};
 use crate::{Error, Result};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use crate::priority::{Priority, take_old_choices};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -64,6 +64,56 @@ fn same(a: &str, b: &str) -> bool {
 fn at_hand(store: &Store, account: i64, thread: &str, mine: &[String]) -> Result<Vec<InThread>> {
     let here = store.thread_in(Role::Inbox, account, thread)?;
     if here.is_empty() { store.thread_shown(account, thread, mine) } else { Ok(here) }
+}
+
+/// The mailbox that a folder is in this account.
+fn mailbox_of(store: &Store, account: i64, folder: &Folder) -> Result<Option<String>> {
+    match folder {
+        Folder::Role(role) => store.mailbox(account, *role),
+        Folder::Own { account: of, mailbox } => Ok((*of == account).then(|| mailbox.clone())),
+    }
+}
+
+/// The messages of a conversation that are in a folder.
+fn at(store: &Store, account: i64, thread: &str, folder: &Folder) -> Result<Vec<InThread>> {
+    mailbox_of(store, account, folder)?.map_or(Ok(Vec::new()), |mailbox| store.thread_at(account, thread, &mailbox))
+}
+
+/// A folder that the user made.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OwnFolder {
+    pub account: i64,
+    pub mailbox: String,
+    pub name: String,
+    /// How many of the folders before it this one is in.
+    pub depth: u32,
+}
+
+fn own_folders(all: &[(i64, Mailbox)]) -> Vec<OwnFolder> {
+    const ROLES: [Role; 6] = [Role::Inbox, Role::Archive, Role::Drafts, Role::Sent, Role::Trash, Role::Junk];
+    let is_own = |m: &Mailbox| m.role.as_deref().is_none_or(|r| ROLES.iter().all(|own| own.as_str() != r) && !VIEWS.contains(&r));
+    let parent = |account: i64, m: &Mailbox| all.iter().find(|(a, p)| *a == account && Some(&p.id) == m.parent.as_ref()).map(|(_, p)| p);
+    let mut found = Vec::new();
+    for (account, m) in all.iter().filter(|(_, m)| is_own(m)) {
+        // From the top down to this one. A server that goes in circles gets no further than this.
+        let mut path = vec![(m.name.to_lowercase(), m.id.clone())];
+        let (mut depth, mut name, mut at) = (0, m.name.clone(), m);
+        while let Some(p) = parent(*account, at).filter(|_| path.len() < 20) {
+            if is_own(p) {
+                depth += 1;
+            } else {
+                if p.role.as_deref() != Some("inbox") && depth == 0 {
+                    name = format!("{} / {name}", p.name);
+                }
+                break;
+            }
+            path.insert(0, (p.name.to_lowercase(), p.id.clone()));
+            at = p;
+        }
+        found.push(((*account, path), OwnFolder { account: *account, mailbox: m.id.clone(), name, depth }));
+    }
+    found.sort_by(|(a, _), (b, _)| a.cmp(b));
+    found.into_iter().map(|(_, folder)| folder).collect()
 }
 
 impl Engine {
@@ -267,26 +317,64 @@ impl Engine {
 
     /// What is stored of a conversation, oldest message first.
     pub fn conversation(&self, account: i64, thread: &str) -> Result<Vec<Message>> {
-        self.reader().conversation(account, thread, false)
+        self.reader().conversation(account, thread, None)
     }
 
-    /// The messages of a conversation that are in Junk.
-    pub fn spam_conversation(&self, account: i64, thread: &str) -> Result<Vec<Message>> {
-        self.reader().conversation(account, thread, true)
+    /// The messages of a conversation that are in Junk or in Trash, which [`Engine::conversation`] leaves out.
+    pub fn conversation_in(&self, account: i64, thread: &str, role: Role) -> Result<Vec<Message>> {
+        self.reader().conversation(account, thread, Some(role))
     }
 
-    /// What is stored of the Junk mailboxes, newest first.
-    pub fn spam(&self, account: Option<i64>) -> Result<Vec<InboxRow>> {
-        self.reader().spam(account, 500)
+    /// The folders the user made, in the order of a tree for each account.
+    pub fn folders(&self) -> Result<Vec<OwnFolder>> {
+        Ok(own_folders(&self.reader().mailboxes()?))
     }
 
-    /// Downloads the newest messages in Junk. A sync keeps them up to date from then on.
-    pub fn load_spam(&self, account: i64, backend: &dyn Backend) -> Result<()> {
+    /// Conversations with mail in a folder, newest first. `reached` says for each account that has more mail there
+    /// up to where it was downloaded, as [`Engine::load_folder`] returns it. Mail older than the latest of these is
+    /// left out, because what comes later would fill gaps above mail already on screen.
+    pub fn folder(&self, folder: &Folder, reached: &HashMap<i64, i64>, limit: u32) -> Result<Vec<Found>> {
+        let store = self.reader();
+        let (mailboxes, role) = match folder {
+            Folder::Own { account, mailbox } => (vec![(*account, mailbox.clone())], None),
+            Folder::Role(role) => {
+                let all = store.mailboxes()?.into_iter().filter(|(_, m)| m.role.as_deref() == Some(role.as_str()));
+                (all.map(|(account, m)| (account, m.id)).collect(), Some(*role))
+            }
+        };
+        store.folder(&mailboxes, role, reached.values().copied().max().unwrap_or(i64::MIN), limit)
+    }
+
+    /// Downloads the newest mail in a folder, or older mail, received at `until` at the latest. Returns the `until`
+    /// for the next page, or nothing after the last.
+    pub fn load_folder(&self, account: i64, folder: &Folder, until: Option<i64>, backend: &dyn Backend) -> Result<Option<i64>> {
         let exchange = self.exchange_lock(account);
         let _one_at_a_time = lock(&exchange);
-        let Some(junk) = self.store().mailbox(account, Role::Junk)? else { return Ok(()) };
-        let page = backend.page(&self.remote_id(account)?, &junk, None, PAGE)?;
-        self.store().save_emails(account, &page.emails)
+        let Some(mailbox) = mailbox_of(&self.reader(), account, folder)? else { return Ok(None) };
+        let remote = self.remote_id(account)?;
+        let mut limit = PAGE;
+        let (page, next) = loop {
+            let page = backend.page(&remote, &mailbox, until, limit)?;
+            // As in `load_page`, which says why.
+            let oldest = page.emails.iter().map(|e| e.received_at).min().filter(|at| until.is_none_or(|until| *at < until));
+            if oldest.is_some() || page.emails.len() < limit {
+                break (page, oldest);
+            }
+            limit *= 2;
+        };
+        note!("  a page of {} from a folder", page.emails.len());
+        // A sync does not notice when mail leaves some folders.
+        let there: HashSet<&str> = page.emails.iter().map(|e| e.id.as_str()).collect();
+        let mut gone = self.reader().ids_between(account, &mailbox, next, until)?;
+        gone.retain(|id| !there.contains(id.as_str()));
+        let gone = if gone.is_empty() { gone } else { backend.unwatched(&remote, &gone)? };
+        let mut store = self.store();
+        let waiting: HashSet<String> = store.pending(account)?.into_iter().map(|p| p.email).collect();
+        for id in gone.iter().filter(|id| !waiting.contains(*id)) {
+            store.remove_email(account, id)?;
+        }
+        store.save_emails(account, &page.emails)?;
+        Ok(next)
     }
 
     /// Downloads a conversation, after which it can be read offline.
@@ -341,9 +429,12 @@ impl Engine {
     /// Downloads a file that came with a message, by its place in the list.
     pub fn attachment(&self, account: i64, thread: &str, email: &str, index: usize, backend: &dyn Backend) -> Result<Vec<u8>> {
         let store = self.reader();
-        let messages = [store.conversation(account, thread, false)?, store.conversation(account, thread, true)?];
+        let mut messages = Vec::new();
+        for only in [None, Some(Role::Junk), Some(Role::Trash)] {
+            messages.extend(store.conversation(account, thread, only)?);
+        }
         drop(store);
-        let message = messages.into_iter().flatten().find(|m| m.id == email);
+        let message = messages.into_iter().find(|m| m.id == email);
         let attachment = message.and_then(|m| m.body?.envelope.attachments.into_iter().nth(index));
         let attachment = attachment.ok_or_else(|| Error::Protocol("this message is no longer there".into()))?;
         backend.attachment(&self.remote_id(account)?, email, &attachment)
@@ -419,12 +510,16 @@ impl Engine {
         Ok(all)
     }
 
-    pub fn delete(&self, account: i64, thread: &str) -> Result<Undo> {
+    /// Moves a conversation to Trash, or only what the folder that it was opened `from` has of it.
+    pub fn delete(&self, account: i64, thread: &str, from: Option<&Folder>) -> Result<Undo> {
         let trash = |store: &Store, _| match store.mailbox(account, Role::Trash)? {
             Some(trash) => Ok(EmailUpdate::Mailboxes(vec![trash])),
             None => Err(Error::Protocol("this account has no mailbox for deleted mail".into())),
         };
         let which = |store: &Store| {
+            if let Some(from) = from {
+                return at(store, account, thread, from);
+            }
             for role in [Role::Inbox, Role::Junk] {
                 let messages = store.thread_in(role, account, thread)?;
                 if !messages.is_empty() {
@@ -436,10 +531,54 @@ impl Engine {
         self.move_messages(account, which, trash)
     }
 
-    /// Moves a conversation to Junk. The server's filter learns from it.
-    pub fn mark_spam(&self, account: i64, thread: &str) -> Result<Undo> {
+    /// Moves a conversation to another folder, or only what the folder that it was opened `from` has of it.
+    pub fn move_to(&self, account: i64, thread: &str, from: Option<&Folder>, to: &Folder) -> Result<Undo> {
         let mine = self.mine(account)?;
-        self.move_messages(account, |store| at_hand(store, account, thread, &mine), |store, _| match store.mailbox(account, Role::Junk)? {
+        let mut store = self.store();
+        let to = match (mailbox_of(&store, account, to)?, to) {
+            (Some(to), _) => to,
+            (None, Folder::Role(Role::Archive)) => NEW_ARCHIVE.into(),
+            (None, _) => return Err(Error::Protocol("this folder is no longer there".into())),
+        };
+        let messages = match from {
+            Some(from) => at(&store, account, thread, from)?,
+            None => at_hand(&store, account, thread, &mine)?,
+        };
+        let source = mailbox_of(&store, account, from.unwrap_or(&Folder::Role(Role::Inbox)))?;
+        let archive = store.mailbox(account, Role::Archive)?;
+        let (mut updates, mut undo) = (Vec::new(), Vec::new());
+        for (id, _, now) in messages {
+            let is_in = |m: &Option<String>| m.as_ref().is_some_and(|m| now.contains(m));
+            let mut remove = match &source {
+                Some(source) if is_in(&Some(source.clone())) => vec![source.clone()],
+                // Gmail keeps all mail there, beside the folders it is in.
+                _ if is_in(&archive) && now.len() > 1 => Vec::new(),
+                _ => now.clone(),
+            };
+            remove.retain(|m| *m != to);
+            let add = if now.contains(&to) { Vec::new() } else { vec![to.clone()] };
+            if add.is_empty() && remove.is_empty() {
+                continue;
+            }
+            undo.push((id.clone(), EmailUpdate::Move { add: remove.clone(), remove: add.clone() }));
+            updates.push((id, EmailUpdate::Move { add, remove }));
+        }
+        store.enqueue(account, &updates)?;
+        Ok(Undo { updates: vec![(account, undo)] })
+    }
+
+    /// Moves a conversation to Junk, or only what the folder that it was opened `from` has of it. The server's
+    /// filter learns from it.
+    pub fn mark_spam(&self, account: i64, thread: &str, from: Option<&Folder>) -> Result<Undo> {
+        let mine = self.mine(account)?;
+        let which = |store: &Store| {
+            let Some(from) = from else { return at_hand(store, account, thread, &mine) };
+            let mut messages = store.thread_shown(account, thread, &mine)?;
+            let here = at(store, account, thread, from)?;
+            messages.retain(|m| here.contains(m));
+            Ok(messages)
+        };
+        self.move_messages(account, which, |store, _| match store.mailbox(account, Role::Junk)? {
             Some(junk) => Ok(EmailUpdate::Spam { spam: true, to: vec![junk] }),
             None => Err(Error::Protocol("this account has no mailbox for spam".into())),
         })
@@ -920,7 +1059,11 @@ impl Engine {
             return Ok(());
         }
         let is_new_archive = |m: &String| m == NEW_ARCHIVE;
-        let needs_archive = |u: &EmailUpdate| matches!(u, EmailUpdate::Mailboxes(to) if to.iter().any(is_new_archive));
+        let needs_archive = |u: &EmailUpdate| match u {
+            EmailUpdate::Mailboxes(to) => to.iter().any(is_new_archive),
+            EmailUpdate::Move { add, remove } => add.iter().chain(remove).any(is_new_archive),
+            _ => false,
+        };
         if pending.iter().any(|p| needs_archive(&p.update)) {
             // Another device may have made one since.
             let archive = backend.mailboxes(remote)?.into_iter().find(|m| m.role.as_deref() == Some("archive"));
@@ -934,9 +1077,12 @@ impl Engine {
                 },
             };
             for p in &mut pending {
-                if let EmailUpdate::Mailboxes(to) = &mut p.update {
-                    to.iter_mut().filter(|m| is_new_archive(m)).for_each(|m| *m = archive.clone());
-                }
+                let mailboxes = match &mut p.update {
+                    EmailUpdate::Mailboxes(to) => vec![to],
+                    EmailUpdate::Move { add, remove } => vec![add, remove],
+                    _ => vec![],
+                };
+                mailboxes.into_iter().flatten().filter(|m| is_new_archive(m)).for_each(|m| *m = archive.clone());
             }
         }
         let updates: Vec<_> = pending.iter().map(|p| (p.email.clone(), p.update.clone())).collect();

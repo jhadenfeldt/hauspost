@@ -185,7 +185,43 @@ pub struct Attachment {
 /// How many conversations of each account a search shows. The app has the same number, to say so.
 const MOST_FOUND: u32 = 200;
 
-/// A conversation with mail that was searched for.
+/// A place to look at mail in, or to move it to. All but `Own` are of every account.
+#[derive(Clone, uniffi::Enum)]
+pub enum Folder {
+    Inbox,
+    Sent,
+    Archive,
+    Trash,
+    Spam,
+    /// One that the user made.
+    Own { account: i64, mailbox: String },
+}
+
+impl From<Folder> for core::Folder {
+    fn from(f: Folder) -> Self {
+        let role = match f {
+            Folder::Own { account, mailbox } => return core::Folder::Own { account, mailbox },
+            Folder::Inbox => core::Role::Inbox,
+            Folder::Sent => core::Role::Sent,
+            Folder::Archive => core::Role::Archive,
+            Folder::Trash => core::Role::Trash,
+            Folder::Spam => core::Role::Junk,
+        };
+        core::Folder::Role(role)
+    }
+}
+
+/// A folder that the user made.
+#[derive(uniffi::Record)]
+pub struct OwnFolder {
+    pub account: i64,
+    pub mailbox: String,
+    pub name: String,
+    /// How many of the folders before it this one is in.
+    pub depth: u32,
+}
+
+/// A conversation with mail that was searched for or is in a folder.
 #[derive(uniffi::Record)]
 pub struct Found {
     pub row: InboxRow,
@@ -784,8 +820,13 @@ impl Mail {
     }
 
     /// What is stored of a conversation, oldest message first. Works offline.
-    /// With `spam`, only the messages that are in Junk, and otherwise all but those.
-    pub fn conversation(&self, account: i64, thread: String, spam: bool) -> Result<Vec<Message>> {
+    /// Opened from Spam or Trash, only the messages that are there, and otherwise all but those.
+    pub fn conversation(&self, account: i64, thread: String, from: Option<Folder>) -> Result<Vec<Message>> {
+        let set_aside = match from {
+            Some(Folder::Spam) => Some(core::Role::Junk),
+            Some(Folder::Trash) => Some(core::Role::Trash),
+            _ => None,
+        };
         let senders = self.engine.senders()?;
         let is_mine = |email: &str| senders.iter().any(|s| s.email.eq_ignore_ascii_case(email));
         let message = |m: core::Message| {
@@ -814,10 +855,13 @@ impl Mail {
                 text: body.text,
                 html: body.html,
                 // An answer to spam only tells the sender that somebody reads this address.
-                unsubscribe: body.envelope.unsubscribe.filter(|_| !spam && !mine && !m.possible_spam).map(Into::into),
+                unsubscribe: body.envelope.unsubscribe.filter(|_| set_aside.is_none() && !mine && !m.possible_spam).map(Into::into),
             }
         };
-        let stored = if spam { self.engine.spam_conversation(account, &thread)? } else { self.engine.conversation(account, &thread)? };
+        let stored = match set_aside {
+            Some(role) => self.engine.conversation_in(account, &thread, role)?,
+            None => self.engine.conversation(account, &thread)?,
+        };
         Ok(stored.into_iter().map(message).collect())
     }
 
@@ -860,13 +904,19 @@ impl Mail {
         Ok(Arc::new(Undo(self.engine.archive_all(&conversations)?)))
     }
 
-    pub fn delete(&self, account: i64, thread: String) -> Result<Arc<Undo>> {
-        Ok(Arc::new(Undo(self.engine.delete(account, &thread)?)))
+    /// Moves a conversation to Trash. When it was opened `from` a folder, that is only what is in this folder.
+    pub fn delete(&self, account: i64, thread: String, from: Option<Folder>) -> Result<Arc<Undo>> {
+        Ok(Arc::new(Undo(self.engine.delete(account, &thread, from.map(Into::into).as_ref())?)))
     }
 
-    /// Moves a conversation to Junk, from which the server learns.
-    pub fn mark_spam(&self, account: i64, thread: String) -> Result<Arc<Undo>> {
-        Ok(Arc::new(Undo(self.engine.mark_spam(account, &thread)?)))
+    /// Moves a conversation to another folder, in the same way.
+    pub fn move_to(&self, account: i64, thread: String, from: Option<Folder>, to: Folder) -> Result<Arc<Undo>> {
+        Ok(Arc::new(Undo(self.engine.move_to(account, &thread, from.map(Into::into).as_ref(), &to.into())?)))
+    }
+
+    /// Moves a conversation to Junk, in the same way. The server learns from it.
+    pub fn mark_spam(&self, account: i64, thread: String, from: Option<Folder>) -> Result<Arc<Undo>> {
+        Ok(Arc::new(Undo(self.engine.mark_spam(account, &thread, from.map(Into::into).as_ref())?)))
     }
 
     /// Moves a conversation back to the inbox, or clears the suspicion when it is there.
@@ -874,14 +924,22 @@ impl Mail {
         Ok(Arc::new(Undo(self.engine.mark_not_spam(account, &thread)?)))
     }
 
-    /// What is stored of the Junk mailboxes of all accounts, newest first.
-    pub fn spam(&self) -> Result<Vec<InboxRow>> {
-        Ok(self.engine.spam(None)?.into_iter().map(Into::into).collect())
+    /// The folders the user made, in the order of a tree for each account.
+    pub fn folders(&self) -> Result<Vec<OwnFolder>> {
+        let folder = |f: core::OwnFolder| OwnFolder { account: f.account, mailbox: f.mailbox, name: f.name, depth: f.depth };
+        Ok(self.engine.folders()?.into_iter().map(folder).collect())
     }
 
-    /// Downloads the newest messages in Junk. Uses the network.
-    pub fn load_spam(&self, account: i64) -> Result<()> {
-        self.with_backend(account, |backend| self.engine.load_spam(account, backend))
+    /// What is stored of a folder, newest first. `reached` is what `load_folder` returned last for each account.
+    pub fn folder(&self, folder: Folder, reached: HashMap<i64, i64>, limit: u32) -> Result<Vec<Found>> {
+        let found = self.engine.folder(&folder.into(), &reached, limit)?;
+        Ok(found.into_iter().map(|f| Found { row: f.row.into(), seen: f.seen }).collect())
+    }
+
+    /// Downloads the newest mail in a folder, or the next page. Returns the `until` for the page after it, or null
+    /// when that was all. Uses the network.
+    pub fn load_folder(&self, account: i64, folder: Folder, until: Option<i64>) -> Result<Option<i64>> {
+        self.with_backend(account, |backend| self.engine.load_folder(account, &folder.into(), until, backend))
     }
 
     /// New mail of every group. Take down notifications for anything that is not in it.

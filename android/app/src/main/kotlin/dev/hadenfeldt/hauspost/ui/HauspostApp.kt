@@ -30,6 +30,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -50,6 +51,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -71,7 +73,9 @@ import dev.hadenfeldt.hauspost.UiState
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import uniffi.hauspost.Account
+import uniffi.hauspost.Folder
 import uniffi.hauspost.MailException
+import uniffi.hauspost.OwnFolder
 
 @Composable
 fun HauspostApp(model: MailViewModel) {
@@ -83,14 +87,14 @@ fun HauspostApp(model: MailViewModel) {
             val adding = state.adding
             val open = state.open
             val composing = model.composing
-            val spam = state.spam
+            val folder = state.folder
             val group = state.group
             val search = state.search
             // Opened anew, these start at the top.
             SideEffect {
                 if (search == null) places.forget("search")
                 if (group == null) places.forget("group")
-                if (spam == null) places.forget("spam")
+                if (folder == null) places.forget("folder")
             }
             when {
                 !state.ready -> Unit
@@ -117,14 +121,15 @@ fun HauspostApp(model: MailViewModel) {
                     open.fileToOpen?.let { LaunchedEffect(it) { model.fileOpened(Files.open(context, it.file, it.kind)) } }
                     ConversationScreen(
                         open, state.accounts.first { it.id == open.account }, model::closeConversation,
-                        onReply = model::reply.takeIf { state.senders.isNotEmpty() && !open.spam },
-                        onSpam = { model.markSpam(open.account, open.thread) },
+                        onReply = model::reply.takeIf { state.senders.isNotEmpty() && !open.setAside },
+                        onSpam = { model.markSpam(open.account, open.thread, open.from) },
                         onNotSpam = { model.markNotSpam(open.account, open.thread) },
                         onArchive = { model.archive(open.account, open.thread) },
-                        onDelete = { model.delete(open.account, open.thread) },
+                        onDelete = { model.delete(open.account, open.thread, open.from) },
                         onSort = model::sortSender, state.categories,
                         onPriority = { model.choosePriority(open.account, open.thread, it) }, onUnsubscribe = model::unsubscribe,
                         onFile = model::openFile, onSaveFile = model::saveFile, onForward = model::forward,
+                        folders = state.folders, onMove = model::move,
                     )
                 }
                 search != null -> {
@@ -134,9 +139,9 @@ fun HauspostApp(model: MailViewModel) {
                         onAgain = model::searchAgain, places.at("search", "${search.words} ${search.attached} ${search.account}"),
                     )
                 }
-                spam != null -> {
-                    BackHandler(onBack = model::closeSpam)
-                    SpamScreen(state, spam, onBack = model::closeSpam, model::open, places.at("spam"))
+                folder != null -> {
+                    BackHandler(onBack = model::closeFolder)
+                    FolderScreen(state, folder, onBack = model::closeFolder, model::open, onMore = model::loadMoreOfFolder, places.at("folder"))
                 }
                 state.accounts.any { it.id == state.editing } -> {
                     val account = state.accounts.first { it.id == state.editing }
@@ -191,7 +196,7 @@ fun HauspostApp(model: MailViewModel) {
                 )
             }
             state.toast?.takeIf { composing == null }?.let {
-                val aboveReply = if (open != null && !open.spam && state.senders.isNotEmpty()) ReplyBarHeight else 0.dp
+                val aboveReply = if (open != null && !open.setAside && state.senders.isNotEmpty()) ReplyBarHeight else 0.dp
                 ToastBar(it, onUndo = { model.undo(it) }, onGone = { model.dismiss(it) }, Modifier.align(Alignment.BottomCenter).padding(bottom = aboveReply))
             }
         } }
@@ -273,10 +278,10 @@ private fun Home(state: UiState, model: MailViewModel, places: Places) {
         scrimColor = Color.Black.copy(alpha = .5f),
         drawerContent = {
             Drawer(
-                state.counts[null] ?: 0, state.drafts.size,
+                state.counts[null] ?: 0, state.drafts.size, state.accounts, state.folders,
                 onInbox = { scope.launch { drawer.close() }; model.showTab(null) },
                 onDrafts = { scope.launch { drawer.close() }; model.showDrafts(true) },
-                onSpam = { scope.launch { drawer.close() }; model.showSpam() },
+                onFolder = { scope.launch { drawer.close() }; model.showFolder(it) },
                 onSettings = { scope.launch { drawer.close() }; model.showSettings(true) },
                 onAdd = { scope.launch { drawer.close() }; model.startAdding() },
             )
@@ -296,8 +301,8 @@ private fun Home(state: UiState, model: MailViewModel, places: Places) {
 
 @Composable
 fun Drawer(
-    newCount: Int, draftCount: Int,
-    onInbox: () -> Unit, onDrafts: () -> Unit, onSpam: () -> Unit, onSettings: () -> Unit, onAdd: () -> Unit,
+    newCount: Int, draftCount: Int, accounts: List<Account>, folders: List<OwnFolder>,
+    onInbox: () -> Unit, onDrafts: () -> Unit, onFolder: (Folder) -> Unit, onSettings: () -> Unit, onAdd: () -> Unit,
 ) {
     val palette = LocalPalette.current
     Column(
@@ -315,9 +320,22 @@ fun Drawer(
                 Text(stringResource(R.string.drafts), Modifier.weight(1f))
                 if (draftCount > 0) Text("$draftCount", color = palette.faint)
             }
-            DrawerRow(Modifier.clickable(onClick = onSpam)) {
-                Glyph(Icons.Spam, null)
-                Text(stringResource(R.string.spam), Modifier.weight(1f))
+            listOf(Folder.Sent, Folder.Archive, Folder.Trash, Folder.Spam).forEach {
+                DrawerRow(Modifier.clickable { onFolder(it) }) {
+                    Glyph(it.icon, null)
+                    Text(it.title(folders), Modifier.weight(1f))
+                }
+            }
+            accounts.forEach { account ->
+                val own = folders.filter { it.account == account.id }
+                if (own.isNotEmpty()) {
+                    HorizontalDivider(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), color = palette.line)
+                    // With one account there is nothing to tell apart.
+                    if (accounts.size > 1) Text(account.name, Modifier.padding(start = 10.dp, top = 8.dp, bottom = 4.dp).semantics { heading() }, palette.faint, fontSize = 13.sp)
+                }
+                own.forEach {
+                    DrawerRow(Modifier.clickable { onFolder(it.folder) }) { FolderName(it) }
+                }
             }
         }
         DrawerRow(Modifier.clickable(onClick = onSettings)) {
@@ -362,7 +380,9 @@ fun ToastBar(toast: Toast, onUndo: () -> Unit, onGone: () -> Unit, modifier: Mod
                     Move.Deleted -> R.string.deleted
                     Move.Spam -> R.string.marked_spam
                     Move.NotSpam -> R.string.marked_not_spam
+                    Move.Filed -> R.string.moved_to
                 },
+                toast.to,
             )
             is Toast.Read -> stringResource(R.string.marked_read)
             is Toast.Sending -> stringResource(R.string.sending_from, toast.account)

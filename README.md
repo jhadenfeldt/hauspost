@@ -11,7 +11,8 @@ you like, without Google's services. What swiping does, and the name and color o
 be changed. Touch and hold an account to show several together. If you allow it, names and pictures come
 from the phone's contacts, which stay on the phone. It searches all accounts, on the phone and on the
 server. Attachments can be opened, saved, sent and passed on, and other apps can share
-to it. The Mac app comes later.
+to it. The menu shows Sent, Archive, Trash and Spam of all accounts together, and your own folders, to
+which mail can be moved. The Mac app comes later.
 
 ## Plan
 
@@ -51,7 +52,7 @@ Stalwart server is used at its best.
 
 - **Gmail** needs an [app password](https://myaccount.google.com/apppasswords), because Google does
   not accept the normal one in mail apps. Everything else is known already. Archiving and deleting
-  work as they do in Gmail, and it stores sent mail itself. "All Mail" must be visible to IMAP,
+  work as they do in Gmail, and it stores sent mail itself. Labels are folders here. "All Mail" must be visible to IMAP,
   as it is unless you changed that in Gmail's settings.
 - **Yahoo** needs an [app password](https://login.yahoo.com/account/security) too, which Yahoo does
   not offer for every account. By default it shows apps only the newest messages of a large folder.

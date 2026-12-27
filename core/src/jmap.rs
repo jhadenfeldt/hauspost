@@ -24,8 +24,8 @@ const LIST_ID: &str = "header:List-Id:asText";
 const PRECEDENCE: &str = "header:Precedence:asText";
 const AUTO_SUBMITTED: &str = "header:Auto-Submitted:asText";
 const FEEDBACK_ID: &str = "header:Feedback-ID:asText";
-const EMAIL_PROPERTIES: [&str; 17] = [
-    "id", "threadId", "mailboxIds", "keywords", "from", "subject", "preview", "receivedAt", "hasAttachment",
+const EMAIL_PROPERTIES: [&str; 18] = [
+    "id", "threadId", "mailboxIds", "keywords", "from", "to", "subject", "preview", "receivedAt", "hasAttachment",
     SPAM_STATUS, SPAM_SCORE, LIST_UNSUBSCRIBE, LIST_POST, LIST_ID, PRECEDENCE, AUTO_SUBMITTED, FEEDBACK_ID,
 ];
 
@@ -377,6 +377,7 @@ fn parse_email(e: &Value) -> Result<Email> {
         mailboxes: e["mailboxIds"].as_object().into_iter().flatten().map(|(id, _)| id.clone()).collect(),
         from_name: text(&from["name"]),
         from_address: text(&from["email"]),
+        to: addresses(&e["to"]).into_iter().take(MOST_TO).collect(),
         subject: text(&e["subject"]),
         preview: text(&e["preview"]),
         received_at: received.as_second(),
@@ -517,7 +518,7 @@ impl Backend for JmapBackend {
 
     fn conversation(&self, account: &str, thread: &str, _: &[String]) -> Result<Vec<(Email, Body)>> {
         let properties: Vec<_> =
-            EMAIL_PROPERTIES.iter().chain(&["textBody", "htmlBody", "bodyValues", "replyTo", "to", "cc", "messageId", "references", "attachments", UNSUBSCRIBE_POST]).collect();
+            EMAIL_PROPERTIES.iter().chain(&["textBody", "htmlBody", "bodyValues", "replyTo", "cc", "messageId", "references", "attachments", UNSUBSCRIBE_POST]).collect();
         let answers = self.call(&[
             ("Thread/get", json!({ "accountId": account, "ids": [thread] })),
             ("Email/get", json!({
@@ -646,6 +647,10 @@ impl Backend for JmapBackend {
                         EmailUpdate::Mailboxes(to) => {
                             let to: Map<_, _> = to.iter().map(|m| (m.clone(), json!(true))).collect();
                             json!({ "mailboxIds": to })
+                        }
+                        EmailUpdate::Move { add, remove } => {
+                            let to = |list: &[String], value: Value| list.iter().map(|m| (format!("mailboxIds/{m}"), value.clone())).collect::<Vec<_>>();
+                            Value::Object(to(remove, Value::Null).into_iter().chain(to(add, json!(true))).collect())
                         }
                         EmailUpdate::Spam { spam, to } => {
                             let to: Map<_, _> = to.iter().map(|m| (m.clone(), json!(true))).collect();

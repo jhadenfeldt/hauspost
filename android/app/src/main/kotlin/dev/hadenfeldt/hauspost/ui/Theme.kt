@@ -111,6 +111,8 @@ object Icons {
     val PassOn = icon("M14 6l6 5.5-6 5.5v-3.5c-5 0-8 1.5-10 5 0-6 3.5-9.5 10-9.5z")
     val Down = icon("M6 9.5l6 6 6-6")
     val Up = icon("M6 14.5l6-6 6 6")
+    val Sent = icon("M4 11.500L20 4l-6.500 16-3-6.500zM10.500 13.500L20 4")
+    val Folder = icon("M4 6h6l2 2.500h8V19H4z")
     val Move = icon("M4 8.500h14M14 4.500l4 4-4 4M20 15.500H6M10 11.500l-4 4 4 4")
     val Forward = icon("M9 5l7 7-7 7")
     val Draft = icon("M6 3.5h8l4 4v13H6zM14 3.5v4h4M9 12h6M9 16h4")

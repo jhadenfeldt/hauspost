@@ -48,6 +48,21 @@ pub struct Mailbox {
     pub role: Option<String>,
 }
 
+/// Mailboxes that only show mail that is kept elsewhere.
+pub(crate) const VIEWS: [&str; 3] = ["all", "flagged", "important"];
+
+/// A place to look at mail in, or to move it to.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Folder {
+    /// The mailbox with this purpose, of every account.
+    Role(Role),
+    /// A folder that the user made, in one account.
+    Own { account: i64, mailbox: String },
+}
+
+/// How many recipients of a message a list needs to know.
+pub(crate) const MOST_TO: usize = 5;
+
 /// A group of the inbox. The most important one comes first.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -67,6 +82,8 @@ pub struct Email {
     pub mailboxes: Vec<String>,
     pub from_name: String,
     pub from_address: String,
+    /// The first of those it went to.
+    pub to: Vec<Address>,
     pub subject: String,
     pub preview: String,
     /// Unix time in seconds.
@@ -200,6 +217,8 @@ pub enum EmailUpdate {
     Flagged(bool),
     /// The full set of mailboxes the message is in afterwards.
     Mailboxes(Vec<String>),
+    /// Changes only these, and leaves it in any others.
+    Move { add: Vec<String>, remove: Vec<String> },
     /// Says whether it is spam, from which the server learns, and moves it to these mailboxes.
     Spam { spam: bool, to: Vec<String> },
 }

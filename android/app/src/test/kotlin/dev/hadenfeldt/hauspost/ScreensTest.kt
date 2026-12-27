@@ -54,7 +54,9 @@ import dev.hadenfeldt.hauspost.ui.ReplyBarHeight
 import dev.hadenfeldt.hauspost.ui.SettingsScreen
 import dev.hadenfeldt.hauspost.ui.AccountScreen
 import dev.hadenfeldt.hauspost.ui.SearchScreen
-import dev.hadenfeldt.hauspost.ui.SpamScreen
+import dev.hadenfeldt.hauspost.ui.FolderScreen
+import dev.hadenfeldt.hauspost.ui.MoveDialog
+import dev.hadenfeldt.hauspost.ui.targets
 import dev.hadenfeldt.hauspost.ui.ToastBar
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -71,11 +73,13 @@ import uniffi.hauspost.Category
 import uniffi.hauspost.Draft
 import uniffi.hauspost.DraftFile
 import uniffi.hauspost.FoundAccount
+import uniffi.hauspost.Folder
 import uniffi.hauspost.Found
 import uniffi.hauspost.InboxRow
 import uniffi.hauspost.MailException
 import uniffi.hauspost.Message
 import uniffi.hauspost.NoHandle
+import uniffi.hauspost.OwnFolder
 import uniffi.hauspost.Sender
 import uniffi.hauspost.Sorting
 import uniffi.hauspost.Undo
@@ -117,6 +121,10 @@ class ScreensTest {
         ready = true, accounts = listOf(home, studio, team), new = new, seen = seen,
         counts = mapOf(null to 3, 1L to 1, 2L to 1, 3L to 1),
         senders = listOf(Sender(1, "a", home.username), Sender(2, "a", studio.username), Sender(3, "a", team.username)),
+    )
+    private val folders = listOf(
+        OwnFolder(1, "a", "Allotment", 0u), OwnFolder(1, "b", "Travel", 0u), OwnFolder(1, "c", "Norway", 1u), OwnFolder(1, "d", "Cabin", 2u),
+        OwnFolder(2, "e", "Archive / 2024", 0u), OwnFolder(2, "f", "Contracts and agreements with the landlord and the neighbours", 0u),
     )
     private val conversation = OpenConversation(
         1, "t", "Cabin keys for the weekend", loading = false,
@@ -399,7 +407,7 @@ class ScreensTest {
 
     @Test fun conversationLight() = show("conversation-light", dark = false) { ConversationScreen(conversation, home, {}, {}, {}, {}, {}, {}, {}) }
 
-    @Test fun drawer() = show("drawer") { Drawer(3, 2, {}, {}, {}, {}, {}) }
+    @Test fun drawer() = show("drawer") { Drawer(3, 2, inbox.accounts, folders, {}, {}, {}, {}, {}) }
 
     @Test fun add1() = show("add-1") {
         AddAccountScreen(AddAccount(address = "sam@garden.example", server = "", error = MailException.ServerNotFound()), true, {}, {}, {}, {})
@@ -462,7 +470,7 @@ class ScreensTest {
         ConversationScreen(conversation.copy(messages = conversation.messages.map { it.copy(possibleSpam = true) }), home, {}, {}, {}, {}, {}, {}, {})
     }
 
-    @Test fun spamOpen() = show("conversation-spam") { ConversationScreen(conversation.copy(spam = true), home, {}, null, {}, {}, {}, {}, {}) }
+    @Test fun spamOpen() = show("conversation-spam") { ConversationScreen(conversation.copy(from = Folder.Spam), home, {}, null, {}, {}, {}, {}, {}) }
 
     @Composable
     private fun Searching(search: Search, onSearch: (String, Boolean) -> Unit = { _, _ -> }, onAccount: (Long?) -> Unit = {}, onOpen: (InboxRow) -> Unit = {}) =
@@ -505,7 +513,45 @@ class ScreensTest {
         assertEquals(listOf("2 1 porch.jpg"), did)
     }
 
-    @Test fun spam() = show("spam") { SpamScreen(inbox, listOf(prize) + seen, {}, {}) }
+    @Test fun folder() = show("folder") {
+        FolderScreen(inbox.copy(folders = folders), OpenFolder(Folder.Own(1, "b"), (new + seen).filter { it.account == 1L }.mapIndexed { i, it -> Found(it, i > 0) }, loading = false), {}, {}, {})
+    }
+
+    @Test fun sentMail() = show("sent", dark = false) {
+        val rows = listOf(row(home, "Nora Lindqvist, Per Dahl", "Re: Cabin keys", "Thank you, we will take good care of it.", at("10:02"))) + seen.filter { it.account != 3L }
+        FolderScreen(inbox, OpenFolder(Folder.Sent, rows.map { Found(it, true) }, loading = false, failed = true), {}, {}, {})
+    }
+
+    /** The end of the list asks for more, once for each page. */
+    @Test fun folderAsksForMore() {
+        var asked = 0
+        var open by mutableStateOf(OpenFolder(Folder.Sent, seen.map { Found(it, true) }, loading = false, more = true))
+        compose.setContent { HauspostTheme { FolderScreen(inbox, open, {}, {}, { asked++; open = open.copy(loading = true) }) } }
+        compose.waitForIdle()
+        assertEquals(1, asked)
+        open = open.copy(loading = false)
+        compose.waitForIdle()
+        assertEquals(2, asked)
+        open = open.copy(loading = false, more = false)
+        compose.waitForIdle()
+        assertEquals(2, asked)
+    }
+
+    @Test fun moveSomewhere() = show("move") { MoveDialog(conversation.copy(from = Folder.Sent).targets(folders), {}, { _, _ -> }) }
+
+    @Test fun whereMailCanGo() {
+        fun names(open: OpenConversation) = open.targets(folders).map { (folder, own) -> own?.name ?: folder.javaClass.simpleName }
+        assertEquals(listOf("Allotment", "Travel", "Norway", "Cabin"), names(conversation))
+        assertEquals(listOf("Inbox", "Archive", "Allotment", "Travel", "Cabin"), names(conversation.copy(from = Folder.Own(1, "c"))))
+        assertEquals(listOf("Inbox"), names(conversation.copy(account = 3, from = Folder.Archive)))
+        assertEquals(emptyList<String>(), names(conversation.copy(account = 3))) // Archive has its own button
+    }
+
+    @Test fun deletedOpen() = show("conversation-trash") { ConversationScreen(conversation.copy(from = Folder.Trash, inInbox = false), home, {}, null, {}, {}, {}, {}, {}, folders = folders) }
+
+    @Test fun conversationWithFolders() = show("conversation-folders") { ConversationScreen(conversation, home, {}, {}, {}, {}, {}, {}, {}, folders = folders) }
+
+    @Test fun spam() = show("spam") { FolderScreen(inbox, OpenFolder(Folder.Spam, (listOf(prize) + seen).map { Found(it, true) }, loading = false), {}, {}, {}) }
 
     private val reply = Draft(
         1, 1, "a", "Nora Lindqvist <nora@lindqvist.example>", "", "", "Re: Cabin keys for the weekend",

@@ -176,7 +176,7 @@ fn subjects(engine: &Engine, section: Section) -> Vec<String> {
 
 fn thread(engine: &Engine, subject: &str) -> String {
     let rows = [Section::New, Section::Seen].into_iter().flat_map(|s| engine.inbox(None, s, 0, 1000).unwrap());
-    rows.chain(engine.spam(None).unwrap()).find(|r| r.subject == subject).unwrap().thread
+    rows.chain(spam(engine)).find(|r| r.subject == subject).unwrap().thread
 }
 
 #[test]
@@ -238,7 +238,7 @@ fn mail_moves_and_comes_back() {
 
     // Actions on several messages at once.
     let undo_archive = engine.archive(a, &thread(&engine, "one")).unwrap(); // there is no Archive at first
-    let undo_delete = engine.delete(a, &thread(&engine, "two")).unwrap();
+    let undo_delete = engine.delete(a, &thread(&engine, "two"), None).unwrap();
     engine.mark_seen(a, &thread(&engine, "three"), true).unwrap();
     engine.mark_seen(a, &thread(&engine, "four"), true).unwrap();
     sync_all(&engine, a, &alice);
@@ -290,17 +290,17 @@ fn spam_goes_to_junk_and_back() {
     let engine = Engine::in_memory().unwrap();
     let b = add(&engine, &bob);
     sync_all(&engine, b, &bob);
-    engine.load_spam(b, &bob).unwrap();
+    engine.load_folder(b, &Folder::Role(Role::Junk), None, &bob).unwrap();
     let inbox = |engine: &Engine| {
         let mut rows: Vec<_> = engine.inbox(None, Section::New, 0, 9).unwrap().into_iter().map(|r| (r.subject, r.possible_spam)).collect();
         rows.sort();
         rows
     };
     assert_eq!(inbox(&engine), [("doubtful".into(), true), ("fine".into(), false), ("forged".into(), true)]);
-    engine.mark_spam(b, &thread(&engine, "forged")).unwrap();
+    engine.mark_spam(b, &thread(&engine, "forged"), None).unwrap();
     engine.mark_not_spam(b, &thread(&engine, "doubtful")).unwrap();
     engine.mark_not_spam(b, &thread(&engine, "caught")).unwrap();
-    let undo = engine.mark_spam(b, &thread(&engine, "fine")).unwrap();
+    let undo = engine.mark_spam(b, &thread(&engine, "fine"), None).unwrap();
     sync_all(&engine, b, &bob);
     assert_eq!(person.all().iter().find(|m| m.0 == "forged").unwrap().2, ["$junk"]);
     engine.undo(&undo).unwrap();
@@ -310,10 +310,10 @@ fn spam_goes_to_junk_and_back() {
     let (phone, on_phone) = (Engine::in_memory().unwrap(), sign_in("bob"));
     let p = add(&phone, &on_phone);
     sync_all(&phone, p, &on_phone);
-    phone.load_spam(p, &on_phone).unwrap();
+    phone.load_folder(p, &Folder::Role(Role::Junk), None, &on_phone).unwrap();
     for engine in [&engine, &phone] {
         assert_eq!(inbox(engine), [("caught".into(), false), ("doubtful".into(), false), ("fine".into(), false)]);
-        assert_eq!(engine.spam(None).unwrap().into_iter().map(|r| r.subject).collect::<Vec<_>>(), ["forged"]);
+        assert_eq!(spam(engine).into_iter().map(|r| r.subject).collect::<Vec<_>>(), ["forged"]);
     }
 }
 
@@ -541,6 +541,7 @@ fn searches_every_folder() {
 #[test]
 #[ignore = "needs dev/stalwart.sh up"]
 fn mail_in_other_folders_follows_the_server() {
+    let _turn = my_turn();
     let person = Person::start_empty("bob");
     let old: Vec<_> = person.mailboxes().iter().filter(|m| m["name"] == "Projects").map(|m| m["id"].clone()).collect();
     for id in old {
@@ -583,4 +584,63 @@ fn mail_in_other_folders_follows_the_server() {
     assert!(gone.is_empty());
     person.destroy(json!({}));
     jmap("bob", json!([["Mailbox/set", { "accountId": person.remote, "destroy": [id] }, "0"]]));
+}
+
+#[test]
+#[ignore = "needs dev/stalwart.sh up"]
+fn mail_moves_between_folders() {
+    let _turn = my_turn();
+    let person = Person::start_empty("bob");
+    // Twice, because a folder with others in it stays.
+    let clean = || for m in (0..2).flat_map(|_| person.mailboxes()).filter(|m| m["role"].is_null()) {
+        jmap("bob", json!([["Mailbox/set", { "accountId": person.remote, "destroy": [m["id"]], "onDestroyRemoveEmails": true }, "0"]]));
+    };
+    clean();
+    let make = |name: &str, parent: Value| {
+        let got = jmap("bob", json!([["Mailbox/set", { "accountId": person.remote, "create": { "m": { "name": name, "parentId": parent } } }, "0"]]));
+        got[0][1]["created"]["m"]["id"].clone()
+    };
+    let work = make("Aufträge", Value::Null);
+    make("Fertig", work);
+    for (minute, subject) in [(1, "one"), (2, "two")] {
+        person.simple(minute, subject);
+    }
+    person.receive("sent", 3, "From: bob@example.org\nTo: Nora <nora@example.net>, ben@example.net\nSubject: three\nMessage-ID: <three@example.net>\n\nHi\n");
+    let bob = sign_in("bob");
+    let engine = Engine::in_memory().unwrap();
+    let b = add(&engine, &bob);
+    sync_all(&engine, b, &bob);
+    let folders = engine.folders().unwrap();
+    assert_eq!(folders.iter().map(|f| (f.name.as_str(), f.depth)).collect::<Vec<_>>(), [("Aufträge", 0), ("Fertig", 1)]);
+    let done = Folder::Own { account: b, mailbox: folders[1].mailbox.clone() };
+    let list = |folder: &Folder| {
+        engine.load_folder(b, folder, None, &bob).unwrap();
+        engine.folder(folder, &Default::default(), 9).unwrap().into_iter().map(|f| (f.row.from_name, f.row.subject)).collect::<Vec<_>>()
+    };
+    assert_eq!(list(&Folder::Role(Role::Sent)), [("Nora, ben@example.net".into(), "three".into())]);
+
+    let undo = engine.move_to(b, &thread(&engine, "one"), None, &done).unwrap();
+    engine.move_to(b, &thread(&engine, "two"), None, &done).unwrap();
+    sync_all(&engine, b, &bob);
+    assert_eq!((subjects(&engine, Section::New).len(), list(&done).len()), (0, 2));
+    engine.undo(&undo).unwrap();
+    sync_all(&engine, b, &bob);
+    assert_eq!((subjects(&engine, Section::New), list(&done).len()), (vec!["one".into()], 1));
+
+    // From there to Trash, which a sync does not look at either.
+    let two = engine.folder(&done, &Default::default(), 9).unwrap().remove(0).row.thread;
+    engine.delete(b, &two, Some(&done)).unwrap();
+    sync_all(&engine, b, &bob);
+    let trash = Folder::Role(Role::Trash);
+    assert_eq!((list(&done).len(), list(&trash).len()), (0, 1));
+    engine.load_conversation(b, &two, &bob).unwrap();
+    assert!(engine.conversation_in(b, &two, Role::Trash).unwrap()[0].body.is_some());
+    person.destroy(json!({ "inMailbox": person.mailbox("trash") }));
+    assert_eq!(list(&trash), []);
+    clean();
+}
+
+/// What is stored of Junk.
+fn spam(engine: &Engine) -> Vec<InboxRow> {
+    engine.folder(&Folder::Role(Role::Junk), &Default::default(), 999).unwrap().into_iter().map(|f| f.row).collect()
 }

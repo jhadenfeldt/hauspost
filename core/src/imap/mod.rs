@@ -29,7 +29,7 @@ use wire::{Answer, Connection, Item, get, numbers, quote, sets};
 const MANY: usize = 2000;
 /// Most of a message's text that is downloaded, in bytes.
 const MOST_TEXT: usize = 1_000_000;
-const LIST_HEADERS: &str = "BODY.PEEK[HEADER.FIELDS (FROM SUBJECT MESSAGE-ID REFERENCES IN-REPLY-TO X-SPAM-STATUS X-SPAM-SCORE \
+const LIST_HEADERS: &str = "BODY.PEEK[HEADER.FIELDS (FROM TO SUBJECT MESSAGE-ID REFERENCES IN-REPLY-TO X-SPAM-STATUS X-SPAM-SCORE \
     LIST-UNSUBSCRIBE LIST-ID LIST-POST PRECEDENCE AUTO-SUBMITTED FEEDBACK-ID)]";
 const SENT_HEADERS: &str = "BODY.PEEK[HEADER.FIELDS (TO CC BCC MESSAGE-ID REFERENCES IN-REPLY-TO)]";
 /// How to search for Google's own groups. Its other tabs, Social and Forums, are Updates here too.
@@ -117,7 +117,9 @@ fn read_folders<'a>(lines: impl Iterator<Item = &'a [Item]>, gmail: bool) -> (Ve
         let [marks, separator, id, ..] = line else { continue };
         let marked = |mark: &str| marks.list().iter().any(|m| m.is(mark));
         let id = id.text();
-        if marked("\\Noselect") || marked("\\NonExistent") || folders.iter().any(|f: &Folder| f.id == id) {
+        // These only show mail that is in other folders too.
+        let is_view = marked("\\Flagged") || marked("\\Important") || (marked("\\All") && !gmail);
+        if is_view || marked("\\Noselect") || marked("\\NonExistent") || folders.iter().any(|f: &Folder| f.id == id) {
             continue;
         }
         let separator = separator.text();
@@ -151,6 +153,15 @@ fn read_folders<'a>(lines: impl Iterator<Item = &'a [Item]>, gmail: bool) -> (Ve
         }
     }
     let gmail = gmail && has(&folders, Role::Archive);
+    // The name of a folder that holds no mail itself is needed to tell those in it apart.
+    let ids: Vec<String> = folders.iter().map(|f| f.id.clone()).collect();
+    for f in &mut folders {
+        if f.role.is_none() && let Some(parent) = f.parent.take_if(|p| !ids.contains(p) && !p.starts_with('[')) {
+            let separator = f.id[parent.len()..].chars().next().unwrap_or('/');
+            let above = parent.split(separator).filter(|name| !name.eq_ignore_ascii_case("INBOX")).map(decode_name);
+            f.name = above.chain([f.name.clone()]).collect::<Vec<_>>().join(" / ");
+        }
+    }
     (folders, gmail)
 }
 
@@ -454,6 +465,7 @@ impl Session {
             mailboxes: self.mailboxes_of(folder, items),
             from_name: from.as_ref().and_then(|f| f.name()).unwrap_or_default().into(),
             from_address: from.as_ref().and_then(|f| f.address()).unwrap_or_default().into(),
+            to: mime::addresses(message.to()).into_iter().take(MOST_TO).collect(),
             subject: message.subject().unwrap_or_default().into(),
             preview: String::new(),
             received_at: received_at(items)?,
@@ -491,10 +503,18 @@ impl Session {
 
     /// When each message of a mailbox arrived, newest first.
     fn dates(&mut self, mailbox: &str) -> Result<(String, Dates)> {
-        let all = self.folder(Role::Archive).filter(|_| self.gmail);
-        let (folder, what) = match all {
-            Some(all) if mailbox.eq_ignore_ascii_case("INBOX") => (all, "X-GM-RAW \"in:inbox\""),
-            _ => (mailbox.to_string(), "UNDELETED"),
+        let here = || (mailbox.to_string(), "UNDELETED".to_string());
+        let (folder, what) = match self.folder(Role::Archive).filter(|_| self.gmail) {
+            None => here(),
+            // There a message has the same number whatever folder it is looked for in.
+            Some(all) => match self.folders.iter().find(|f| f.id == mailbox).and_then(|f| f.role) {
+                Some(Role::Trash | Role::Junk) => here(),
+                Some(Role::Inbox) => (all, "X-GM-RAW \"in:inbox\"".into()),
+                Some(Role::Sent) => (all, "X-GM-RAW \"in:sent\"".into()),
+                Some(Role::Drafts) => (all, "X-GM-RAW \"in:drafts\"".into()),
+                Some(Role::Archive) => (all, "X-GM-RAW \"-in:inbox -in:sent -in:drafts\"".into()),
+                None => (all, format!("X-GM-LABELS {}", quote(mailbox)?)),
+            },
         };
         let state = self.select(&folder)?;
         if let Some((known, before, dates)) = &self.dates
@@ -511,7 +531,7 @@ impl Session {
             }
             got.retain(|_, items| !get(items, "FLAGS").is_some_and(|f| f.list().iter().any(|f| f.is("\\Deleted"))));
         } else {
-            let uids = self.search(&folder, what)?;
+            let uids = self.search(&folder, &what)?;
             got = self.fetch(&folder, &uids, "INTERNALDATE")?;
         }
         let mut dates: Vec<_> = got.iter().filter_map(|(uid, items)| Some((received_at(items)?, *uid))).collect();
@@ -604,6 +624,7 @@ impl Session {
             EmailUpdate::Seen(on) => self.store(&set, &format!("{}FLAGS.SILENT (\\Seen)", sign(*on)))?,
             EmailUpdate::Flagged(on) => self.store(&set, &format!("{}FLAGS.SILENT (\\Flagged)", sign(*on)))?,
             EmailUpdate::Mailboxes(to) => return self.place(ids, &set, to),
+            EmailUpdate::Move { add, remove } => return self.shift(ids, &set, add, remove),
             EmailUpdate::Spam { spam, to } => {
                 if !self.gmail {
                     for (on, word) in [(*spam, "$Junk"), (!spam, "$NotJunk")] {
@@ -644,10 +665,32 @@ impl Session {
                 done
             }
             None => {
-                self.move_to(ids, set, if in_inbox { "INBOX" } else { &all })?;
+                let label = self.folders.iter().find(|f| f.role.is_none() && to.contains(&f.id)).map(|f| f.id.clone());
+                self.move_to(ids, set, if in_inbox { "INBOX" } else { label.as_ref().unwrap_or(&all) })?;
                 self.find_again(ids, &all)
             }
         }
+    }
+
+    /// Adds and removes places. Elsewhere than at Gmail, a message is only in one.
+    fn shift(&mut self, ids: &[Id], set: &str, add: &[String], remove: &[String]) -> Result<Vec<Outcome>> {
+        let is_kept = self.gmail && self.folder(Role::Archive).as_ref() == Some(&ids[0].folder);
+        let goes_away = [Role::Trash, Role::Junk].into_iter().filter_map(|r| self.folder(r)).any(|f| add.contains(&f));
+        if !is_kept || goes_away {
+            return if add.is_empty() { Ok(vec![Outcome::Done; ids.len()]) } else { self.place(ids, set, add) };
+        }
+        for (sign, places) in [('+', add), ('-', remove)] {
+            let label = |f: &Folder| match f.role {
+                Some(Role::Inbox) => Some(Ok("\\Inbox".to_string())),
+                Some(_) => None,
+                None => Some(quote(&f.id)),
+            };
+            let labels: Vec<String> = self.folders.iter().filter(|f| places.contains(&f.id)).filter_map(label).collect::<Result<_>>()?;
+            if !labels.is_empty() {
+                self.store(set, &format!("{sign}X-GM-LABELS ({})", labels.join(" ")))?;
+            }
+        }
+        Ok(vec![Outcome::Done; ids.len()])
     }
 
     fn move_to(&mut self, ids: &[Id], set: &str, to: &str) -> Result<Vec<Outcome>> {
@@ -858,6 +901,9 @@ impl Backend for ImapBackend {
         self.with(|s| {
             // Later pages do not need the sync position.
             let cursor = if until.is_none() { s.cursor()? } else { Cursor::new() };
+            if until.is_none() {
+                s.dates = None; // Gmail does not say when only the labels change
+            }
             let (folder, dates) = s.dates(mailbox)?;
             let uids: Vec<u32> = dates.iter().filter(|(at, _)| until.is_none_or(|until| *at <= until)).take(limit).map(|(_, uid)| *uid).collect();
             let emails = s.read(&folder, &uids, true)?.into_iter().map(|(_, email, _)| email).collect();
@@ -1236,11 +1282,11 @@ mod tests {
         );
         assert_eq!(german, [
             ("INBOX".into(), Some(Role::Inbox)), ("Entwürfe".into(), Some(Role::Drafts)), ("Papierkorb".into(), Some(Role::Trash)),
-            ("Spam".into(), None), ("R&D".into(), None),
+            ("A / Spam".into(), None), ("R&D".into(), None),
         ]);
         // What the server says wins over the name.
         let (marked, _) = folders(b"() \"/\" Sent\n(\\Sent) \"/\" Verschickt\n(\\All) \"/\" Everything", false);
-        assert_eq!(marked, [("Sent".into(), None), ("Verschickt".into(), Some(Role::Sent)), ("Everything".into(), None)]);
+        assert_eq!(marked, [("Sent".into(), None), ("Verschickt".into(), Some(Role::Sent))]);
         let (google, gmail) = folders(b"() \"/\" INBOX\n(\\Noselect) \"/\" \"[Gmail]\"\n(\\All) \"/\" \"[Gmail]/Alle Nachrichten\"", true);
         assert!(gmail);
         assert_eq!(google[1], ("Alle Nachrichten".into(), Some(Role::Archive)));

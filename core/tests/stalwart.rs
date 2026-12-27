@@ -156,7 +156,7 @@ fn unified_inbox_across_two_logins_and_a_shared_mailbox() {
 
     // The same in the shared mailbox.
     let three = inbox(&engine, Some(t), Section::New)[0].thread.clone();
-    engine.delete(t, &three).unwrap();
+    engine.delete(t, &three, None).unwrap();
     sync_all(&engine, t, &alice);
     assert_eq!(subjects(&engine, None, Section::New), ["four", "two"]);
     assert!(!engine.has_unsent_actions(t).unwrap());
@@ -338,20 +338,20 @@ fn spam_is_recognized_and_reported() {
     let engine = Engine::in_memory().unwrap();
     let b = engine.add_account(&SERVER, "bob@example.org", &account).unwrap();
     sync_all(&engine, b, &bob);
-    engine.load_spam(b, &bob).unwrap();
+    engine.load_folder(b, &Folder::Role(Role::Junk), None, &bob).unwrap();
     let listed = || {
         let mut rows: Vec<_> = inbox(&engine, None, Section::New).into_iter().map(|r| (r.subject, r.possible_spam)).collect();
         rows.sort();
         rows
     };
     assert_eq!(listed(), [("doubtful".into(), true), ("fine".into(), false), ("forged".into(), true)]);
-    assert_eq!(engine.spam(None).unwrap()[0].subject, "caught");
+    assert_eq!(spam(&engine)[0].subject, "caught");
 
     let thread = |s: &str| {
-        let rows = inbox(&engine, None, Section::New).into_iter().chain(engine.spam(None).unwrap());
+        let rows = inbox(&engine, None, Section::New).into_iter().chain(spam(&engine));
         rows.into_iter().find(|r| r.subject == s).unwrap().thread
     };
-    engine.mark_spam(b, &thread("forged")).unwrap();
+    engine.mark_spam(b, &thread("forged"), None).unwrap();
     engine.mark_not_spam(b, &thread("doubtful")).unwrap();
     engine.mark_not_spam(b, &thread("caught")).unwrap();
     sync_all(&engine, b, &bob);
@@ -361,11 +361,11 @@ fn spam_is_recognized_and_reported() {
     let phone = Engine::in_memory().unwrap();
     let p = phone.add_account(&SERVER, "bob@example.org", &account).unwrap();
     sync_all(&phone, p, &bob);
-    phone.load_spam(p, &bob).unwrap();
+    phone.load_folder(p, &Folder::Role(Role::Junk), None, &bob).unwrap();
     let mut rows: Vec<_> = inbox(&phone, None, Section::New).into_iter().map(|r| (r.subject, r.possible_spam)).collect();
     rows.sort();
     assert_eq!(rows, [("caught".into(), false), ("doubtful".into(), false), ("fine".into(), false)]);
-    assert_eq!(phone.spam(None).unwrap().into_iter().map(|r| r.subject).collect::<Vec<_>>(), ["forged"]);
+    assert_eq!(spam(&phone).into_iter().map(|r| r.subject).collect::<Vec<_>>(), ["forged"]);
 }
 
 #[test]
@@ -492,4 +492,59 @@ fn searches_mail_that_is_not_on_the_phone() {
     assert_eq!(files.iter().map(|f| (f.name.as_str(), f.kind.as_str())).collect::<Vec<_>>(), [("a.pdf", "application/pdf")]);
     assert_eq!(engine.attachment(b, &thread, &message.id, 0, &bob).unwrap(), b"x");
     assert!(engine.attachment(b, &thread, &message.id, 1, &bob).is_err());
+}
+
+#[test]
+#[ignore = "needs dev/stalwart.sh up"]
+fn mail_moves_between_folders() {
+    let _turn = my_turn();
+    let bob = sign_in("bob");
+    let account = bob.accounts()[0].clone();
+    let person = Person::start_empty("bob", &account.id);
+    // Twice, because a folder with others in it stays.
+    let clean = || for m in (0..2).flat_map(|_| bob.mailboxes(&account.id).unwrap()).filter(|m| m.role.is_none()) {
+        jmap("bob", json!([["Mailbox/set", { "accountId": account.id, "destroy": [m.id], "onDestroyRemoveEmails": true }, "0"]]));
+    };
+    clean();
+    let make = |name: &str, parent: Value| {
+        let got = jmap("bob", json!([["Mailbox/set", { "accountId": account.id, "create": { "m": { "name": name, "parentId": parent } } }, "0"]]));
+        got[0][1]["created"]["m"]["id"].as_str().unwrap().to_string()
+    };
+    let work = make("Work", Value::Null);
+    let clients = make("Clients", json!(work));
+    person.receive("one", 1);
+    person.import(&clients, "two", "From: x@example.net\r\nTo: Bob <bob@example.org>\r\n");
+    let sent = bob.mailboxes(&account.id).unwrap().into_iter().find(|m| m.role.as_deref() == Some("sent")).unwrap().id;
+    person.import(&sent, "three", "From: bob@example.org\r\nTo: Nora <nora@example.net>\r\n");
+
+    let engine = Engine::in_memory().unwrap();
+    let b = engine.add_account(&SERVER, "bob@example.org", &account).unwrap();
+    sync_all(&engine, b, &bob);
+    let folders: Vec<_> = engine.folders().unwrap().into_iter().map(|f| (f.name, f.depth)).collect();
+    assert_eq!(folders, [("Work".into(), 0), ("Clients".into(), 1)]);
+    let clients = Folder::Own { account: b, mailbox: clients };
+    let list = |folder: &Folder| {
+        assert_eq!(engine.load_folder(b, folder, None, &bob).unwrap().and_then(|until| engine.load_folder(b, folder, Some(until), &bob).unwrap()), None);
+        engine.folder(folder, &Default::default(), 9).unwrap().into_iter().map(|f| (f.row.from_name, f.row.subject)).collect::<Vec<_>>()
+    };
+    assert_eq!(list(&Folder::Role(Role::Sent))[0], ("Nora".into(), "three".into()));
+    assert_eq!(list(&clients).len(), 1);
+
+    let thread = inbox(&engine, Some(b), Section::New).remove(0).thread;
+    let undo = engine.move_to(b, &thread, None, &clients).unwrap();
+    sync_all(&engine, b, &bob);
+    assert_eq!((subjects(&engine, Some(b), Section::New).len(), list(&clients).len()), (0, 2));
+    engine.undo(&undo).unwrap();
+    sync_all(&engine, b, &bob);
+    assert_eq!((subjects(&engine, Some(b), Section::New), list(&clients).len()), (vec!["one".into()], 1));
+    // There is no archive yet.
+    engine.move_to(b, &thread, None, &Folder::Role(Role::Archive)).unwrap();
+    sync_all(&engine, b, &bob);
+    assert_eq!(list(&Folder::Role(Role::Archive))[0].1, "one");
+    clean();
+}
+
+/// What is stored of Junk.
+fn spam(engine: &Engine) -> Vec<InboxRow> {
+    engine.folder(&Folder::Role(Role::Junk), &Default::default(), 999).unwrap().into_iter().map(|f| f.row).collect()
 }
