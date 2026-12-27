@@ -10,6 +10,7 @@ mod imap;
 mod jmap;
 pub mod log;
 pub mod priority;
+pub mod profile;
 mod store;
 mod text;
 mod unsubscribe;

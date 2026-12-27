@@ -66,6 +66,9 @@ It stays on the phone until you share it, and is there without having to turn an
 your mail servers and the phone model, but is made to hold no passwords, addresses or mail. Please
 look through it before you add it to a public issue.
 
+**Measure times** on the same page notes how long things take, and how many messages each account has. The
+table at the end of the log shows it, with what took the most time altogether first. It is off until you turn it on.
+
 ## Layout
 
 | Path | What |

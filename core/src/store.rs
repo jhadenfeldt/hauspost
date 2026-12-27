@@ -901,6 +901,15 @@ impl Store {
         Ok(new.skip(offset as usize).take(limit as usize).map(|n| n.row).collect())
     }
 
+    /// How many messages each account has here, without names, and how large the database is.
+    pub fn sizes(&self) -> Result<String> {
+        let mut q = self.0.prepare("SELECT account, count(*), sum(NOT seen) FROM email GROUP BY account")?;
+        let rows = q.query_map([], |r| Ok(format!("account {}: {} messages, {} unread\n", r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)))?;
+        let accounts: String = rows.collect::<rusqlite::Result<_>>()?;
+        let bytes: i64 = self.0.query_row("SELECT page_count * page_size FROM pragma_page_count, pragma_page_size", [], |r| r.get(0))?;
+        Ok(format!("{accounts}database: {} MB\n", bytes / 1_000_000))
+    }
+
     /// Every conversation with new mail, newest first.
     pub fn new_mail(&self, accounts: &[i64]) -> Result<Vec<NewMail>> {
         let sql = format!(

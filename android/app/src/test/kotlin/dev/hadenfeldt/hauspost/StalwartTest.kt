@@ -308,6 +308,19 @@ class StalwartTest {
         model.undo(toast)
         model.until("moved back") { shows(it, news) && it.toast == null }
 
+        // Measuring starts when it is turned on, and says nothing about the mail.
+        model.measure(true)
+        model.until("nothing measured before") { it.measuring && "times usual" in it.log.orEmpty() }
+        model.toggleTab(row.account)
+        model.toggleTab(row.account)
+        model.until("measured") { listOf("tap an account, until its mail shows", "inbox: read all").all { what -> what in uniffi.hauspost.measurements() } }
+        model.showLog(true)
+        val times = model.until("the table") { "inbox: read all" in it.log.orEmpty() }.log!!
+        assertTrue("reading: used, line" in times && "database: " in times && news !in times)
+        model.measure(false)
+        model.until("off") { !it.measuring && it.log?.contains("times usual") == false }
+        model.showLog(false)
+
         // Marks only this page as read. The open conversation can be moved too.
         model.markAllSeen()
         model.until("read") { it.halves == Halves(1, 0) && it.seen.size == 1 }

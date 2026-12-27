@@ -1,5 +1,6 @@
 use crate::backend::*;
 use crate::log::{note, went};
+use crate::profile::{self, Held, hold};
 use crate::store::{Account, Draft, DraftState, InboxRow, Message, NEW_ARCHIVE, NewMail, Notice, Section, Sender, Sorting, Source, Store};
 use crate::text::{Address, html_to_text, join, parse_addresses, reply_subject, with_quote};
 use crate::unsubscribe::{self, Unsubscribe};
@@ -67,17 +68,24 @@ impl Engine {
         Self { store: Mutex::new(store), reader: None, syncing: Mutex::default(), moved: Mutex::default(), learned: AtomicBool::new(true) }
     }
 
-    fn store(&self) -> MutexGuard<'_, Store> {
-        lock(&self.store)
+    #[track_caller]
+    fn store(&self) -> Held<'_, Store> {
+        hold(&self.store, "storage")
     }
 
-    fn reader(&self) -> MutexGuard<'_, Store> {
-        lock(self.reader.as_ref().unwrap_or(&self.store))
+    #[track_caller]
+    fn reader(&self) -> Held<'_, Store> {
+        hold(self.reader.as_ref().unwrap_or(&self.store), "reading")
     }
 
     /// Adds an account, or returns the existing one. The app keeps the password itself.
     pub fn add_account(&self, session_url: &str, username: &str, account: &RemoteAccount) -> Result<i64> {
         self.store().add_account(session_url, username, account)
+    }
+
+    /// How much is stored, to understand how long things take.
+    pub fn sizes(&self) -> Result<String> {
+        self.reader().sizes()
     }
 
     pub fn accounts(&self) -> Result<Vec<Account>> {
@@ -689,6 +697,7 @@ impl Engine {
     pub fn sync(&self, account: i64, backend: &dyn Backend) -> Result<bool> {
         let exchange = self.exchange_lock(account);
         let _one_at_a_time = lock(&exchange);
+        let _timing = profile::time(|| format!("sync of account {account}"));
         note!("sync of account {account}");
         let start = Instant::now();
         let more = self.sync_now(account, backend);

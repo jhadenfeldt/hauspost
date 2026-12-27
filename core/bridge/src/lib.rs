@@ -410,6 +410,25 @@ pub fn read_log() -> String {
 #[uniffi::export]
 pub fn clear_log() {
     core::log::clear();
+    core::profile::clear();
+}
+
+/// Whether to measure how long things take. Off until this is called.
+#[uniffi::export]
+pub fn measure(on: bool) {
+    core::profile::turn(on);
+}
+
+/// Adds something the app has measured itself. The name must not say anything about the mail.
+#[uniffi::export]
+pub fn measured(what: String, milliseconds: u32) {
+    core::profile::record(&what, std::time::Duration::from_millis(milliseconds.into()));
+}
+
+/// A table of how long things took.
+#[uniffi::export]
+pub fn measurements() -> String {
+    core::profile::report()
 }
 
 /// Writes someone the way an address field reads it: `Nora <nora@example.org>`.
@@ -604,6 +623,11 @@ impl Mail {
     pub fn inbox(&self, accounts: Vec<i64>, seen: bool, offset: u32, limit: u32) -> Result<Vec<InboxRow>> {
         let section = if seen { core::Section::Seen } else { core::Section::New };
         Ok(self.engine.inbox(accounts, section, offset, limit)?.into_iter().map(Into::into).collect())
+    }
+
+    /// How much is stored, to understand how long things take.
+    pub fn sizes(&self) -> Result<String> {
+        Ok(self.engine.sizes()?)
     }
 
     /// Everything new at once, at most `limit` conversations in each list. With `halves`, Primary is

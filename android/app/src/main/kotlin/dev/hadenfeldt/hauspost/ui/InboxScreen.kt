@@ -49,6 +49,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -68,6 +69,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.hadenfeldt.hauspost.Halves
+import dev.hadenfeldt.hauspost.Log
 import dev.hadenfeldt.hauspost.R
 import dev.hadenfeldt.hauspost.Swipe
 import dev.hadenfeldt.hauspost.Swipes
@@ -105,6 +107,10 @@ fun InboxScreen(
 ) {
     val palette = LocalPalette.current
     val accounts = state.accounts.associateBy { it.id }
+    LaunchedEffect(state.other) {
+        withFrameNanos {} // the one that shows the page
+        Log.end("switch Priority and Other")
+    }
     Box(Modifier.fillMaxSize().background(palette.background)) {
         Column(Modifier.fillMaxSize().statusBarsPadding()) {
             Row(Modifier.padding(start = 6.dp, top = 8.dp, end = 6.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {

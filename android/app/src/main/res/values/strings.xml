@@ -229,6 +229,8 @@
     <string name="log">Log</string>
     <string name="log_text">What the app did, for finding faults</string>
     <string name="log_about">The log stays on this phone until you share it. It names your mail servers and this phone, but holds no passwords, addresses or mail.</string>
+    <string name="measure">Measure times</string>
+    <string name="measure_text">Notes how long things take, to find what is slow. They are at the end of the log.</string>
     <string name="log_empty">Nothing in the log yet.</string>
     <string name="log_clear">Clear</string>
     <string name="log_share">Share log</string>

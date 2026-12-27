@@ -2,6 +2,10 @@ package dev.hadenfeldt.hauspost
 
 import android.content.Intent
 import android.os.Bundle
+import android.os.Handler
+import android.os.HandlerThread
+import android.view.FrameMetrics
+import android.view.Window
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -11,11 +15,21 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import dev.hadenfeldt.hauspost.ui.HauspostApp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlin.time.Duration.Companion.minutes
 
+/** Where frames are counted, away from the thread that draws them. */
+private val background by lazy { Handler(HandlerThread("frames").apply { start() }.looper) }
+
 class MainActivity : ComponentActivity() {
     private val model: MailViewModel by viewModels()
+
+    /** From when Android begins with a frame until it is on screen. More than 16 ms can be seen as a stutter. */
+    private val frames = Window.OnFrameMetricsAvailableListener { _, frame, _ ->
+        Log.took("draw one frame", frame.getMetric(FrameMetrics.TOTAL_DURATION) / 1_000_000)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -23,6 +37,13 @@ class MainActivity : ComponentActivity() {
         setContent { HauspostApp(model) }
         // Not again when the screen was turned, or when the app is opened from the list of recent ones.
         if (savedInstanceState == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) openConversation(intent)
+        lifecycleScope.launch {
+            var watching = false
+            model.state.map { it.measuring }.distinctUntilChanged().collect { on ->
+                if (on) window.addOnFrameMetricsAvailableListener(frames, background) else if (watching) window.removeOnFrameMetricsAvailableListener(frames)
+                watching = on
+            }
+        }
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) { (application as App).changes.collect { model.showChanges() } }
         }

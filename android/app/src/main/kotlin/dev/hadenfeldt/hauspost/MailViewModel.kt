@@ -88,6 +88,8 @@ data class UiState(
     val showInboxSettings: Boolean = false,
     /** The text on the page of the log, while that is open. */
     val log: String? = null,
+    /** Whether the app measures how long things take. */
+    val measuring: Boolean = false,
     /** The account whose page is open. */
     val editing: Long? = null,
     val adding: AddAccount? = null,
@@ -243,7 +245,9 @@ class MailViewModel(
 
     // Everything above is in place before other threads use it, which can be at once. Nothing may be declared below.
     init {
-        _state.update { it.copy(swipes = Swipes.of(app)) }
+        Log.arrange(app)
+        Log.begin("open the app, until the inbox shows")
+        _state.update { it.copy(swipes = Swipes.of(app), measuring = Log.measuring) }
         viewModelScope.launch {
             lookForModel()
             reload()
@@ -251,18 +255,27 @@ class MailViewModel(
     }
 
     /** Reads the screen's content from storage. */
-    private suspend fun reload() = reading.withLock {
+    private suspend fun reload() {
+        val asked = System.nanoTime()
+        reading.withLock {
+            Log.took("inbox: waited for the reading before", (System.nanoTime() - asked) / 1_000_000)
+            Log.timed("inbox: read all") { readAll() }
+        }
+        sortByPriority()
+    }
+
+    private suspend fun readAll() {
         val tabs = _state.value.tabs
         val limit = seenLimit
         val open = _state.value.open
         val group = _state.value.group
         val ready = _state.value.priority.ready
         val read = withContext(io) {
-            val accounts = mail.accounts()
+            val accounts = Log.timed("inbox: accounts") { mail.accounts() }
             val shown = accounts.map { it.id }.filter { it in tabs }
             val sorted = ready && accounts.any { it.priority && if (shown.isEmpty()) it.inUnified else it.id in shown }
-            val new = mail.newMail(shown, sorted, group, 1000u)
-            val counts = mail.newCounts(ready)
+            val new = Log.timed("inbox: new mail") { mail.newMail(shown, sorted, group, 1000u) }
+            val counts = Log.timed("inbox: counts") { mail.newCounts(ready) }
             val unified = when {
                 shown.isEmpty() -> new.count
                 ready -> mail.newCountBy(emptyList(), true)
@@ -278,13 +291,13 @@ class MailViewModel(
                 halves = if (sorted) Halves(new.count.toInt(), new.otherCount.toInt()) else null,
                 groups = mapOf(Category.UPDATES to new.updates.toInt(), Category.PROMOTIONS to new.promotions.toInt()).filterValues { it > 0 },
                 grouped = new.group,
-                seen = mail.inbox(shown, true, 0u, limit.toUInt()),
+                seen = Log.timed("inbox: seen") { mail.inbox(shown, true, 0u, limit.toUInt()) },
                 senders = mail.senders(),
-                drafts = mail.drafts(),
+                drafts = Log.timed("inbox: drafts") { mail.drafts() },
                 spam = if (_state.value.spam != null) mail.spam() else null,
             ) to open?.let {
                 it.copy(
-                    messages = mail.conversation(it.account, it.thread, it.spam),
+                    messages = Log.timed("inbox: open mail") { mail.conversation(it.account, it.thread, it.spam) },
                     sorting = if (it.spam) null else mail.sorting(it.account, it.thread),
                     priority = if (it.spam || !ready) null else mail.priority(it.account, it.thread),
                 )
@@ -312,7 +325,9 @@ class MailViewModel(
                 open = if (current != null && conversation != null) current.copy(messages = conversation.messages, sorting = conversation.sorting, priority = conversation.priority) else now.open,
             )
         }
-        sortByPriority()
+        if (_state.value.tabs == tabs) Log.end("tap an account, until its mail shows")
+        if (_state.value.open?.run { messages.lastOrNull()?.loaded } == true) Log.end("open a mail, until its text shows")
+        Log.end("open the app, until the inbox shows")
     }
 
     // ---- Priority and Other ----
@@ -336,7 +351,7 @@ class MailViewModel(
                     sortAgain = false
                     if (!withContext(io) { priority.waiting() }) continue
                     unloading?.cancel()
-                    val more = withContext(io) { priority.sort(SORTED_AT_ONCE) }
+                    val more = withContext(io) { Log.timed("priority: sort a few") { priority.sort(SORTED_AT_ONCE) } }
                     updatePriority { it.copy(sorting = more) }
                     reload() // which comes back here
                 }
@@ -354,7 +369,10 @@ class MailViewModel(
     }
 
     /** Both pages are there already, so this never waits. */
-    fun showOther(other: Boolean) = _state.update { it.copy(other = other) }
+    fun showOther(other: Boolean) {
+        Log.begin("switch Priority and Other")
+        _state.update { it.copy(other = other) }
+    }
 
     fun downloadModel() {
         if (downloading?.isActive == true) return
@@ -408,8 +426,12 @@ class MailViewModel(
     fun peek(row: InboxRow, seen: Boolean) {
         peeking?.cancel()
         peeking = viewModelScope.launch {
+            Log.begin("preview, until its text shows")
             var peek = Peek(row, seen)
-            fun show() = _state.update { it.copy(peek = peek) }
+            fun show() {
+                _state.update { it.copy(peek = peek) }
+                if (peek.message?.loaded == true) Log.end("preview, until its text shows")
+            }
             suspend fun read() {
                 val (message, priority) = withContext(io) { mail.conversation(row.account, row.thread, false).lastOrNull() to mail.priority(row.account, row.thread) }
                 peek = peek.copy(message = message, priority = priority.takeIf { _state.value.priority.ready })
@@ -515,7 +537,7 @@ class MailViewModel(
     private fun act(account: Long?, change: () -> Unit) {
         viewModelScope.launch {
             try {
-                withContext(io) { change() }
+                withContext(io) { Log.timed("change mail") { change() } }
             } catch (e: MailException) {
                 Log.write("an action failed: ${e.javaClass.simpleName}")
                 if (account != null) _state.update { it.copy(problems = it.problems + (account to e)) }
@@ -541,6 +563,7 @@ class MailViewModel(
 
     private fun showTabs(change: (Set<Long>) -> Set<Long>) {
         seenLimit = PAGE
+        Log.begin("tap an account, until its mail shows")
         _state.update { it.copy(tabs = change(it.tabs)) }
         viewModelScope.launch { reload() }
     }
@@ -677,9 +700,9 @@ class MailViewModel(
     }
 
     fun showLog(show: Boolean) {
-        _state.update { it.copy(log = if (show) "" else null) }
+        _state.update { it.copy(log = if (show) "" else null, measuring = Log.measuring) }
         if (show) viewModelScope.launch {
-            val text = withContext(io) { Log.read() }
+            val text = withContext(io) { Log.read() + Log.measurements(mail) }
             _state.update { if (it.log != null) it.copy(log = text) else it }
         }
     }
@@ -687,6 +710,14 @@ class MailViewModel(
     fun clearLog() {
         viewModelScope.launch {
             withContext(io) { Log.clear() }
+            showLog(true)
+        }
+    }
+
+    fun measure(on: Boolean) {
+        _state.update { it.copy(measuring = on) }
+        viewModelScope.launch {
+            withContext(io) { Log.measure(getApplication(), on) }
             showLog(true)
         }
     }
@@ -763,6 +794,7 @@ class MailViewModel(
 
     private fun open(account: Long, thread: String, subject: String) {
         val spam = _state.value.spam != null
+        Log.begin("open a mail, until its text shows")
         peeking?.cancel()
         _state.update { it.copy(open = OpenConversation(account, thread, subject, spam), peek = null, toast = null) }
         if (!spam) act(account) { mail.markSeen(account, thread, true) }

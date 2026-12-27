@@ -128,7 +128,7 @@ fun HauspostApp(model: MailViewModel) {
                 }
                 state.log != null -> {
                     BackHandler { model.showLog(false) }
-                    LogScreen(state.log.orEmpty(), onBack = { model.showLog(false) }, model::shareLog, model::clearLog)
+                    LogScreen(state.log.orEmpty(), onBack = { model.showLog(false) }, model::shareLog, model::clearLog, state.measuring, model::measure)
                 }
                 state.showInboxSettings -> {
                     BackHandler { model.showInboxSettings(false) }
@@ -253,13 +253,12 @@ private fun Home(state: UiState, model: MailViewModel) {
         scrimColor = Color.Black.copy(alpha = .5f),
         drawerContent = {
             Drawer(
-                state.accounts, state.tabs, state.counts[null] ?: 0, state.drafts.size,
+                state.counts[null] ?: 0, state.drafts.size,
                 onInbox = { scope.launch { drawer.close() }; model.showTab(null) },
                 onDrafts = { scope.launch { drawer.close() }; model.showDrafts(true) },
                 onSpam = { scope.launch { drawer.close() }; model.showSpam() },
                 onSettings = { scope.launch { drawer.close() }; model.showSettings(true) },
                 onAdd = { scope.launch { drawer.close() }; model.startAdding() },
-                onAccount = { scope.launch { drawer.close() }; model.showTab(it.id) },
             )
         },
     ) {
@@ -276,17 +275,16 @@ private fun Home(state: UiState, model: MailViewModel) {
 
 @Composable
 fun Drawer(
-    accounts: List<Account>, tabs: Set<Long>, newCount: Int, draftCount: Int,
-    onInbox: () -> Unit, onDrafts: () -> Unit, onSpam: () -> Unit, onSettings: () -> Unit, onAdd: () -> Unit, onAccount: (Account) -> Unit,
+    newCount: Int, draftCount: Int,
+    onInbox: () -> Unit, onDrafts: () -> Unit, onSpam: () -> Unit, onSettings: () -> Unit, onAdd: () -> Unit,
 ) {
     val palette = LocalPalette.current
-    fun chosen(on: Boolean) = if (on) Modifier.background(palette.selected) else Modifier
     Column(
         Modifier.width(304.dp).fillMaxHeight().background(palette.drawer).systemBarsPadding().padding(10.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-            DrawerRow(chosen(tabs.isEmpty()).clickable(onClick = onInbox)) {
+            DrawerRow(Modifier.background(palette.selected).clickable(onClick = onInbox)) {
                 Glyph(Icons.Inbox, null)
                 Text(stringResource(R.string.inbox), Modifier.weight(1f), fontWeight = Strong)
                 if (newCount > 0) Text("$newCount", color = palette.faint)
@@ -299,16 +297,6 @@ fun Drawer(
             DrawerRow(Modifier.clickable(onClick = onSpam)) {
                 Glyph(Icons.Spam, null)
                 Text(stringResource(R.string.spam), Modifier.weight(1f))
-            }
-            Text(
-                stringResource(R.string.accounts), Modifier.padding(start = 10.dp, top = 18.dp, bottom = 6.dp),
-                color = palette.faint, fontSize = 12.sp, fontWeight = FontWeight.SemiBold,
-            )
-            accounts.forEach { account ->
-                DrawerRow(chosen(account.id in tabs).clickable { onAccount(account) }) {
-                    AccountBar(palette.account(account.color.toInt()), Modifier.height(24.dp))
-                    Text(account.name, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
             }
         }
         DrawerRow(Modifier.clickable(onClick = onSettings)) {

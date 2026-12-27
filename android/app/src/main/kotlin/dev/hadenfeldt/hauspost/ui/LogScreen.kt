@@ -27,11 +27,12 @@ import dev.hadenfeldt.hauspost.R
 
 /** What will be shared, so that the user can see it first. The newest is at the bottom, where it opens. */
 @Composable
-fun LogScreen(text: String, onBack: () -> Unit, onShare: () -> Unit, onClear: () -> Unit) = Column(Modifier.fillMaxSize().systemBarsPadding()) {
+fun LogScreen(text: String, onBack: () -> Unit, onShare: () -> Unit, onClear: () -> Unit, measuring: Boolean = false, onMeasure: (Boolean) -> Unit = {}) = Column(Modifier.fillMaxSize().systemBarsPadding()) {
     val palette = LocalPalette.current
     val lines = remember(text) { text.lines().filter { it.isNotBlank() }.asReversed() }
     TopBar(R.string.log, onBack)
     Text(stringResource(R.string.log_about), Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = palette.faint)
+    Column(Modifier.padding(horizontal = 16.dp)) { SwitchRow(stringResource(R.string.measure), stringResource(R.string.measure_text), measuring, onMeasure) }
     if (lines.isEmpty()) Text(stringResource(R.string.log_empty), Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
     LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp), reverseLayout = true) {
         items(lines) { Text(it, Modifier.padding(vertical = 2.dp), fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 15.sp) }

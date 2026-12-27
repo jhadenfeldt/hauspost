@@ -384,7 +384,7 @@ class ScreensTest {
 
     @Test fun conversationLight() = show("conversation-light", dark = false) { ConversationScreen(conversation, home, {}, {}, {}, {}, {}, {}, {}) }
 
-    @Test fun drawer() = show("drawer") { Drawer(inbox.accounts, emptySet(), 3, 2, {}, {}, {}, {}, {}, {}) }
+    @Test fun drawer() = show("drawer") { Drawer(3, 2, {}, {}, {}, {}, {}) }
 
     @Test fun add1() = show("add-1") {
         AddAccountScreen(AddAccount(address = "sam@garden.example", server = "", error = MailException.ServerNotFound()), true, {}, {}, {}, {})
@@ -604,6 +604,13 @@ class ScreensTest {
         LogScreen("12-25 10:00:01.120 ---- Hauspost 0.4.0, Android 16\n12-25 10:00:02.004 imap 1: connect imaps imap.gmail.com None: ok (182 ms)\n12-25 10:00:02.310 imap 1: SELECT [Gmail]/All Mail: ok, 5 lines (98 ms)", {}, {}, {})
     }
 
+    @Test fun logWithTimes() = show("log-times") {
+        LogScreen(
+            "12-25 10:00:01.120 slow: inbox: read all (412 ms)\n\naccount 1: 20000 messages, 2857 unread\ndatabase: 85 MB\ntimes usual  slow   max (ms)\n   12    84   220   412 inbox: read all\n    3    16    17    17 switch Priority and Other",
+            {}, {}, {}, measuring = true,
+        )
+    }
+
     @Test fun aLongLogOpensAtItsEnd() {
         var text by mutableStateOf("")
         compose.setContent { HauspostTheme { LogScreen(text, {}, {}, {}) } }
@@ -617,8 +624,9 @@ class ScreensTest {
         Inbox(UiState(ready = true, accounts = many, seen = many.map { row(it, it.name, "Hello", "", at("08:00")) }))
     }
 
-    @Test fun menuWithEveryColor() = show("colors-light", dark = false) {
-        Drawer(AccountColor.entries.map { Account(it.ordinal + 1L, it.name, "x", true, it.ordinal.toUByte(), true) }, setOf(3), 0, 0, {}, {}, {}, {}, {}, {})
+    @Test fun colorsLight() = show("colors-light", dark = false) {
+        val many = AccountColor.entries.map { Account(it.ordinal + 1L, it.name, "x", true, it.ordinal.toUByte(), true) }
+        Inbox(UiState(ready = true, accounts = many, seen = many.map { row(it, it.name, "Hello", "", at("08:00")) }))
     }
 
     @Test fun accountPageDark() = show("account-dark") { AccountScreen(studio.copy(color = 7u), {}, {}, {}) }
