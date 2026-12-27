@@ -5,7 +5,8 @@ use crate::backend::{Outcome, Outgoing};
 use crate::log::{note, went};
 use crate::text::Address;
 use crate::{Error, Result};
-use lettre::message::{Mailbox, header::ContentType};
+use lettre::message::header::{ContentTransferEncoding, ContentType};
+use lettre::message::{Attachment, Body, Mailbox, MultiPart, SinglePart};
 use lettre::transport::smtp::authentication::{Credentials, Mechanism};
 use lettre::transport::smtp::client::{Certificate, CertificateStore, SmtpConnection, TlsParameters};
 use lettre::transport::smtp::extension::ClientId;
@@ -16,6 +17,8 @@ use url::Url;
 
 const CONNECT: Duration = Duration::from_secs(10);
 const ANSWER: Duration = Duration::from_secs(60);
+/// The server may look through the files before it answers. Giving up early would send the message twice.
+const ANSWER_TO_FILES: Duration = Duration::from_secs(600);
 
 fn offline(e: impl std::fmt::Display) -> Error {
     Error::Offline(e.to_string())
@@ -66,7 +69,11 @@ pub fn sign_in(url: &Url, username: &str, password: &str, trust: &Trust) -> Resu
 }
 
 pub fn send(mut connection: SmtpConnection, message: &Message) -> Result<Outcome> {
-    let sent = connection.send(message.envelope(), &message.formatted());
+    let data = message.formatted();
+    if data.len() > 1_000_000 {
+        connection.set_timeout(Some(ANSWER_TO_FILES)).map_err(offline)?;
+    }
+    let sent = connection.send(message.envelope(), &data);
     note!("smtp: send: {}", sent.as_ref().map_or_else(ToString::to_string, |_| "ok".into()));
     match sent {
         Ok(_) => {
@@ -95,8 +102,7 @@ pub fn message(mail: &Outgoing, date: SystemTime, keep_bcc: bool) -> std::result
         .date(date)
         .message_id(Some(ids(std::slice::from_ref(&mail.message_id))))
         .from(mailbox(&mail.from)?)
-        .subject(mail.subject.clone())
-        .header(ContentType::TEXT_PLAIN);
+        .subject(mail.subject.clone());
     for a in &mail.to {
         m = m.to(mailbox(a)?);
     }
@@ -115,12 +121,23 @@ pub fn message(mail: &Outgoing, date: SystemTime, keep_bcc: bool) -> std::result
     if keep_bcc {
         m = m.keep_bcc();
     }
-    m.body(mail.text.clone()).map_err(|e| e.to_string())
+    if mail.files.is_empty() {
+        return m.header(ContentType::TEXT_PLAIN).body(mail.text.clone()).map_err(|e| e.to_string());
+    }
+    let mut parts = MultiPart::mixed().singlepart(SinglePart::plain(mail.text.clone()));
+    for file in &mail.files {
+        let kind = ContentType::parse(&file.kind).map_err(|e| e.to_string())?;
+        // In any other encoding a text file could arrive with other line ends.
+        let data = Body::new_with_encoding(file.data.clone(), ContentTransferEncoding::Base64).map_err(|_| "a file could not be encoded")?;
+        parts = parts.singlepart(Attachment::new(file.name.clone()).body(data, kind));
+    }
+    m.multipart(parts).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::backend::OutgoingFile;
 
     #[test]
     fn writes_messages() {
@@ -134,6 +151,7 @@ mod tests {
             bcc: vec![a("", "secret@example.net")],
             subject: "Grüße".into(),
             text: "Hallo\n.\nJörg".into(),
+            files: vec![],
             in_reply_to: vec!["0@example.net".into()],
             references: (0..30).map(|n| format!("{n}-a-rather-long-message-id@mail.example.net")).collect(),
             answers: None,
@@ -148,6 +166,19 @@ mod tests {
         assert_eq!((read.message_id(), read.subject()), (Some("1@example.org"), Some("Grüße")));
         assert_eq!(read.references().unwrap().iter().collect::<Vec<_>>(), mail.references);
         assert_eq!(read.in_reply_to().unwrap().first(), Some("0@example.net"));
+
+        let file = |name: &str, kind: &str, data: &[u8]| OutgoingFile { name: name.into(), kind: kind.into(), data: data.into() };
+        let long = format!("{}.pdf", "Übersicht \"Haus\" ".repeat(6));
+        let files = vec![file("notes.txt", "text/plain", b"one\ntwo\r\n.\n"), file(&long, "application/pdf", &[0, 255, 10, 13])];
+        let raw = message(&Outgoing { files: files.clone(), ..mail.clone() }, SystemTime::now(), false).unwrap().formatted();
+        assert!(raw.is_ascii());
+        let read = mail_parser::MessageParser::default().parse(&raw).unwrap();
+        assert_eq!(read.body_text(0).unwrap().trim_end(), "Hallo\r\n.\r\nJörg");
+        assert_eq!(raw.windows(8).filter(|w| w == b"Content-").count(), 3 * 2 + 2 + 1, "{}", String::from_utf8_lossy(&raw));
+        let names: Vec<_> = read.attachments().map(|a| a.attachment_name().unwrap().to_string()).collect();
+        assert_eq!(names, files.iter().map(|f| f.name.clone()).collect::<Vec<_>>());
+        let joined = String::from_utf8_lossy(&raw).replace("\r\n", "");
+        assert!(files.iter().all(|f| joined.contains(&base64::Engine::encode(&base64::prelude::BASE64_STANDARD, &f.data))));
         assert_eq!(read.to().unwrap().mailboxes().nth(1).unwrap().name(), Some("Per, B."));
         assert_eq!(read.body_text(0).unwrap().replace('\r', ""), "Hallo\n.\nJörg");
         assert!(String::from_utf8(message(&mail, SystemTime::now(), true).unwrap().formatted()).unwrap().contains("secret"));

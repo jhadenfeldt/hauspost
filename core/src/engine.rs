@@ -1,7 +1,7 @@
 use crate::backend::*;
 use crate::log::{note, went};
 use crate::profile::{self, Held, hold};
-use crate::store::{Account, Draft, DraftState, Found, InThread, InboxRow, Message, NEW_ARCHIVE, NewMail, Notice, Section, Sender, Sorting, Source, Store};
+use crate::store::{Account, Draft, DraftFile, DraftState, Found, InThread, InboxRow, Message, NEW_ARCHIVE, NewMail, Notice, Section, Sender, Sorting, Source, Store};
 use crate::text::{Address, html_to_text, join, parse_addresses, reply_subject, with_quote};
 use crate::unsubscribe::{self, Unsubscribe};
 use crate::{Error, Result};
@@ -13,6 +13,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 const PAGE: usize = 100;
+/// The files of a message together. Gmail and Yahoo take 25 MB, and others are often set to more.
+const MOST_SENT: u64 = 25_000_000;
 
 /// Takes back what was done to messages, such as archiving them.
 #[derive(Debug, Clone, PartialEq)]
@@ -649,6 +651,7 @@ impl Engine {
             body: String::new(),
             quote_intro: String::new(),
             quote: String::new(),
+            files: Vec::new(),
             updated_at: now / 1000,
             state: DraftState::Writing,
             error: None,
@@ -665,6 +668,18 @@ impl Engine {
 
     pub fn save_draft(&self, draft: &Draft) -> Result<()> {
         self.store().save_draft(draft, now() / 1000)
+    }
+
+    /// The most that [`Engine::attach`] takes, for all files of a message together.
+    pub const MOST_SENT: u64 = MOST_SENT;
+
+    /// Adds a copy of a file to a draft. It goes with the draft: when that is sent or discarded, so is the file.
+    pub fn attach(&self, draft: i64, name: &str, kind: &str, data: &[u8]) -> Result<DraftFile> {
+        self.store().attach(draft, &file_name(name), file_kind(kind), data, MOST_SENT)
+    }
+
+    pub fn detach(&self, file: i64) -> Result<()> {
+        self.store().detach(file)
     }
 
     pub fn discard_draft(&self, id: i64) -> Result<()> {
@@ -767,6 +782,7 @@ impl Engine {
                 bcc: read(&draft.bcc)?,
                 subject: draft.subject.trim().replace(['\r', '\n'], " "),
                 text: with_quote(&draft.body, &draft.quote_intro, &draft.quote),
+                files: self.store().files_to_send(draft.id)?,
                 in_reply_to: source.map(|s| s.in_reply_to.clone()).unwrap_or_default(),
                 references: source.map(|s| s.references.clone()).unwrap_or_default(),
                 answers: source.filter(|s| s.account == account).map(|s| s.email.clone()),
@@ -947,6 +963,15 @@ impl Engine {
             store.save_emails(account, &truth)?;
         }
         Ok(())
+    }
+}
+
+/// What the phone says a file is, unless it cannot be written in a message. Mail in mail would need another encoding.
+fn file_kind(kind: &str) -> &str {
+    let word = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"+-._".contains(&b));
+    match kind.split_once('/') {
+        Some((group, sort)) if word(group) && word(sort) && !["message", "multipart"].contains(&group.to_ascii_lowercase().as_str()) => kind,
+        _ => "application/octet-stream",
     }
 }
 

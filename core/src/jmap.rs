@@ -153,9 +153,28 @@ pub struct JmapBackend {
     senders: Vec<String>,
     max_calls: usize,
     max_get: usize,
+    upload: String,
+    max_upload: u64,
 }
 
 impl JmapBackend {
+    /// Puts a file on the server, for a message that is about to be written, and returns its id.
+    fn upload(&self, account: &str, file: &OutgoingFile) -> Result<String> {
+        let account: String = url::form_urlencoded::byte_serialize(account.as_bytes()).collect();
+        let url = self.session.join(&self.upload.replace("{accountId}", &account.replace('+', "%20"))).map_err(protocol)?;
+        require_secure(&url)?;
+        let start = Instant::now();
+        let request = self.agent.post(url.as_str()).header("Authorization", &self.authorization).header("Content-Type", &file.kind);
+        let request = request.config().timeout_global(Some(Duration::from_secs(900))).build();
+        let answer = request.send(&file.data[..]).map_err(offline).and_then(|mut response| {
+            let status = response.status().as_u16();
+            check(if status == 201 { 200 } else { status })?;
+            response.body_mut().with_config().limit(MAX_BODY).read_json::<Value>().map_err(offline)
+        });
+        note!("jmap: upload a file of {} bytes: {} ({} ms)", file.data.len(), went(&answer), start.elapsed().as_millis());
+        answer?["blobId"].as_str().map(Into::into).ok_or_else(|| protocol("the server did not keep the file"))
+    }
+
     /// Signs in at the address found by [`discover`].
     pub fn connect(session: &Url, credentials: &Credentials) -> Result<Self> {
         require_secure(session)?;
@@ -206,6 +225,8 @@ impl JmapBackend {
             agent,
             api,
             download: text(&body["downloadUrl"]),
+            upload: text(&body["uploadUrl"]),
+            max_upload: body["capabilities"][CORE]["maxSizeUpload"].as_u64().unwrap_or(u64::MAX),
             session: session.clone(),
             events,
             authorization,
@@ -672,13 +693,25 @@ impl Backend for JmapBackend {
 
         let mut calls = Vec::new();
         if stored.is_none() {
+            if mail.files.iter().any(|f| f.data.len() as u64 > self.max_upload) {
+                return Ok(Outcome::Rejected(format!("the server takes files up to {} MB", self.max_upload / 1_000_000)));
+            }
+            let text = json!({ "type": "text/plain", "partId": "1" });
+            let content = if mail.files.is_empty() { text } else {
+                let mut parts = vec![text];
+                for file in &mail.files {
+                    let blob = self.upload(account, file)?;
+                    parts.push(json!({ "type": file.kind, "name": file.name, "blobId": blob, "disposition": "attachment" }));
+                }
+                json!({ "type": "multipart/mixed", "subParts": parts })
+            };
             let list = |a: &[Address]| -> Value {
                 a.iter().map(|a| json!({ "name": (!a.name.is_empty()).then_some(&a.name), "email": a.email })).collect()
             };
             let mut email = json!({
                 "mailboxIds": { drafts: true }, "keywords": { "$draft": true, "$seen": true },
                 "messageId": [mail.message_id], "from": list(std::slice::from_ref(&mail.from)), "subject": mail.subject,
-                "bodyStructure": { "type": "text/plain", "partId": "1" }, "bodyValues": { "1": { "value": mail.text } },
+                "bodyStructure": content, "bodyValues": { "1": { "value": mail.text } },
             });
             for (name, to) in [("to", &mail.to), ("cc", &mail.cc), ("bcc", &mail.bcc)] {
                 if !to.is_empty() {

@@ -69,6 +69,7 @@ import uniffi.hauspost.Account
 import uniffi.hauspost.Attachment
 import uniffi.hauspost.Category
 import uniffi.hauspost.Draft
+import uniffi.hauspost.DraftFile
 import uniffi.hauspost.FoundAccount
 import uniffi.hauspost.Found
 import uniffi.hauspost.InboxRow
@@ -511,7 +512,7 @@ class ScreensTest {
         "We should be there around seven on Friday. Thank you for the firewood, and for asking Per about the heating.",
         "On December 25, 2026 at 09:42, Nora Lindqvist wrote:",
         "The spare set is in the blue tin on the porch shelf. The front lock sticks when it is cold, so lift the handle as you turn.\n\nNora",
-        at("09:50"), false, null,
+        emptyList(), at("09:50"), false, null,
     )
 
     @Composable
@@ -526,9 +527,32 @@ class ScreensTest {
         Compose(Composing(empty.copy(to = ""), untouched = true, people = listOf("Nora Lindqvist <nora@lindqvist.example>", "Noah Berg <noah@berg.example>"), error = MailException.BadAddress("no")))
     }
 
+    private val attached = listOf(
+        DraftFile(1, "Cabin inventory and everything we still have to buy.pdf", "application/pdf", 482_000u), DraftFile(2, "porch.jpg", "image/jpeg", 2_300_000u),
+    )
+
+    @Test fun composeWithFiles() = show("compose-files") {
+        ComposeScreen(Composing(reply.copy(files = attached), untouched = false, tooLarge = listOf("holiday film.mp4")), inbox.accounts, inbox.senders, {}, {}, {}, {}, {}, attaching = true)
+    }
+
+    @Test fun composeWithFilesLight() = show("compose-files-light", dark = false) { Compose(Composing(reply.copy(files = attached), untouched = false, saved = true)) }
+
+    @Test fun filesCanBeRemoved() {
+        val did = mutableListOf<String>()
+        var attaching by mutableStateOf(true)
+        compose.setContent {
+            HauspostTheme { ComposeScreen(Composing(reply.copy(files = attached), untouched = false), inbox.accounts, inbox.senders, {}, {}, {}, {}, { did += "send" }, attaching = attaching, onDetach = { did += "remove $it" }) }
+        }
+        compose.onNodeWithText("Send").performClick() // not yet
+        compose.onNodeWithContentDescription("Remove porch.jpg").performClick()
+        compose.runOnIdle { attaching = false }
+        compose.onNodeWithText("Send").performClick()
+        assertEquals(listOf("remove 2", "send"), did)
+    }
+
     @Test fun drafts() = show("drafts") {
         DraftsScreen(inbox.copy(drafts = listOf(
-            reply, reply.copy(id = 2, account = 3, to = "petra@vance.example", subject = "Invoice 2041", waiting = true),
+            reply.copy(files = attached), reply.copy(id = 2, account = 3, to = "petra@vance.example", subject = "Invoice 2041", waiting = true),
             reply.copy(id = 3, account = 2, to = "", subject = "", error = "message too large"),
         )), {}, {})
     }

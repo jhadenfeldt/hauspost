@@ -136,6 +136,20 @@ pub struct Identity {
     pub email: String,
 }
 
+/// A file that goes out with a message.
+#[derive(Clone, PartialEq)]
+pub struct OutgoingFile {
+    pub name: String,
+    pub kind: String,
+    pub data: Vec<u8>,
+}
+
+impl std::fmt::Debug for OutgoingFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "OutgoingFile({:?}, {}, {} bytes)", self.name, self.kind, self.data.len())
+    }
+}
+
 /// A plain text message ready to be sent.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Outgoing {
@@ -148,6 +162,7 @@ pub struct Outgoing {
     pub bcc: Vec<Address>,
     pub subject: String,
     pub text: String,
+    pub files: Vec<OutgoingFile>,
     pub in_reply_to: Vec<String>,
     pub references: Vec<String>,
     /// The message this answers, when it is in the same account.

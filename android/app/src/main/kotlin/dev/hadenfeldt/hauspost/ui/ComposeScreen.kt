@@ -1,5 +1,9 @@
 package dev.hadenfeldt.hauspost.ui
 
+import android.net.Uri
+import android.text.format.Formatter
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -12,6 +16,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -63,8 +68,10 @@ import dev.hadenfeldt.hauspost.UiState
 import dev.hadenfeldt.hauspost.bareAddress
 import uniffi.hauspost.Account
 import uniffi.hauspost.Draft
+import uniffi.hauspost.DraftFile
 import uniffi.hauspost.MailException
 import uniffi.hauspost.Sender
+import uniffi.hauspost.mostSent
 
 @Composable
 fun ComposeScreen(
@@ -78,23 +85,35 @@ fun ComposeScreen(
     onSend: () -> Unit,
     /** To use the contacts. Null once the user has decided. */
     onContacts: (() -> Unit)? = null,
+    /** Files are still being added. */
+    attaching: Boolean = false,
+    onAttach: (List<Uri>) -> Unit = {},
+    onDetach: (Long) -> Unit = {},
 ) {
     val palette = LocalPalette.current
     val draft = composing.draft
     var asking by remember { mutableStateOf(false) }
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents(), onAttach)
+    val busy = composing.sending || attaching
     Column(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
         Row(Modifier.padding(start = 6.dp, top = 8.dp, end = 12.dp, bottom = 6.dp), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
             IconButton(Icons.Close, stringResource(R.string.close_keep), onClose)
             Text(if (composing.saved) stringResource(R.string.draft_saved) else "", Modifier.weight(1f), palette.faint, maxLines = 1)
+            IconButton(Icons.Clip, stringResource(R.string.attach)) { runCatching { pick.launch("*/*") } }
             IconButton(Icons.Delete, stringResource(R.string.discard_draft)) { if (composing.untouched) onDiscard() else asking = true }
             Box(
-                Modifier.clip(RoundedCornerShape(8.dp)).background(if (composing.sending) palette.button else palette.accent)
-                    .clickable(!composing.sending, role = Role.Button, onClick = onSend).heightIn(min = 48.dp).padding(horizontal = 18.dp),
+                Modifier.clip(RoundedCornerShape(8.dp)).background(if (busy) palette.button else palette.accent)
+                    .clickable(!busy, role = Role.Button, onClick = onSend).heightIn(min = 48.dp).padding(horizontal = 18.dp),
                 Alignment.Center,
-            ) { Text(stringResource(R.string.send), color = if (composing.sending) palette.faint else palette.onAccent, fontWeight = FontWeight.SemiBold) }
+            ) { Text(stringResource(R.string.send), color = if (busy) palette.faint else palette.onAccent, fontWeight = FontWeight.SemiBold) }
         }
-        composing.error?.let {
-            ErrorLine(errorText(it), Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp).semantics { liveRegion = LiveRegionMode.Polite })
+        val most = Formatter.formatShortFileSize(LocalContext.current, mostSent().toLong())
+        listOfNotNull(
+            composing.error?.let { errorText(it) },
+            composing.tooLarge.takeIf { it.isNotEmpty() }?.let { stringResource(R.string.error_too_large, it.joinToString(), most) },
+            composing.unreadable.takeIf { it.isNotEmpty() }?.let { stringResource(R.string.error_unreadable, it.joinToString()) },
+        ).forEach {
+            ErrorLine(it, Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp).semantics { liveRegion = LiveRegionMode.Polite }, maxLines = 4)
         }
         val toFocus = remember { FocusRequester() }
         val bodyFocus = remember { FocusRequester() }
@@ -118,6 +137,7 @@ fun ComposeScreen(
                     keyboardOptions = KeyboardOptions(KeyboardCapitalization.Sentences, imeAction = ImeAction.Next),
                 )
             }
+            if (draft.files.isNotEmpty() || attaching) AttachedFiles(draft.files, attaching, onDetach)
             val label = stringResource(R.string.message)
             var body by remember { mutableStateOf(TextFieldValue(draft.body, TextRange(draft.body.length))) }
             BasicTextField(
@@ -255,6 +275,25 @@ private fun Addresses(
 }
 
 @Composable
+private fun AttachedFiles(files: List<DraftFile>, attaching: Boolean, onDetach: (Long) -> Unit) {
+    val palette = LocalPalette.current
+    Column(Modifier.padding(start = 20.dp, end = 20.dp, top = 14.dp), Arrangement.spacedBy(6.dp)) {
+        files.forEach { file ->
+            Row(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(palette.button).heightIn(min = 48.dp).padding(start = 14.dp),
+                Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
+            ) {
+                Glyph(Icons.Clip, null, Modifier.size(18.dp), palette.faint)
+                Text(file.name, Modifier.weight(1f), fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+                Text(Formatter.formatShortFileSize(LocalContext.current, file.size.toLong()), color = palette.faint, fontSize = 13.sp, maxLines = 1)
+                IconButton(Icons.Close, stringResource(R.string.detach, file.name)) { onDetach(file.id) }
+            }
+        }
+        if (attaching) Text(stringResource(R.string.attaching), Modifier.padding(vertical = 8.dp).semantics { liveRegion = LiveRegionMode.Polite }, palette.faint)
+    }
+}
+
+@Composable
 private fun Quote(draft: Draft, onRemove: () -> Unit) {
     val palette = LocalPalette.current
     var whole by rememberSaveable(draft.id) { mutableStateOf(false) }
@@ -294,7 +333,10 @@ fun DraftsScreen(state: UiState, onBack: () -> Unit, onOpen: (Long) -> Unit) {
                             OneLine(to ?: stringResource(R.string.no_recipient), Modifier.weight(1f), strong = true)
                             Text(shortTime(LocalContext.current, draft.updatedAt), color = palette.faint, fontSize = 12.sp, maxLines = 1)
                         }
-                        OneLine(draft.subject.ifEmpty { stringResource(R.string.no_subject) })
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            OneLine(draft.subject.ifEmpty { stringResource(R.string.no_subject) }, Modifier.weight(1f))
+                            if (draft.files.isNotEmpty()) Glyph(Icons.Clip, stringResource(R.string.has_attachment), Modifier.size(15.dp), palette.faint)
+                        }
                         val error = draft.error
                         when {
                             draft.waiting -> OneLine(stringResource(R.string.waiting_to_send), color = palette.accent)

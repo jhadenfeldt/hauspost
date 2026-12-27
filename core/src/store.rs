@@ -64,7 +64,7 @@ PRAGMA user_version = 1;
 ";
 
 /// Steps from each released version to the next. Never change one that has been released.
-const MIGRATIONS: [&str; 7] = ["
+const MIGRATIONS: [&str; 8] = ["
 ALTER TABLE email ADD COLUMN possible_spam INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE body ADD COLUMN envelope TEXT; -- null for messages downloaded before this version
 CREATE TABLE identity (
@@ -147,6 +147,15 @@ PRAGMA user_version = 7;
 ", "
 CREATE INDEX meaning_matters ON meaning (account, email) WHERE priority = 1;
 PRAGMA user_version = 8;
+", "
+CREATE TABLE draft_file (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    draft INTEGER NOT NULL REFERENCES draft ON DELETE CASCADE,
+    name TEXT NOT NULL, kind TEXT NOT NULL, size INTEGER NOT NULL,
+    data BLOB NOT NULL -- last, so that a list of files does not read it
+);
+CREATE INDEX draft_file_draft ON draft_file (draft);
+PRAGMA user_version = 9;
 "];
 
 /// How many choices to learn from.
@@ -274,6 +283,15 @@ pub enum DraftState {
     Waiting,
 }
 
+/// A file attached to a draft.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DraftFile {
+    pub id: i64,
+    pub name: String,
+    pub kind: String,
+    pub size: u64,
+}
+
 /// A message being written, or waiting to be sent.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Draft {
@@ -289,6 +307,8 @@ pub struct Draft {
     /// Stands above the quoted message, such as "Nora wrote:".
     pub quote_intro: String,
     pub quote: String,
+    /// Changed by [`crate::Engine::attach`] and [`crate::Engine::detach`], never by saving the draft.
+    pub files: Vec<DraftFile>,
     pub updated_at: i64,
     pub state: DraftState,
     /// Why the server refused it.
@@ -338,6 +358,7 @@ impl Store {
 
     fn prepare(mut db: Connection) -> Result<Self> {
         db.pragma_update(None, "journal_mode", "WAL")?;
+        db.pragma_update(None, "journal_size_limit", 4_000_000)?; // attached files would leave it large
         db.pragma_update(None, "foreign_keys", true)?;
         if db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))? == 0 {
             let tx = db.transaction()?;
@@ -1188,13 +1209,45 @@ impl Store {
                 body: r.get(7)?,
                 quote_intro: r.get(8)?,
                 quote: r.get(9)?,
+                files: Vec::new(),
                 updated_at: r.get(10)?,
                 state: if send_at.is_some() { DraftState::Waiting } else { DraftState::Writing },
                 error: r.get(12)?,
             };
             Ok((Waiting { draft, message_id: r.get(13)?, tried: r.get(14)?, source: from_json(r, 15)? }, send_at))
         })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let mut drafts: Vec<(Waiting, Option<i64>)> = rows.collect::<rusqlite::Result<_>>()?;
+        let mut q = self.0.prepare_cached("SELECT id, name, kind, size FROM draft_file WHERE draft = ? ORDER BY id")?;
+        for (waiting, _) in &mut drafts {
+            let file = |r: &rusqlite::Row| Ok(DraftFile { id: r.get(0)?, name: r.get(1)?, kind: r.get(2)?, size: r.get::<_, i64>(3)? as u64 });
+            waiting.draft.files = q.query_map([waiting.draft.id], file)?.collect::<rusqlite::Result<_>>()?;
+        }
+        Ok(drafts)
+    }
+
+    /// Fails when the draft is gone or waits to be sent, and when all its files would be larger than `most`.
+    pub fn attach(&self, draft: i64, name: &str, kind: &str, data: &[u8], most: u64) -> Result<DraftFile> {
+        let sql = "SELECT coalesce((SELECT sum(size) FROM draft_file WHERE draft = d.id), 0) FROM draft d WHERE id = ? AND send_at IS NULL";
+        let before: i64 = self.0.query_row(sql, [draft], |r| r.get(0))?;
+        let size = data.len() as u64;
+        if before as u64 + size > most {
+            return Err(Error::TooLarge(most));
+        }
+        let sql = "INSERT INTO draft_file (draft, name, kind, size, data) VALUES (?, ?, ?, ?, ?)";
+        self.0.execute(sql, params![draft, name, kind, size as i64, data])?;
+        Ok(DraftFile { id: self.0.last_insert_rowid(), name: name.into(), kind: kind.into(), size })
+    }
+
+    /// Does nothing once the draft is waiting to be sent.
+    pub fn detach(&self, file: i64) -> Result<()> {
+        self.0.execute("DELETE FROM draft_file WHERE id = ? AND draft IN (SELECT id FROM draft WHERE send_at IS NULL)", [file])?;
+        Ok(())
+    }
+
+    pub fn files_to_send(&self, draft: i64) -> Result<Vec<OutgoingFile>> {
+        let mut q = self.0.prepare_cached("SELECT name, kind, data FROM draft_file WHERE draft = ? ORDER BY id")?;
+        let files = q.query_map([draft], |r| Ok(OutgoingFile { name: r.get(0)?, kind: r.get(1)?, data: r.get(2)? }))?;
+        Ok(files.collect::<rusqlite::Result<_>>()?)
     }
 
     /// People whose name or address has a word starting with `start`, most frequent first.

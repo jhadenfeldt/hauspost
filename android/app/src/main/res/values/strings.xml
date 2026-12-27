@@ -88,6 +88,11 @@
     <string name="already_sent">Already sent</string>
     <string name="error_address">“%1$s” is not an email address.</string>
     <string name="error_recipient">Enter at least one recipient.</string>
+    <string name="attach">Attach files</string>
+    <string name="attaching">Adding files…</string>
+    <string name="detach">Remove %1$s</string>
+    <string name="error_too_large">Not attached: %1$s. One message can carry %2$s of files.</string>
+    <string name="error_unreadable">Not attached, because it could not be read: %1$s</string>
     <string name="drafts">Drafts</string>
     <string name="no_drafts">No drafts</string>
     <string name="no_recipient">(no recipient)</string>

@@ -22,6 +22,8 @@ pub enum MailError {
     BadAddress { detail: String },
     #[error("no recipient")]
     NoRecipient,
+    #[error("too large")]
+    TooLarge,
     #[error("{detail}")]
     Other { detail: String },
 }
@@ -34,6 +36,7 @@ impl From<core::Error> for MailError {
             core::Error::Insecure(_) => MailError::Insecure,
             core::Error::BadAddress(detail) => MailError::BadAddress { detail },
             core::Error::NoRecipient => MailError::NoRecipient,
+            core::Error::TooLarge(_) => MailError::TooLarge,
             core::Error::Offline(detail) => MailError::Offline { detail },
             e => MailError::Other { detail: e.to_string() },
         }
@@ -217,6 +220,21 @@ pub struct Sender {
     pub email: String,
 }
 
+/// A file attached to a draft.
+#[derive(uniffi::Record)]
+pub struct DraftFile {
+    pub id: i64,
+    pub name: String,
+    pub kind: String,
+    pub size: u64,
+}
+
+impl From<core::DraftFile> for DraftFile {
+    fn from(f: core::DraftFile) -> Self {
+        DraftFile { id: f.id, name: f.name, kind: f.kind, size: f.size }
+    }
+}
+
 /// A message being written, or waiting to be sent.
 #[derive(uniffi::Record)]
 pub struct Draft {
@@ -231,6 +249,8 @@ pub struct Draft {
     /// The line above the quoted message.
     pub quote_intro: String,
     pub quote: String,
+    /// Changed by `attach` and `detach`, never by saving the draft.
+    pub files: Vec<DraftFile>,
     pub updated_at: i64,
     pub waiting: bool,
     /// Why the server refused it.
@@ -250,6 +270,7 @@ impl From<core::Draft> for Draft {
             body: d.body,
             quote_intro: d.quote_intro,
             quote: d.quote,
+            files: d.files.into_iter().map(Into::into).collect(),
             updated_at: d.updated_at,
             waiting: d.state == core::DraftState::Waiting,
             error: d.error,
@@ -270,6 +291,7 @@ impl From<Draft> for core::Draft {
             body: d.body,
             quote_intro: d.quote_intro,
             quote: d.quote,
+            files: Vec::new(), // saving does not look at them
             updated_at: d.updated_at,
             state: if d.waiting { core::DraftState::Waiting } else { core::DraftState::Writing },
             error: d.error,
@@ -938,6 +960,20 @@ impl Mail {
         Ok(self.engine.save_draft(&draft.into())?)
     }
 
+    /// Copies the file at `path` into a draft.
+    pub fn attach(&self, draft: i64, name: String, kind: String, path: String) -> Result<DraftFile> {
+        let unreadable = |e: std::io::Error| MailError::Other { detail: e.to_string() };
+        if std::fs::metadata(&path).map_err(unreadable)?.len() > core::Engine::MOST_SENT {
+            return Err(MailError::TooLarge);
+        }
+        let data = std::fs::read(&path).map_err(unreadable)?;
+        Ok(self.engine.attach(draft, &name, &kind, &data)?.into())
+    }
+
+    pub fn detach(&self, file: i64) -> Result<()> {
+        Ok(self.engine.detach(file)?)
+    }
+
     pub fn discard_draft(&self, id: i64) -> Result<()> {
         Ok(self.engine.discard_draft(id)?)
     }
@@ -974,4 +1010,10 @@ impl Mail {
     pub fn sync(&self, account: i64) -> Result<bool> {
         self.with_backend(account, |backend| self.engine.sync(account, backend))
     }
+}
+
+/// How many bytes the files of one message can have together.
+#[uniffi::export]
+pub fn most_sent() -> u64 {
+    core::Engine::MOST_SENT
 }

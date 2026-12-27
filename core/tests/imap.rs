@@ -419,11 +419,14 @@ fn writes_and_replies() {
     draft.bcc = "carol@example.org".into();
     draft.subject = "Schlüssel".into();
     draft.body = "Wo sind sie?\n.\nGrüße".into();
+    let large: Vec<u8> = (0..3_000_000u32).flat_map(|n| (n as u8 ^ (n >> 8) as u8).to_le_bytes()).collect();
+    engine.attach(draft.id, "Größe.txt", "text/plain", b"one\ntwo\r\n").unwrap();
+    engine.attach(draft.id, "plan.pdf", "application/pdf", &large).unwrap();
     engine.send_later(&draft, Duration::ZERO).unwrap();
     engine.send_waiting(a, &alice).unwrap();
-    assert!(engine.drafts().unwrap().is_empty());
+    assert_eq!(engine.drafts().unwrap(), []);
     let sent = alices.all();
-    assert_eq!(sent.iter().filter(|m| m.0 == "Schlüssel").collect::<Vec<_>>(), [&("Schlüssel".into(), "sent".into(), vec!["$seen".into()])]);
+    assert_eq!(sent.iter().filter(|m| m.0 == "Schlüssel").collect::<Vec<_>>(), [&("Schlüssel".into(), "sent".into(), vec!["$hasattachment".into(), "$seen".into()])]);
 
     let row = wait_for(&engine, b, &bob, "Schlüssel");
     assert_eq!((row.from_name.as_str(), row.preview.as_str()), ("Alice Example", "Wo sind sie? . Grüße"));
@@ -432,12 +435,18 @@ fn writes_and_replies() {
     assert_eq!(got.text.unwrap().replace('\r', "").trim(), "Wo sind sie?\n.\nGrüße");
     assert!(!format!("{:?}", got.envelope).contains("carol"));
 
+    let message = engine.conversation(b, &row.thread).unwrap().remove(0);
+    let files = message.body.unwrap().envelope.attachments;
+    assert_eq!(files.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["Größe.txt", "plan.pdf"]);
+    assert_eq!(engine.attachment(b, &row.thread, &message.id, 0, &bob).unwrap(), b"one\ntwo\r\n");
+    assert!(engine.attachment(b, &row.thread, &message.id, 1, &bob).unwrap() == large);
+
     let mut reply = engine.reply(b, &row.thread, true, |who, _| format!("{who}:")).unwrap();
     assert_eq!(reply.to, "Alice Example <alice@example.org>");
     reply.body = "Im Schrank.".into();
     engine.send_later(&reply, Duration::ZERO).unwrap();
     engine.send_waiting(b, &bob).unwrap();
-    assert_eq!(bobs.all().iter().find(|m| m.1 == "inbox").unwrap().2, ["$answered"]);
+    assert_eq!(bobs.all().iter().find(|m| m.1 == "inbox").unwrap().2, ["$answered", "$hasattachment"]);
 
     // Both sides see one conversation.
     let answer = wait_for(&engine, a, &alice, &reply.subject);
@@ -455,7 +464,7 @@ fn writes_and_replies() {
         from: Address { name: String::new(), email: "alice@example.org".into() },
         to: vec![Address { name: String::new(), email: to.into() }],
         cc: vec![], bcc: vec![], subject: "again".into(), text: "x".into(),
-        in_reply_to: vec![], references: vec![], answers: None,
+        in_reply_to: vec![], references: vec![], answers: None, files: vec![],
     };
     let sent = alice.mailboxes("").unwrap().into_iter().find(|m| m.role.as_deref() == Some("sent")).unwrap().id;
     for retry in [false, true] {

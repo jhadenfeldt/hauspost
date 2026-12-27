@@ -10,7 +10,7 @@ below. Gmail's own tabs decide for Gmail. You can correct it for any sender, and
 you like, without Google's services. What swiping does, and the name and color of each account, can
 be changed. Touch and hold an account to show several together. If you allow it, names and pictures come
 from the phone's contacts, which stay on the phone. It searches all accounts, on the phone and on the
-server. Attachments can be opened and saved, but not sent yet. The Mac app comes later.
+server. Attachments can be opened, saved and sent. The Mac app comes later.
 
 ## Plan
 

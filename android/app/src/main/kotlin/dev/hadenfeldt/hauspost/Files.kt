@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
+import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import uniffi.hauspost.Attachment
@@ -37,6 +38,44 @@ object Files {
         val vague = attachment.kind.isBlank() || '/' !in attachment.kind || attachment.kind == "application/octet-stream"
         val known = MimeTypeMap.getSingleton().getMimeTypeFromExtension(attachment.name.substringAfterLast('.', "").lowercase())
         return if (vague) known ?: "application/octet-stream" else attachment.kind
+    }
+
+    /** A file that the user picked. Its name stays known when the rest could not be read. */
+    class Picked(val name: String, val kind: String, val copy: File?, val tooLarge: Boolean = false)
+
+    /** Makes a copy, because the app that has the file only lends it for a while. The caller deletes it. */
+    fun take(context: Context, uri: Uri, most: Long): Picked {
+        // The picker can be any app. It must not have this one send its own files, such as the mail database.
+        if (uri.scheme != "content" || uri.authority.orEmpty().substringAfter('@').startsWith(context.packageName)) return Picked("?", "", null)
+        var name = uri.lastPathSegment.orEmpty().substringAfterLast('/')
+        var kind = ""
+        val copy = File.createTempFile("picked", null, context.cacheDir)
+        try {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+                if (it.moveToFirst()) it.getString(0)?.takeIf(String::isNotBlank)?.let { given -> name = given }
+            }
+            kind = context.contentResolver.getType(uri).orEmpty()
+            val from = context.contentResolver.openInputStream(uri) ?: throw IOException("nothing there")
+            from.use {
+                copy.outputStream().use { to ->
+                    val part = ByteArray(64 * 1024)
+                    var size = 0L
+                    while (true) {
+                        val count = it.read(part)
+                        if (count < 0) return Picked(name, kind, copy)
+                        size += count
+                        if (size > most) break
+                        to.write(part, 0, count)
+                    }
+                }
+            }
+            copy.delete()
+            return Picked(name, kind, null, tooLarge = true)
+        } catch (e: Exception) { // whatever goes wrong in the other app arrives here
+            Log.write("a picked file could not be read: ${e.javaClass.simpleName}")
+            copy.delete()
+            return Picked(name, kind, null)
+        }
     }
 
     /** Hands it to the app that opens such files. Returns false when there is none. */

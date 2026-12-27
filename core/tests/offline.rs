@@ -507,6 +507,39 @@ fn a_message_can_be_taken_back_and_a_refused_one_returns() {
 }
 
 #[test]
+fn files_go_with_a_draft() {
+    let (engine, server, a) = with_mail(Envelope::default());
+    let d = Draft { to: "bob@x.org".into(), ..engine.new_draft(None).unwrap() };
+    let plan = engine.attach(d.id, "../Plan\r\n.pdf", "application/pdf", b"plan").unwrap();
+    assert_eq!((plan.name.as_str(), plan.size), ("_Plan.pdf", 4));
+    let wrong = engine.attach(d.id, "", "message/rfc822", b"x").unwrap();
+    assert_eq!((wrong.name.as_str(), wrong.kind.as_str()), ("file", "application/octet-stream"));
+    let odd = engine.attach(d.id, "a", "text/plain\r\nX: y", b"y").unwrap();
+    assert_eq!(odd.kind, "application/octet-stream");
+    engine.detach(odd.id).unwrap();
+    assert!(matches!(engine.attach(d.id, "big", "", &vec![0; 24_999_996]), Err(Error::TooLarge(25_000_000))));
+
+    // Saving the text, which does not know of them, keeps them, and so does a refusal.
+    engine.save_draft(&d).unwrap();
+    engine.send_later(&d, Duration::from_secs(60)).unwrap();
+    assert!(engine.attach(d.id, "late", "", b"x").is_err());
+    engine.detach(plan.id).unwrap();
+    assert_eq!(engine.take_back(d.id).unwrap().unwrap().files, [plan.clone(), wrong.clone()]);
+    *server.answer.lock().unwrap() = Some(Outcome::Rejected("too large".into()));
+    engine.send_later(&d, NOW).unwrap();
+    engine.sync(a, &server).unwrap();
+    assert_eq!(engine.drafts().unwrap()[0].files.len(), 2);
+    engine.detach(wrong.id).unwrap();
+    *server.answer.lock().unwrap() = None;
+    engine.send_later(&d, NOW).unwrap();
+    engine.sync(a, &server).unwrap();
+    let file = OutgoingFile { name: "_Plan.pdf".into(), kind: "application/pdf".into(), data: b"plan".to_vec() };
+    assert_eq!(server.sent.lock().unwrap().last().unwrap().0.files, [file]);
+    assert!(engine.drafts().unwrap().is_empty());
+    assert!(engine.attach(d.id, "gone", "", b"x").is_err());
+}
+
+#[test]
 fn bad_recipients_are_caught_before_sending() {
     let (engine, _, _) = with_mail(Envelope::default());
     let d = engine.new_draft(None).unwrap();

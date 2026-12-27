@@ -117,10 +117,27 @@ class StalwartTest {
         assertTrue(draft.quoteIntro, draft.quoteIntro.endsWith("nora@example.net wrote:"))
         model.openDraft(draft.id)
         model.until("draft open") { model.composing != null }
+
+        // Files: one that is fine, one to take away again, and three that cannot be added.
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        fun file(name: String, open: () -> java.io.InputStream) = android.net.Uri.parse("content://files.example/$name").also { shadowOf(app.contentResolver).registerInputStreamSupplier(it, open) }
+        val own = folder.root.resolve("mail.db").toURI().toString()
+        model.attach(listOf(
+            file("Plan.csv") { "a;b\n1;2\n".byteInputStream() }, file("wrong.txt") { "x".byteInputStream() }, file("film.mp4") { ByteArray(25_000_001).inputStream() },
+            file("gone.txt") { throw java.io.IOException("gone") }, android.net.Uri.parse(own), android.net.Uri.parse("content://${app.packageName}.log/log/x"),
+        ))
+        model.send() // too early
+        assertTrue(!model.composing!!.sending)
+        val with = model.until("files") { model.attaching.isEmpty() }.let { model.composing!! }
+        assertEquals(listOf("Plan.csv", "wrong.txt"), with.draft.files.map { it.name })
+        assertEquals(listOf(listOf("film.mp4"), listOf("gone.txt", "?", "?")), listOf(with.tooLarge, with.unreadable))
+        assertEquals(emptyList<String>(), app.cacheDir.list()!!.filter { it.startsWith("picked") })
+        model.detach(with.draft.files.last().id)
         model.send()
         model.undo(model.until("waiting") { it.toast is Toast.Sending && it.drafts.single().waiting }.toast!!)
         model.until("back to writing") { model.composing != null && !it.drafts.single().waiting }
         assertEquals("Danke!", model.composing!!.draft.body)
+        assertEquals(listOf("Plan.csv"), model.composing!!.draft.files.map { it.name })
         model.send()
         model.until("waiting again") { it.drafts.singleOrNull()?.waiting == true }
         assertEquals(MailViewModel.SEND_DELAY, scheduled)
@@ -131,6 +148,7 @@ class StalwartTest {
         model.refresh()
         val answer = model.until("delivered to ourselves") { it.new.size == 1 }.new.single()
         assertEquals("Re: Grüße", answer.subject)
+        assertTrue(answer.hasAttachment)
         assertEquals(row.thread, answer.thread)
         model.markSeen(answer)
         model.until("one read conversation") { it.new.isEmpty() && it.seen.size == 1 }
@@ -176,9 +194,9 @@ class StalwartTest {
         assertEquals(emptySet<Long>(), hit.failed)
         assertEquals(row.thread, hit.rows.single().row.thread)
         model.search("feiertage", attached = true)
-        model.until("none with attachment", timePasses = true) { it.search?.run { !busy && rows.isEmpty() } == true }
+        model.until("found with attachment", timePasses = true) { it.search?.run { attached && !busy && rows.size == 1 } == true }
         model.search("feiertage", attached = false)
-        val again = model.until("found again", timePasses = true) { it.search?.run { !busy && rows.size == 1 } == true }
+        val again = model.until("found again", timePasses = true) { it.search?.run { !attached && !busy && rows.size == 1 } == true }
         model.open(again.search!!.rows.single().row)
         model.until("open from search") { it.open?.loading == false }
         model.closeConversation()

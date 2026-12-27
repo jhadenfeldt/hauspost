@@ -13,6 +13,7 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -40,6 +41,7 @@ import uniffi.hauspost.SignIn
 import uniffi.hauspost.Sorting
 import uniffi.hauspost.Undo
 import uniffi.hauspost.findServer
+import uniffi.hauspost.mostSent
 import uniffi.hauspost.signIn
 import java.io.File
 import java.util.Date
@@ -219,6 +221,9 @@ data class Composing(
     val people: List<String> = emptyList(),
     val sending: Boolean = false,
     val error: MailException? = null,
+    /** Names of files that were not added. */
+    val tooLarge: List<String> = emptyList(),
+    val unreadable: List<String> = emptyList(),
 )
 
 data class AddAccount(
@@ -290,6 +295,10 @@ class MailViewModel(
     private var autosave: Job? = null
     private var lookup: Job? = null
     private var peeking: Job? = null
+    /** Drafts to which files are being added, and how many times. */
+    var attaching by mutableStateOf(emptyMap<Long, Int>())
+        private set
+
     /** A draft is on its way to the screen. */
     private var opening = false
 
@@ -1065,12 +1074,52 @@ class MailViewModel(
 
     fun write(change: (Draft) -> Draft) {
         val now = composing?.takeUnless { it.sending } ?: return
-        composing = now.copy(draft = change(now.draft), untouched = false, saved = false, error = null)
+        composing = now.copy(draft = change(now.draft), untouched = false, saved = false, error = null, tooLarge = emptyList(), unreadable = emptyList())
         autosave?.cancel()
         autosave = viewModelScope.launch {
             delay(600)
             store()
         }
+    }
+
+    fun attach(files: List<Uri>) {
+        val id = composing?.takeUnless { it.sending || files.isEmpty() }?.draft?.id ?: return
+        fun show(change: (Composing) -> Composing) { composing = composing?.let { if (it.draft.id == id) change(it) else it } }
+        show { it.copy(untouched = false, error = null, tooLarge = emptyList(), unreadable = emptyList()) }
+        attaching += id to (attaching[id] ?: 0) + 1
+        viewModelScope.launch {
+            for (uri in files) {
+                val picked = withContext(io) { Files.take(getApplication(), uri, mostSent().toLong()) }
+                var tooLarge = picked.tooLarge
+                val added = picked.copy?.let { copy ->
+                    try {
+                        writing.withLock { withContext(io) { mail.attach(id, picked.name, picked.kind, copy.path) } }
+                    } catch (e: MailException) {
+                        tooLarge = e is MailException.TooLarge
+                        null
+                    } finally {
+                        withContext(NonCancellable + io) { copy.delete() }
+                    }
+                }
+                show {
+                    when {
+                        // The draft may have been closed and opened again meanwhile, and then it has the file.
+                        added != null -> it.copy(draft = it.draft.copy(files = it.draft.files.filter { file -> file.id != added.id } + added))
+                        tooLarge -> it.copy(tooLarge = it.tooLarge + picked.name)
+                        else -> it.copy(unreadable = it.unreadable + picked.name)
+                    }
+                }
+            }
+            val left = (attaching[id] ?: 1) - 1
+            if (left > 0) attaching += id to left else attaching -= id
+            reload()
+        }
+    }
+
+    fun detach(file: Long) {
+        val now = composing?.takeUnless { it.sending } ?: return
+        composing = now.copy(draft = now.draft.copy(files = now.draft.files.filter { it.id != file }), tooLarge = emptyList(), unreadable = emptyList())
+        viewModelScope.launch { writing.withLock { withContext(io) { mail.detach(file) } } }
     }
 
     /** Looks for people whose name or address starts with what is being typed. */
@@ -1119,7 +1168,7 @@ class MailViewModel(
     }
 
     fun send() {
-        val now = composing?.takeUnless { it.sending } ?: return
+        val now = composing?.takeUnless { it.sending || it.draft.id in attaching } ?: return
         autosave?.cancel()
         composing = now.copy(sending = true, error = null)
         viewModelScope.launch {

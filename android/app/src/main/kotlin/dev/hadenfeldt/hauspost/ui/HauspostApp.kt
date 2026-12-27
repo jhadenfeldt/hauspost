@@ -108,6 +108,7 @@ fun HauspostApp(model: MailViewModel) {
                         composing, state.accounts, state.senders, model::write, model::lookUp,
                         onClose = model::closeDraft, onDiscard = model::discardDraft, onSend = model::send,
                         onContacts = { useContacts.ask() }.takeIf { state.offerContacts },
+                        attaching = composing.draft.id in model.attaching, model::attach, model::detach,
                     )
                 }
                 open != null -> {

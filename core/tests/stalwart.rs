@@ -238,6 +238,9 @@ fn writes_and_replies() {
         to: "Bob <bob@example.org>".into(), bcc: "carol@example.org".into(),
         subject: "Schlüssel 🔑".into(), body: "Grüße\n.\nAlice".into(), ..engine.new_draft(Some(a)).unwrap()
     };
+    let large: Vec<u8> = (0..3_000_000u32).flat_map(|n| (n as u8 ^ (n >> 8) as u8).to_le_bytes()).collect();
+    engine.attach(draft.id, "Größe.txt", "text/plain", b"one\ntwo\r\n").unwrap();
+    engine.attach(draft.id, "plan.pdf", "application/pdf", &large).unwrap();
     engine.send_later(&draft, Duration::ZERO).unwrap();
     engine.send_waiting(a, &alice).unwrap();
     assert_eq!(engine.drafts().unwrap(), []);
@@ -257,6 +260,12 @@ fn writes_and_replies() {
     assert!(kept[0]["keywords"]["$seen"] == true && kept[0]["keywords"]["$draft"].is_null());
 
     engine.load_conversation(b, &row.thread, &bob).unwrap();
+    let message = engine.conversation(b, &row.thread).unwrap().remove(0);
+    let files = message.body.unwrap().envelope.attachments;
+    assert_eq!(files.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["Größe.txt", "plan.pdf"]);
+    assert_eq!(engine.attachment(b, &row.thread, &message.id, 0, &bob).unwrap(), b"one\ntwo\r\n");
+    assert!(engine.attachment(b, &row.thread, &message.id, 1, &bob).unwrap() == large);
+
     let reply = engine.reply(b, &row.thread, false, |who, _| format!("{who} wrote:")).unwrap();
     assert_eq!((reply.to.as_str(), reply.subject.as_str()), ("Alice Example <alice@example.org>", "Re: Schlüssel 🔑"));
     std::thread::sleep(Duration::from_millis(1100)); // the order of arrival is known to the second
@@ -277,7 +286,7 @@ fn writes_and_replies() {
         identity: alice.identities(&own.id).unwrap().into_iter().find(|i| i.email == "alice@example.org").unwrap().id,
         from: Address { name: String::new(), email: "alice@example.org".into() },
         to: vec![Address { name: String::new(), email: "bob@example.org".into() }],
-        cc: vec![], bcc: vec![], subject: "Once".into(), text: "Once".into(), in_reply_to: vec![], references: vec![], answers: None,
+        cc: vec![], bcc: vec![], subject: "Once".into(), text: "Once".into(), in_reply_to: vec![], references: vec![], answers: None, files: vec![],
     };
     for retry in [false, true, true] {
         assert_eq!(alice.send(&own.id, &mail, &role("drafts"), &role("sent"), retry).unwrap(), Outcome::Done);

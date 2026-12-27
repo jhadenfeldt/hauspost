@@ -15,11 +15,11 @@ mod store;
 mod text;
 mod unsubscribe;
 
-pub use backend::{Attachment, Backend, Body, Category, Change, Email, EmailUpdate, Envelope, Identity, Known, Listen, Mailbox, Outcome, Outgoing, Page, RemoteAccount, Role, Server, Written};
+pub use backend::{Attachment, Backend, Body, Category, Change, Email, EmailUpdate, Envelope, Identity, Known, Listen, Mailbox, Outcome, Outgoing, OutgoingFile, Page, RemoteAccount, Role, Server, Written};
 pub use engine::{Engine, Undo, file_name};
 pub use imap::{ImapBackend, find_server, with_login};
 pub use jmap::{Credentials, JmapBackend, discover};
-pub use store::{Account, Draft, DraftState, Found, InboxRow, Message, NewMail, Notice, Section, Sender, Sorting};
+pub use store::{Account, Draft, DraftFile, DraftState, Found, InboxRow, Message, NewMail, Notice, Section, Sender, Sorting};
 pub use text::{Address, parse_addresses};
 pub use unsubscribe::Unsubscribe;
 
@@ -45,6 +45,9 @@ pub enum Error {
     BadAddress(String),
     #[error("the message has no recipient")]
     NoRecipient,
+    /// The files of one message together.
+    #[error("more than {0} bytes")]
+    TooLarge(u64),
     #[error("unknown account {0}")]
     UnknownAccount(i64),
 }
