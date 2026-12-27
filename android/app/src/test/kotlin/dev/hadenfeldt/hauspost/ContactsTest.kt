@@ -62,5 +62,16 @@ class ContactsTest {
         assertEquals(listOf("Noah Berg <noah@berg.example>", "Nora <nora@lindqvist.example>", "Norbert <norbert@x.example>"), contacts.complete("no", mail))
         assertEquals(listOf("\"Per-Olof Dahl, Oslo\" <per@dahl.example>"), contacts.complete("olof", emptyList()))
         assertEquals(emptyList<String>(), contacts.complete(" ", mail))
+        assertEquals(listOf(listOf("per@dahl.example"), emptyList()), listOf(contacts.starting("olof"), contacts.starting("")))
+        assertEquals(setOf("per@dahl.example"), contacts.named("from:\"olof\"").keys)
+    }
+
+    @Test fun aSearchKnowsWhenASenderIsTyped() {
+        assertEquals(
+            listOf(null, "", "no", "nora li", "nora li", null, null, null, "b"),
+            listOf("nora", "x from:", "FROM: no", "from:nora li", "from:\"nora li", "from:\"nora li\"", "from:n@x.org in", "wherefrom:no", "from:n@x.org from:b").map(::typedSender),
+        )
+        assertEquals("x from:n@x.org ", withSender("x from:no", "Nora <n@x.org>"))
+        assertEquals(listOf("x", "x from:y", ""), listOf("x from: ", "x from:y", "from:").map(::withoutEmptySender))
     }
 }

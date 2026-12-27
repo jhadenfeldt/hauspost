@@ -10,7 +10,7 @@ below. Gmail's own tabs decide for Gmail. You can correct it for any sender, and
 you like, without Google's services. What swiping does, and the name and color of each account, can
 be changed. Touch and hold an account to show several together. If you allow it, names and pictures come
 from the phone's contacts, which stay on the phone. It searches all accounts, on the phone and on the
-server. Attachments can be opened, saved, sent and passed on, and other apps can share
+server, and completes the sender after `from:`. Attachments can be opened, saved, sent and passed on, and other apps can share
 to it. The menu shows Sent, Archive, Trash and Spam of all accounts together, and your own folders, to
 which mail can be moved. Drafts are kept on the server too, so you can go on writing in another mail app. Each account can have its own signature and sender name. Images load only when you
 ask for them, or always for the senders you choose. It has eight themes, one of them with the colors of your

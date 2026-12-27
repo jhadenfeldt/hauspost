@@ -41,6 +41,7 @@
     <string name="search_close">Close search</string>
     <string name="search_clear">Clear</string>
     <string name="with_attachment">With attachment</string>
+    <string name="search_from">From…</string>
     <string name="search_hint">Searches all accounts, on this phone and on the server.</string>
     <string name="search_nothing">Nothing found</string>
     <string name="searching">Searching the server…</string>

@@ -493,6 +493,10 @@ fn searches_all_mail_at_once() {
     assert_eq!(find("Invoice"), ["Old invoice", "Invoice"]);
     assert_eq!(find("köln invoice"), ["Old invoice"]);
     assert!(find("nothing").is_empty());
+    find("from:\"Nora Ü\" old");
+    find("from:nora@example.net");
+    let asked: Vec<_> = gmail.state().commands.iter().filter(|c| c.contains("from:")).cloned().collect();
+    assert!(asked.len() == 2 && asked[0].contains("\"old from:(nora ü)\"") && asked[1].contains("\"from:(nora@example.net)\""), "{asked:?}");
 }
 
 #[test]

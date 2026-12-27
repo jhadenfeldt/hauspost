@@ -278,6 +278,14 @@ class StalwartTest {
         model.until("found once more") { it.search?.rows?.size == 1 }
         model.archive(row.account, row.thread) // nothing to do, so nothing to say
         model.until("synced") { it.toast == null }
+        // By sender, with what the phone knows.
+        model.search("from:")
+        model.until("senders") { "nora@example.net" in it.search?.people.orEmpty().map(::bareAddress) }
+        assertTrue(!model.state.value.search!!.asked)
+        model.search("from:nor")
+        val person = model.until("sender") { it.search?.people?.size == 1 }.search!!.people.single()
+        model.search(withSender(model.searchText, person))
+        model.until("mail of the sender", timePasses = true) { it.search?.run { people.isEmpty() && !busy && rows.isNotEmpty() } == true }
         model.closeSearch()
 
         // Two taps start one message, and a notification closes the settings.

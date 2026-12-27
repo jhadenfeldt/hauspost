@@ -5,6 +5,19 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextOverflow
+import dev.hadenfeldt.hauspost.bareAddress
+import dev.hadenfeldt.hauspost.typedSender
+import dev.hadenfeldt.hauspost.withSender
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -64,6 +77,10 @@ fun SearchScreen(
     val accounts = state.accounts.associateBy { it.id }
     val field = remember { FocusRequester() }
     val focus = LocalFocusManager.current
+    var focused by remember { mutableStateOf(false) }
+    // Keeps the cursor behind a sender that was filled in.
+    var typed by remember { mutableStateOf(TextFieldValue(text, TextRange(text.length))) }
+    if (typed.text != text) typed = TextFieldValue(text, TextRange(text.length))
     LaunchedEffect(Unit) { if (text.isEmpty() && !search.attached) field.requestFocus() } // not when coming back from a result
     Column(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
         Row(Modifier.padding(start = 6.dp, top = 8.dp, end = 16.dp, bottom = 4.dp), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
@@ -77,7 +94,13 @@ fun SearchScreen(
                 Box(Modifier.weight(1f)) {
                     if (text.isEmpty()) Text(label, color = palette.faint, maxLines = 1)
                     BasicTextField(
-                        text, { onSearch(it, search.attached) }, Modifier.fillMaxWidth().focusRequester(field).semantics { contentDescription = label },
+                        typed,
+                        {
+                            val changed = it.text != typed.text
+                            typed = it
+                            if (changed) onSearch(it.text, search.attached)
+                        },
+                        Modifier.fillMaxWidth().focusRequester(field).onFocusChanged { focused = it.isFocused }.semantics { contentDescription = label },
                         textStyle = LocalTextStyle.current.copy(color = palette.ink), singleLine = true, cursorBrush = SolidColor(palette.accent),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search), keyboardActions = KeyboardActions { focus.clearFocus(); onAgain() },
                     )
@@ -89,15 +112,26 @@ fun SearchScreen(
             val counts = search.rows.groupingBy { it.row.account }.eachCount() + (null to search.rows.size)
             Tabs(state.copy(tabs = setOfNotNull(search.account), counts = counts), onAccount, onToggle = null)
         }
-        Box(
-            Modifier.padding(start = 16.dp, top = 2.dp, bottom = 4.dp).clip(RoundedCornerShape(8.dp)).background(if (search.attached) palette.selected else palette.button)
-                .toggleable(search.attached, role = Role.Checkbox) { onSearch(text, it) }.heightIn(min = 44.dp).padding(horizontal = 14.dp),
-            Alignment.Center,
-        ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Glyph(if (search.attached) Icons.Check else Icons.Clip, null, Modifier.size(16.dp))
-                Text(stringResource(R.string.with_attachment), fontWeight = FontWeight.Medium)
+        Row(Modifier.padding(start = 16.dp, top = 2.dp, end = 16.dp, bottom = 4.dp), Arrangement.spacedBy(8.dp)) {
+            val chip = Modifier.clip(RoundedCornerShape(8.dp))
+            Choice(if (search.attached) Icons.Check else Icons.Clip, R.string.with_attachment, chip.background(if (search.attached) palette.selected else palette.button)
+                .toggleable(search.attached, role = Role.Checkbox) { onSearch(text, it) })
+            Choice(Icons.Person, R.string.search_from, chip.background(palette.button).clickable(role = Role.Button) {
+                if (typedSender(text) == null) onSearch(if (text.isBlank()) "from:" else "${text.trimEnd()} from:", search.attached)
+                field.requestFocus()
+            })
+        }
+        if (focused && search.people.isNotEmpty()) {
+            search.people.forEach { person ->
+                Row(
+                    Modifier.fillMaxWidth().clickable { onSearch(withSender(text, person), search.attached) }.heightIn(min = 48.dp).padding(horizontal = 16.dp),
+                    Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
+                ) {
+                    Picture(person, bareAddress(person), 32.dp)
+                    Text(person, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
+            HorizontalDivider(color = palette.line)
         }
         val shown = search.shown
         if (search.asked) {
@@ -125,4 +159,12 @@ fun SearchScreen(
             }
         }
     }
+}
+
+@Composable
+private fun Choice(icon: ImageVector, label: Int, modifier: Modifier) = Row(
+    modifier.heightIn(min = 44.dp).padding(horizontal = 14.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically,
+) {
+    Glyph(icon, null, Modifier.size(16.dp))
+    Text(stringResource(label), fontWeight = FontWeight.Medium)
 }

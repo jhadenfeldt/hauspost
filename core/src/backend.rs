@@ -3,7 +3,7 @@
 
 use crate::unsubscribe::Unsubscribe;
 use crate::Result;
-use crate::text::Address;
+use crate::text::{Address, Query};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -271,10 +271,10 @@ pub trait Backend: Send + Sync {
     fn attachment(&self, account: &str, email: &str, attachment: &Attachment) -> Result<Vec<u8>>;
     /// Messages that no longer exist are left out.
     fn emails(&self, account: &str, ids: &[String]) -> Result<Vec<Email>>;
-    /// The newest messages, `limit` at most, that have all these words in their text, subject or addresses, and
+    /// The newest messages, `limit` at most, that have what is searched for, and
     /// with `attached` also an attachment. Those that are only in the mailboxes to `skip` are left out.
     /// It can stop early once `wanted` says no.
-    fn search(&self, account: &str, words: &[String], attached: bool, skip: &[String], limit: usize, wanted: &dyn Fn() -> bool) -> Result<Vec<Email>>;
+    fn search(&self, account: &str, query: &Query, attached: bool, skip: &[String], limit: usize, wanted: &dyn Fn() -> bool) -> Result<Vec<Email>>;
     /// Which of these messages are in places where [`Backend::changes`] does not look, so what is stored of
     /// them can be out of date.
     fn unwatched(&self, _account: &str, _ids: &[String]) -> Result<Vec<String>> {

@@ -20,6 +20,46 @@ impl std::fmt::Display for Address {
     }
 }
 
+/// What the user searches for, in lower case. A message has to have all of it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Query {
+    /// Anywhere in the message.
+    pub words: Vec<String>,
+    /// In the name or address of the sender. Several words belong together.
+    pub from: Vec<String>,
+}
+
+impl Query {
+    /// Reads `invoice from:nora@example.org`, and `from:"Nora Lindqvist"` for more than one word.
+    pub fn parse(text: &str) -> Self {
+        let mut query = Self::default();
+        let mut rest = text.trim_start();
+        while !rest.is_empty() {
+            let sender = rest.get(..5).filter(|start| start.eq_ignore_ascii_case("from:")).map(|_| rest[5..].trim_start());
+            let quoted = sender.and_then(|s| s.strip_prefix('"'));
+            let (value, after) = match quoted {
+                Some(s) => s.split_once('"').unwrap_or((s, "")),
+                None => {
+                    let s = sender.unwrap_or(rest);
+                    s.split_at(s.find(char::is_whitespace).unwrap_or(s.len()))
+                }
+            };
+            // Quotes, and brackets around a name, would mean something to some servers only.
+            let odd: &[char] = if sender.is_some() { &['"', '\0', '(', ')', '{', '}', '<', '>'] } else { &['"', '\0'] };
+            let value = value.replace(odd, "").split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+            if !value.is_empty() {
+                if sender.is_some() { &mut query.from } else { &mut query.words }.push(value);
+            }
+            rest = after.trim_start();
+        }
+        query
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.words.is_empty() && self.from.is_empty()
+    }
+}
+
 pub fn join(addresses: &[Address]) -> String {
     addresses.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
 }
@@ -205,5 +245,16 @@ mod tests {
         assert_eq!(html_to_text(html), "Grüße an Nora & Per!\n\neins\nzwei\n- a\n- b\n\n3 < 4 & 5");
         assert_eq!(html_to_text("İ<style>x"), "İ");
         assert_eq!(html_to_text("a <b"), "a");
+    }
+
+    #[test]
+    fn reads_what_is_searched_for() {
+        let read = |text: &str| { let q = Query::parse(text); (q.words.join("|"), q.from.join("|")) };
+        let is = |words: &str, from: &str| (words.to_string(), from.to_string());
+        assert_eq!(read(" Invoice  \"MAY "), is("invoice|may", ""));
+        assert_eq!(read("invoice From:Nora@x.org may"), is("invoice|may", "nora@x.org"));
+        assert_eq!(read("from: \"Nora  Ü\" from:(bob) x"), is("x", "nora ü|bob"));
+        assert_eq!((read("from:"), read("from:\""), read("from:\"nora l")), (is("", ""), is("", ""), is("", "nora l")));
+        assert_eq!(read("wherefrom:x äfrom: ü"), is("wherefrom:x|äfrom:|ü", ""));
     }
 }

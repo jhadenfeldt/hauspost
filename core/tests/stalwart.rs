@@ -483,6 +483,8 @@ fn searches_mail_that_is_not_on_the_phone() {
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
     assert_eq!(find("", true), ["two"]);
+    assert_eq!((find("from:bob@example.org", false), find("from:bob@example.org köln", true)), (vec!["two".to_string()], vec!["two".to_string()]));
+    assert!(find("from:köln", false).is_empty() && find("from:bob@example.org spare", false).is_empty());
     assert!(find("spare köln", false).is_empty());
 
     // The file can be downloaded.

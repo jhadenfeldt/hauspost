@@ -40,18 +40,22 @@ class Contacts(val all: List<Contact> = emptyList(), private val readPhoto: (Str
     fun complete(typed: String, mail: List<String>): List<String> {
         val start = typed.trim()
         if (start.isEmpty()) return emptyList()
-        val found = all.filter { c ->
-            c.address.startsWith(start, true) || c.name.startsWith(start, true) || c.name.split(' ', '-').any { it.startsWith(start, true) }
-        }.distinctBy { it.address.lowercase() }
+        val found = all.filter { it.fits(start) }.distinctBy { it.address.lowercase() }
         val known = mail.map { bareAddress(it).lowercase() }
         val (written, others) = found.partition { it.address.lowercase() in known }
         val mine = (written.sortedBy { known.indexOf(it.address.lowercase()) } + others.sortedBy { it.name.lowercase() }).map { formatAddress(it.name, it.address) }
         return (mine.take(5) + mail.filter { person -> found.none { it.address.equals(bareAddress(person), true) } }).take(6)
     }
 
+    private fun Contact.fits(start: String) =
+        address.startsWith(start, true) || name.startsWith(start, true) || name.split(' ', '-').any { it.startsWith(start, true) }
+
+    /** The addresses of the people that [typed] is the beginning of, in lower case. */
+    fun starting(typed: String) = if (typed.isBlank()) emptyList() else all.filter { it.fits(typed.trim()) }.map { it.address.lowercase() }
+
     /** The names in which any of these words is, by address, to find mail by what the user calls people. */
     fun named(words: String): Map<String, String> {
-        val each = words.split(' ').filter { it.isNotBlank() }
+        val each = words.replace("from:", " ", ignoreCase = true).replace("\"", "").split(' ').filter { it.isNotBlank() }
         return byAddress.filterValues { contact -> each.any { contact.name.contains(it, ignoreCase = true) } }.mapValues { it.value.name }
     }
 

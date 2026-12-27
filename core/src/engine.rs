@@ -2,7 +2,7 @@ use crate::backend::*;
 use crate::log::{note, went};
 use crate::profile::{self, Held, hold};
 use crate::store::{Account, Draft, DraftFile, DraftState, Found, InThread, InboxRow, Message, NEW_ARCHIVE, NewMail, Notice, Section, Sender, Sorting, Source, Store};
-use crate::text::{Address, forward_subject, html_to_text, join, parse_addresses, reply_subject};
+use crate::text::{Address, Query, forward_subject, html_to_text, join, parse_addresses, reply_subject};
 use crate::unsubscribe::{self, Unsubscribe};
 use crate::{Error, Result};
 use std::collections::{HashMap, HashSet};
@@ -411,19 +411,19 @@ impl Engine {
         store.save_conversation(account, &messages, &gone)
     }
 
-    /// Conversations with mail that has all these words, newest first, of every account. `found` is mail of which a
+    /// Conversations with mail that has all of what [`Query`] reads in `words`, newest first, of every account. `found` is mail of which a
     /// server said that it has them, by [`Engine::search_server`]. What is stored here is searched for the rest.
     /// `names` is what the user calls people, by address in lower case.
     pub fn search(&self, words: &str, attached: bool, found: &HashMap<i64, Vec<String>>, names: &HashMap<String, String>, limit: u32) -> Result<Vec<Found>> {
-        let words = search_words(words);
-        if words.is_empty() && !attached { Ok(Vec::new()) } else { self.reader().search(&words, attached, found, names, limit) }
+        let query = Query::parse(words);
+        if query.is_empty() && !attached { Ok(Vec::new()) } else { self.reader().search(&query, attached, found, names, limit) }
     }
 
     /// Lets the server search all mail of an account, and keeps what it finds. Returns the ids. This does not wait
     /// for a sync, which looks after most mail that is stored already, so that is left as it is.
     pub fn search_server(&self, account: i64, words: &str, attached: bool, limit: u32, backend: &dyn Backend) -> Result<Vec<String>> {
-        let words = search_words(words);
-        if words.is_empty() && !attached {
+        let query = Query::parse(words);
+        if query.is_empty() && !attached {
             return Ok(Vec::new());
         }
         let mut skip = Vec::new();
@@ -433,7 +433,7 @@ impl Engine {
         let turn = self.searches.load(Ordering::Relaxed);
         let wanted = || self.searches.load(Ordering::Relaxed) == turn;
         let remote = self.remote_id(account)?;
-        let emails = backend.search(&remote, &words, attached, &skip, limit as usize, &wanted)?;
+        let emails = backend.search(&remote, &query, attached, &skip, limit as usize, &wanted)?;
         let ids: Vec<String> = emails.iter().map(|e| e.id.clone()).collect();
         let update = if wanted() { backend.unwatched(&remote, &ids)? } else { Vec::new() };
         self.store().add_emails(account, &emails, &update)?;
@@ -952,6 +952,13 @@ impl Engine {
         if start.is_empty() { Ok(Vec::new()) } else { self.store().people(start, 5) }
     }
 
+    /// People who wrote mail that is here, in this account or in any, for completing the sender in a search. The
+    /// name or address has a word starting with `start`, or the address is in `named`, in lower case. Without a
+    /// `start`, it is everyone but the user. Those with the most mail come first.
+    pub fn authors(&self, start: &str, account: Option<i64>, named: &[String]) -> Result<Vec<Address>> {
+        self.reader().authors(start.trim(), account, named, 6)
+    }
+
     /// The caller holds the exchange lock.
     fn send_due(&self, account: i64, remote: &str, backend: &dyn Backend) -> Result<()> {
         let mut due = self.store().drafts()?;
@@ -1208,9 +1215,4 @@ pub fn file_name(name: &str) -> String {
         stem.pop();
     }
     if stem.is_empty() { "file".to_string() + &end } else { stem + &end }
-}
-
-/// Quotes would mean something to some servers only.
-fn search_words(text: &str) -> Vec<String> {
-    text.split_whitespace().map(|w| w.replace(['"', '\0'], "").to_lowercase()).filter(|w| !w.is_empty()).collect()
 }

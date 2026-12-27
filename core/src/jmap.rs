@@ -2,7 +2,7 @@ use crate::unsubscribe;
 use crate::backend::*;
 use crate::category::{Hints, categorize};
 use crate::log::{note, went};
-use crate::text::Address;
+use crate::text::{Address, Query};
 use crate::{Error, Result};
 use base64::Engine as _;
 use serde_json::{Map, Value, json};
@@ -623,8 +623,9 @@ impl Backend for JmapBackend {
         Ok(emails)
     }
 
-    fn search(&self, account: &str, words: &[String], attached: bool, skip: &[String], limit: usize, _: &dyn Fn() -> bool) -> Result<Vec<Email>> {
-        let mut all: Vec<Value> = words.iter().map(|word| json!({ "text": word })).collect();
+    fn search(&self, account: &str, query: &Query, attached: bool, skip: &[String], limit: usize, _: &dyn Fn() -> bool) -> Result<Vec<Email>> {
+        let words = query.words.iter().map(|word| json!({ "text": word }));
+        let mut all: Vec<Value> = words.chain(query.from.iter().map(|who| json!({ "from": who }))).collect();
         if !skip.is_empty() {
             all.push(json!({ "inMailboxOtherThan": skip }));
         }

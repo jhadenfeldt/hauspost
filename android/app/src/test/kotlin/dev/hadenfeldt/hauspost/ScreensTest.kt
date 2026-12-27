@@ -34,6 +34,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
@@ -489,6 +490,26 @@ class ScreensTest {
     @Test fun searchStart() = show("search-start") { Searching(Search()) }
 
     @Test fun searchFindsNothing() = show("search-nothing") { Searching(Search("xyzzy")) }
+
+    private val bySender = Search("cabin from:no", people = listOf("Nora Lindqvist <nora@lindqvist.example>", "Noah Berg <noah@berg.example>", "no-reply@parcels.example"), rows = found.rows.take(1))
+
+    @Test fun searchCompletesTheSender() {
+        var text by mutableStateOf("cabin")
+        compose.setContent {
+            HauspostTheme { SearchScreen(inbox, bySender.copy(words = text, people = if (text.endsWith("from:")) bySender.people else emptyList()), text, { now, _ -> text = now }, {}, {}, {}, { _, _ -> }) }
+        }
+        compose.onNodeWithText("From…").performClick()
+        compose.runOnIdle { assertEquals("cabin from:", text) }
+        compose.onNodeWithText("Noah Berg <noah@berg.example>").performClick()
+        compose.runOnIdle { assertEquals("cabin from:noah@berg.example ", text) }
+        compose.onNodeWithText("Noah Berg <noah@berg.example>").assertDoesNotExist()
+    }
+
+    @Test fun searchSender() {
+        compose.setContent { HauspostTheme { Box(Modifier.fillMaxSize().background(LocalPalette.current.background)) { Searching(bySender) } } }
+        compose.onNodeWithContentDescription("Search mail").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.RequestFocus)
+        compose.onRoot().captureRoboImage("build/screens/search-sender.png")
+    }
 
     @Test fun searchChanges() {
         val did = mutableListOf<String>()

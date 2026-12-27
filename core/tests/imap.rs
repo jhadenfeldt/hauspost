@@ -527,6 +527,8 @@ fn searches_every_folder() {
     }
     assert_eq!(find("spare tin", false), ["one"]); // not what was deleted
     assert_eq!(find("", true), ["two"]);
+    assert_eq!((find("from:alice@example.org", false), find("from:Alex köln", false)), (vec!["two".to_string()], vec!["two".to_string()]));
+    assert!(find("from:köln", false).is_empty() && find("from:alice@example.org spare", false).is_empty());
     assert!(find("spare köln", false).is_empty());
 
     // The file can be downloaded.
@@ -581,7 +583,7 @@ fn mail_in_other_folders_follows_the_server() {
     });
     assert_eq!(engine.conversation(a, &thread).unwrap().len(), 1);
     // A search that is no longer wanted ends at once.
-    let gone = bob.search("mail", &["filed".into()], false, &[], 50, &|| false).unwrap();
+    let gone = bob.search("mail", &Query::parse("filed"), false, &[], 50, &|| false).unwrap();
     assert!(gone.is_empty());
     person.destroy(json!({}));
     jmap("bob", json!([["Mailbox/set", { "accountId": person.remote, "destroy": [id] }, "0"]]));

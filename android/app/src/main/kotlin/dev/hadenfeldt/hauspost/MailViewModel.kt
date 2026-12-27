@@ -35,6 +35,7 @@ import uniffi.hauspost.FoundAccount
 import uniffi.hauspost.InboxRow
 import uniffi.hauspost.Mail
 import uniffi.hauspost.MailException
+import uniffi.hauspost.formatAddress
 import uniffi.hauspost.Message
 import uniffi.hauspost.OwnFolder
 import uniffi.hauspost.Priority
@@ -139,8 +140,10 @@ data class Search(
     val busy: Boolean = false,
     /** Accounts whose server could not be asked. */
     val failed: Set<Long> = emptySet(),
+    /** Senders to choose from while one is typed after `from:`. */
+    val people: List<String> = emptyList(),
 ) {
-    val asked get() = words.isNotBlank() || attached
+    val asked get() = withoutEmptySender(words).isNotBlank() || attached
     val shown get() = rows.filter { account == null || it.row.account == account }
     /** There may be older mail that is not shown. */
     val more get() = rows.groupingBy { it.row.account }.eachCount().any { (id, count) -> (account == null || id == account) && count >= MOST_FOUND } ||
@@ -821,7 +824,25 @@ class MailViewModel(
         mail.stopSearching()
     }
 
-    fun searchIn(account: Long?) = _state.update { it.copy(search = it.search?.copy(account = account)) }
+    fun searchIn(account: Long?) {
+        _state.update { it.copy(search = it.search?.copy(account = account)) }
+        lookUpSender()
+    }
+
+    /** Looks for people who wrote mail in the accounts being searched, while the user types `from:`. */
+    private fun lookUpSender() {
+        lookup?.cancel()
+        val (text, account) = searchText to _state.value.search?.account
+        val typed = typedSender(text)
+        fun show(people: List<String>) = _state.update { it.copy(search = it.search?.copy(people = people)) }
+        if (typed == null) return show(emptyList())
+        lookup = viewModelScope.launch {
+            val contacts = _state.value.contacts
+            val found = withContext(io) { Log.timed("search: complete the sender") { mail.authors(typed, account, contacts?.starting(typed).orEmpty()) } }
+            val people = found.map { person -> bareAddress(person).let { address -> contacts?.get(address)?.let { formatAddress(it.name, address) } ?: person } }
+            show(people.filter { !bareAddress(it).equals(typed, true) })
+        }
+    }
 
     /** Shows what is on the phone at once, and lets the servers look through the rest once the user stops typing. */
     fun search(text: String, attached: Boolean = _state.value.search?.attached == true) = search(text, attached, again = false)
@@ -834,12 +855,13 @@ class MailViewModel(
 
     private fun search(text: String, attached: Boolean, again: Boolean) {
         searchText = text
+        lookUpSender()
         val words = text.trim()
         val before = _state.value.search ?: return
         if (!again && before.words == words && before.attached == attached) return
         val asked = _state.value.accounts.filter { !again || it.id in before.failed }
         stopSearching()
-        val ask = attached || words.length > 1
+        val ask = attached || withoutEmptySender(words).length > 1
         _state.update { it.copy(search = it.search?.copy(words = words, attached = attached, onServer = if (again) before.onServer else emptyMap(), failed = emptySet(), busy = ask)) }
         fun update(change: (Search) -> Search) = _state.update { now ->
             now.copy(search = now.search?.let { if (it.words == words && it.attached == attached) change(it) else it })

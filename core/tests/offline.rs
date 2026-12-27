@@ -106,10 +106,10 @@ impl Backend for Fake {
     fn emails(&self, _: &str, ids: &[String]) -> Result<Vec<Email>> {
         Ok(self.mail.lock().unwrap().iter().filter(|e| ids.contains(&e.id)).cloned().collect())
     }
-    fn search(&self, _: &str, words: &[String], attached: bool, skip: &[String], limit: usize, _: &dyn Fn() -> bool) -> Result<Vec<Email>> {
+    fn search(&self, _: &str, query: &Query, attached: bool, skip: &[String], limit: usize, _: &dyn Fn() -> bool) -> Result<Vec<Email>> {
         self.check()?;
         // It also knows the text of each, "Text of" and the id.
-        let fits = |e: &&Email| words.iter().all(|w| format!("{} text of {}", e.subject, e.id).to_lowercase().contains(w));
+        let fits = |e: &&Email| query.from.iter().all(|w| format!("{} {}", e.from_name, e.from_address).to_lowercase().contains(w)) && query.words.iter().all(|w| format!("{} text of {}", e.subject, e.id).to_lowercase().contains(w));
         let mail = self.mail.lock().unwrap();
         Ok(mail.iter().filter(|e| e.mailboxes.iter().any(|m| !skip.contains(m)) && (!attached || e.has_attachment)).filter(fits).take(limit).cloned().collect())
     }
@@ -1156,7 +1156,11 @@ fn pages_of_a_large_archive_open_quickly() {
     assert_eq!(engine.inbox(None, Section::SeenOther, 0, 100).unwrap().len(), 100);
     println!("both pages: {:?}", start.elapsed());
     assert!(start.elapsed() < Duration::from_secs(1), "{:?}", start.elapsed());
-    for words in ["please", "nothing like it"] {
+    let start = std::time::Instant::now();
+    assert!(!engine.authors("", None, &[]).unwrap().is_empty());
+    println!("authors: {:?}", start.elapsed());
+    assert!(start.elapsed() < Duration::from_secs(1), "{:?}", start.elapsed());
+    for words in ["please", "nothing like it", "from:nobody"] {
         let start = std::time::Instant::now();
         let found = engine.search(words, false, &HashMap::new(), &Default::default(), 200).unwrap().len();
         println!("search: {found} in {:?}", start.elapsed());
@@ -1281,6 +1285,29 @@ fn search_knows_what_the_user_calls_people() {
     let names = HashMap::from([("nora@x.org".to_string(), "Tante Frieda".to_string())]);
     let find = |words: &str| engine.search(words, false, &HashMap::new(), &names, 9).unwrap().len();
     assert_eq!((find("frieda inv"), find("frieda march")), (1, 0));
+    assert_eq!((find("from:frieda"), find("from:\"tante frieda\" inv"), find("from:invoice"), find("from:nora@x.org")), (1, 1, 0, 1));
+}
+
+#[test]
+fn a_search_completes_the_sender() {
+    let engine = Engine::in_memory().unwrap();
+    let (a, b) = (add(&engine, "a"), add(&engine, "team"));
+    let by = |n, name: &str, email: &str| Email { from_name: name.into(), from_address: email.into(), ..mail(n, true) };
+    let first = Fake::with(vec![
+        by(1, "Nora Lind", "nora@x.org"), by(2, "", "Nora@x.org"), by(3, "Bob Noll", "bob@x.org"), by(4, "Me", "user@example.org"),
+        Email { mailboxes: vec!["junk".into()], ..by(5, "Nobody", "no@spam.org") },
+    ]);
+    sync_all(&engine, a, &first);
+    sync_all(&engine, b, &Fake::with(vec![by(6, "Norbert", "bert@y.org")]));
+    let find = |start: &str, account, named: &[String]| engine.authors(start, account, named).unwrap().into_iter().map(|p| p.name).collect::<Vec<_>>().join(", ");
+    assert_eq!(find("no", None, &[]), "Nora Lind, Norbert, Bob Noll"); // those with the most mail first, and no spam
+    assert_eq!((find("no", Some(a), &[]), find("no", Some(b), &[])), ("Nora Lind, Bob Noll".into(), "Norbert".into()));
+    assert_eq!((find("nora l", None, &[]), find("%", None, &[])), ("Nora Lind".into(), String::new()));
+    assert_eq!(find("frieda", None, &["bob@x.org".into(), "else@x.org".into()]), "Bob Noll");
+    assert_eq!((find("", None, &[]), find("user", None, &[])), ("Nora Lind, Norbert, Bob Noll".into(), "Me".into()));
+
+    let found = |words: &str| engine.search(words, false, &HashMap::new(), &HashMap::new(), 9).unwrap().len();
+    assert_eq!((found("from:nora@x.org"), found("from:\"bob noll\" subject"), found("from:subject"), found("from:")), (2, 1, 0, 0));
 }
 
 #[test]

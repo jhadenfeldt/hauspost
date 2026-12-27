@@ -3,7 +3,7 @@
 
 use crate::priority::{Choice, OldChoice, Priority, Understood};
 use crate::backend::*;
-use crate::text::Address;
+use crate::text::{Address, Query};
 use crate::{Error, Result};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
@@ -978,7 +978,7 @@ impl Store {
 
     /// Goes through all mail, at most `limit` conversations of each account. The words are in lower case.
     /// Mail in `found` fits whatever it says. `names` is what the user calls people, by address in lower case.
-    pub fn search(&self, words: &[String], attached: bool, found: &HashMap<i64, Vec<String>>, names: &HashMap<String, String>, limit: u32) -> Result<Vec<Found>> {
+    pub fn search(&self, query: &Query, attached: bool, found: &HashMap<i64, Vec<String>>, names: &HashMap<String, String>, limit: u32) -> Result<Vec<Found>> {
         let mut mail = self.0.prepare_cached(
             "SELECT e.id, e.thread, e.from_name, e.from_address, e.subject, e.preview, b.text, e.received_at, e.has_attachment
              FROM email e INDEXED BY email_time LEFT JOIN body b ON b.account = e.account AND b.email = e.id
@@ -1003,7 +1003,10 @@ impl Store {
                     }
                     let mut texts: Vec<String> = (2..7).map(|n| text(n).to_lowercase()).collect();
                     texts.extend(names.get(&texts[1]).map(|name| name.to_lowercase()));
-                    words.iter().all(|w| texts.iter().any(|t| t.contains(w)))
+                    let has = |texts: &[&String], w: &String| texts.iter().any(|t| t.contains(w));
+                    let all: Vec<&String> = texts.iter().collect();
+                    let sender: Vec<&String> = texts[..2].iter().chain(texts.get(5)).collect();
+                    query.words.iter().all(|w| has(&all, w)) && query.from.iter().all(|w| has(&sender, w))
                 };
                 if threads.contains(text(1)) || !(found.contains(text(0)) || fits()) || hidden.query_row(params![account, text(0)], |r| r.get(0))? {
                     continue;
@@ -1463,6 +1466,21 @@ impl Store {
         let mut q = self.0.prepare_cached("SELECT name, kind, data FROM draft_file WHERE draft = ? ORDER BY id")?;
         let files = q.query_map([draft], |r| Ok(OutgoingFile { name: r.get(0)?, kind: r.get(1)?, data: r.get(2)? }))?;
         Ok(files.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn authors(&self, start: &str, account: Option<i64>, named: &[String], limit: u32) -> Result<Vec<Address>> {
+        let start = start.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
+        let mut q = self.0.prepare_cached(&format!(
+            "SELECT max(from_name), from_address FROM email e
+             WHERE (?3 IS NULL OR account = ?3) AND from_address != ''
+                 AND (from_address LIKE ?1 || '%' ESCAPE '\\' OR from_name LIKE ?1 || '%' ESCAPE '\\' OR from_name LIKE '% ' || ?1 || '%' ESCAPE '\\'
+                     OR lower(from_address) IN (SELECT value FROM json_each(?4)))
+                 AND (?1 != '' OR lower(from_address) NOT IN (SELECT lower(email) FROM identity))
+                 AND NOT {HIDDEN}
+             GROUP BY lower(from_address) ORDER BY count(*) DESC, from_address LIMIT ?2"
+        ))?;
+        let rows = q.query_map(params![start, limit, account, json(&named)], |r| Ok(Address { name: r.get(0)?, email: r.get(1)? }))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// People whose name or address has a word starting with `start`, most frequent first.

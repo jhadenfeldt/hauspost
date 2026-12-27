@@ -755,6 +755,7 @@ impl Mail {
     }
 
     /// Conversations of every account with mail that has all these words, newest first, from what is on this device.
+    /// `from:` in front of a word means the sender, and so does `from:"two words"`.
     /// `found` is what `search_server` returned, for each account. `names` is what the user calls people, by address
     /// in lower case.
     pub fn search(&self, words: String, attached: bool, found: HashMap<i64, Vec<String>>, names: HashMap<String, String>) -> Result<Vec<Found>> {
@@ -775,6 +776,12 @@ impl Mail {
     /// Whether any of a conversation is in the inbox.
     pub fn in_inbox(&self, account: i64, thread: String) -> Result<bool> {
         Ok(self.engine.in_inbox(account, &thread)?)
+    }
+
+    /// Completes the sender in a search, from mail received in this account or in any. The addresses in `named`,
+    /// in lower case, belong to people the user calls that.
+    pub fn authors(&self, start: String, account: Option<i64>, named: Vec<String>) -> Result<Vec<String>> {
+        Ok(self.engine.authors(&start, account, &named)?.iter().map(ToString::to_string).collect())
     }
 
     /// How much is stored, to understand how long things take.

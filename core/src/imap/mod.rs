@@ -10,7 +10,7 @@ mod wire;
 
 pub use find::{find_server, with_login};
 
-use crate::text::Address;
+use crate::text::{Address, Query};
 use crate::unsubscribe;
 use crate::backend::*;
 use crate::category::{Hints, categorize};
@@ -302,16 +302,18 @@ impl Session {
         }
     }
 
-    /// Messages with all these words. Only Gmail also looks for attachments.
-    fn look_for(&mut self, folder: &str, words: &[String], attached: bool) -> Result<Vec<u32>> {
+    /// Messages with all of this. Only Gmail also looks for attachments.
+    fn look_for(&mut self, folder: &str, query: &Query, attached: bool) -> Result<Vec<u32>> {
         if self.gmail {
-            let mut all = words.join(" ");
+            let from = query.from.iter().map(|who| format!("from:({who})"));
+            let mut all = query.words.iter().cloned().chain(from).collect::<Vec<_>>().join(" ");
             if attached {
                 all += " has:attachment";
             }
             return if all.is_ascii() { self.search(folder, &format!("X-GM-RAW {}", quote(&all)?)) } else { self.search_text(folder, "X-GM-RAW", Some(&all)) };
         }
-        let (plain, other): (Vec<&String>, Vec<&String>) = words.iter().partition(|w| w.is_ascii());
+        let all = query.words.iter().map(|w| ("TEXT", w)).chain(query.from.iter().map(|w| ("FROM", w)));
+        let (plain, other): (Vec<_>, Vec<_>) = all.partition(|(_, w)| w.is_ascii());
         let mut found: Option<HashSet<u32>> = None;
         let mut keep = |uids: Vec<u32>| {
             let uids: HashSet<u32> = uids.into_iter().collect();
@@ -321,11 +323,11 @@ impl Session {
             });
         };
         if !plain.is_empty() || other.is_empty() {
-            let plain = plain.into_iter().map(|w| Ok(format!(" TEXT {}", quote(w)?))).collect::<Result<String>>()?;
+            let plain = plain.into_iter().map(|(place, w)| Ok(format!(" {place} {}", quote(w)?))).collect::<Result<String>>()?;
             keep(self.search(folder, &format!("UNDELETED{plain}"))?);
         }
-        for word in other {
-            keep(self.search_text(folder, "TEXT", Some(word))?);
+        for (place, word) in other {
+            keep(self.search_text(folder, place, Some(word))?);
         }
         Ok(found.unwrap_or_default().into_iter().collect())
     }
@@ -1022,7 +1024,7 @@ impl Backend for ImapBackend {
         })
     }
 
-    fn search(&self, _: &str, words: &[String], attached: bool, skip: &[String], limit: usize, wanted: &dyn Fn() -> bool) -> Result<Vec<Email>> {
+    fn search(&self, _: &str, query: &Query, attached: bool, skip: &[String], limit: usize, wanted: &dyn Fn() -> bool) -> Result<Vec<Email>> {
         self.on(&self.searching, |s| {
             // Gmail keeps everything in one folder.
             let all_mail = s.folder(Role::Archive).filter(|_| s.gmail);
@@ -1036,7 +1038,7 @@ impl Backend for ImapBackend {
                 if !wanted() {
                     return Ok(Vec::new());
                 }
-                let mut uids = match s.look_for(&folder, words, attached) {
+                let mut uids = match s.look_for(&folder, query, attached) {
                     Ok(uids) => uids,
                     Err(e @ Error::Protocol(_)) => {
                         refused = Some(e); // one folder that cannot be read does not matter
