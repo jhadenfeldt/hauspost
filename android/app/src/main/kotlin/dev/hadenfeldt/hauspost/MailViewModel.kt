@@ -291,6 +291,8 @@ class MailViewModel(
     private val sendInBackground: (delayMillis: Long) -> Unit = {},
     /** Called when there are other accounts to watch, or another way to do it. */
     private val arrangeDelivery: () -> Unit = {},
+    /** Puts drafts on the server, even when the app is closed by then. */
+    private val storeInBackground: (delayMillis: Long) -> Unit = {},
     private val openPriority: (Mail) -> Priority = { Priority(it, App.priorityFolder(app).path) },
     openMail: () -> Mail,
 ) : AndroidViewModel(app) {
@@ -302,6 +304,7 @@ class MailViewModel(
             if (Delivery.of(app) == Delivery.Instant) PushService.start(app, refresh = true)
             (app as App).scope.launch { app.notifier.update() } // each account has its own settings in Android
         },
+        { SendWorker.schedule(app, it, draft = true) },
         { (app as App).priority },
         { (app as App).mail },
     )
@@ -1275,9 +1278,26 @@ class MailViewModel(
         }
     }
 
+    /** The app leaves the screen, and may not come back. */
     fun saveDraftNow() {
+        if (composing?.untouched != false) return
         autosave?.cancel()
         viewModelScope.launch { store() }
+        storeInBackground(DRAFT_REST)
+    }
+
+    /** Puts drafts on the server as they are here now. */
+    private suspend fun storeDrafts() {
+        val accounts = withContext(io) { mail.accountsWithChangedDrafts() }
+        if (accounts.isNotEmpty()) storeInBackground(0)
+        for (account in accounts) viewModelScope.launch {
+            syncs[account]?.join() // a sync that started earlier may have missed it
+            sync(account)
+        }
+    }
+
+    override fun onCleared() {
+        composing?.let { mail.closeDraft(it.draft.id) }
     }
 
     /** One at a time, and always the latest text. */
@@ -1293,8 +1313,14 @@ class MailViewModel(
         autosave?.cancel()
         composing = null
         viewModelScope.launch {
-            writing.withLock { withContext(io) { mail.saveDraft(now.draft) } }
+            writing.withLock {
+                withContext(io) {
+                    mail.saveDraft(now.draft)
+                    mail.closeDraft(now.draft.id)
+                }
+            }
             reload()
+            storeDrafts()
         }
     }
 
@@ -1306,6 +1332,7 @@ class MailViewModel(
         viewModelScope.launch {
             writing.withLock { withContext(io) { mail.discardDraft(now.draft.id) } }
             reload()
+            storeDrafts()
         }
     }
 
@@ -1421,6 +1448,8 @@ class MailViewModel(
 
         /** Time to press Undo. A little longer than the button is there. */
         const val SEND_DELAY = 7_000L
+        /** How long nothing was written before a draft on screen goes to the server. The engine waits that long too. */
+        private const val DRAFT_REST = 20_000L
         const val SEARCH_DELAY = 400L
     }
 }

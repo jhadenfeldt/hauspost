@@ -141,8 +141,13 @@ impl Yahoo {
                     for m in s.mail.iter_mut().filter(|m| m.folder == folder && in_set(m.uid, words[2])) {
                         m.changed = now;
                         if command.contains("\\Seen") { m.seen = on; }
+                        if command.contains("\\Deleted") { m.raw.insert_str(0, "Deleted: yes\r\n"); }
                     }
                     write!(out, "{tag} OK STORE completed\r\n")?;
+                }
+                ("UID", "EXPUNGE") => {
+                    s.mail.retain(|m| !(m.folder == folder && in_set(m.uid, words[2]) && m.raw.starts_with("Deleted: ")));
+                    write!(out, "{tag} OK EXPUNGE completed\r\n")?;
                 }
                 ("UID", "MOVE") => {
                     let to = command.split('"').nth(1).unwrap().to_string();
@@ -261,4 +266,27 @@ fn sends_once_and_keeps_a_copy() {
     let sent: Vec<_> = yahoo.state().mail.iter().filter(|m| m.folder == "Sent" && m.raw.contains("Subject: Re: question")).cloned().collect();
     assert_eq!(sent.len(), 1);
     assert!(sent[0].raw.contains("From: \"M. E.\" <me@yahoo.com>"), "{}", sent[0].raw);
+}
+
+/// This server does not say which number a draft got.
+#[test]
+fn drafts_are_kept_at_yahoo() {
+    let yahoo = Yahoo::start();
+    yahoo.receive("Inbox", raw("question"));
+    let server = ImapBackend::connect(&yahoo.1, "me@yahoo.com", "abcdefghijklmnop").unwrap();
+    let engine = Engine::in_memory().unwrap();
+    let a = engine.add_account(yahoo.1.as_str(), "me@yahoo.com", &server.accounts()[0]).unwrap();
+    while engine.sync(a, &server).unwrap() {}
+    let d = Draft { subject: "Plan".into(), ..engine.new_draft(Some(a)).unwrap() };
+    engine.close_draft(d.id);
+    for body in ["One", "Two"] {
+        engine.save_draft(&Draft { body: body.into(), ..d.clone() }).unwrap();
+        engine.sync(a, &server).unwrap();
+        engine.sync(a, &server).unwrap();
+        let there: Vec<_> = yahoo.state().mail.iter().filter(|m| m.folder == "Draft").map(|m| m.raw.trim_end().ends_with(body)).collect();
+        assert_eq!((there, engine.drafts().unwrap().len()), (vec![true], 1));
+    }
+    engine.discard_draft(d.id).unwrap();
+    engine.sync(a, &server).unwrap();
+    assert_eq!(yahoo.count("Draft"), 0);
 }

@@ -117,6 +117,7 @@ fun ComposeScreen(
         ).forEach {
             ErrorLine(it, Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp).semantics { liveRegion = LiveRegionMode.Polite }, maxLines = 4)
         }
+        if (draft.formatted) Text(stringResource(R.string.draft_formatted), Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp), palette.faint, fontSize = 13.sp)
         val toFocus = remember { FocusRequester() }
         val bodyFocus = remember { FocusRequester() }
         LaunchedEffect(draft.id) { (if (draft.to.isEmpty()) toFocus else bodyFocus).requestFocus() }
@@ -164,6 +165,7 @@ fun ComposeScreen(
         AlertDialog(
             onDismissRequest = { asking = false },
             title = { Text(stringResource(R.string.discard_title)) },
+            text = if (draft.onServer) ({ Text(stringResource(R.string.discard_everywhere)) }) else null,
             confirmButton = { TextButton({ asking = false; onDiscard() }) { Text(stringResource(R.string.discard)) } },
             dismissButton = { TextButton({ asking = false }) { Text(stringResource(R.string.cancel)) } },
         )

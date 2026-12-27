@@ -67,6 +67,8 @@
     <string name="discard">Discard</string>
     <string name="discard_draft">Discard draft</string>
     <string name="discard_title">Discard this draft?</string>
+    <string name="discard_everywhere">It is deleted in your other mail apps too.</string>
+    <string name="draft_formatted">Another app wrote this with formatting. If you change it here, only the text stays.</string>
     <string name="send">Send</string>
     <string name="from">From</string>
     <string name="to">To</string>

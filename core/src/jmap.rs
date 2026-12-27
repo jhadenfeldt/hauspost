@@ -175,6 +175,44 @@ impl JmapBackend {
         answer?["blobId"].as_str().map(Into::into).ok_or_else(|| protocol("the server did not keep the file"))
     }
 
+    /// The message as an object for the server, once its files are there.
+    fn compose(&self, account: &str, mail: &Outgoing, drafts: &str) -> Result<Value> {
+        let text = json!({ "type": "text/plain", "partId": "1" });
+        let content = if mail.files.is_empty() { text } else {
+            let mut parts = vec![text];
+            for file in &mail.files {
+                let blob = self.upload(account, file)?;
+                parts.push(json!({ "type": file.kind, "name": file.name, "blobId": blob, "disposition": "attachment" }));
+            }
+            json!({ "type": "multipart/mixed", "subParts": parts })
+        };
+        let list = |a: &[Address]| -> Value {
+            a.iter().map(|a| json!({ "name": (!a.name.is_empty()).then_some(&a.name), "email": a.email })).collect()
+        };
+        let mut email = json!({
+            "mailboxIds": { drafts: true }, "keywords": { "$draft": true, "$seen": true },
+            "messageId": [mail.message_id], "from": list(std::slice::from_ref(&mail.from)), "subject": mail.subject,
+            "bodyStructure": content, "bodyValues": { "1": { "value": mail.text } },
+        });
+        for (name, to) in [("to", &mail.to), ("cc", &mail.cc), ("bcc", &mail.bcc)] {
+            if !to.is_empty() {
+                email[name] = list(to);
+            }
+        }
+        for (name, ids) in [("inReplyTo", &mail.in_reply_to), ("references", &mail.references)] {
+            if !ids.is_empty() {
+                email[name] = json!(ids);
+            }
+        }
+        Ok(email)
+    }
+
+    /// Why the server would not take this message.
+    fn too_large(&self, mail: &Outgoing) -> Option<String> {
+        let large = mail.files.iter().any(|f| f.data.len() as u64 > self.max_upload);
+        large.then(|| format!("the server takes files up to {} MB", self.max_upload / 1_000_000))
+    }
+
     /// Signs in at the address found by [`discover`].
     pub fn connect(session: &Url, credentials: &Credentials) -> Result<Self> {
         require_secure(session)?;
@@ -430,6 +468,11 @@ fn parse_body(email: &Value, list: &str, kind: &str) -> Option<String> {
     (!values.is_empty()).then(|| values.join("\n"))
 }
 
+fn parse_file(a: &Value) -> Option<Attachment> {
+    let file = Attachment { place: text(&a["blobId"]), name: text(&a["name"]), kind: text(&a["type"]), size: a["size"].as_u64().unwrap_or(0) };
+    (!file.place.is_empty()).then_some(file)
+}
+
 fn parse_emails(value: &Value) -> Result<Vec<Email>> {
     value["list"].as_array().into_iter().flatten().map(parse_email).collect()
 }
@@ -542,11 +585,10 @@ impl Backend for JmapBackend {
                     message_id: strings(&e["messageId"]).collect(),
                     references: strings(&e["references"]).collect(),
                     unsubscribe: unsubscribe::find(e[LIST_UNSUBSCRIBE].as_str().unwrap_or_default(), e[UNSUBSCRIBE_POST].as_str().unwrap_or_default()),
+                    // A picture that the text shows has an id.
                     attachments: e["attachments"].as_array().into_iter().flatten()
-                        // A picture that the text shows has an id.
                         .filter(|a| a["disposition"] == "attachment" || a["cid"].is_null())
-                        .map(|a| Attachment { place: text(&a["blobId"]), name: text(&a["name"]), kind: text(&a["type"]), size: a["size"].as_u64().unwrap_or(0) })
-                        .filter(|a| !a.place.is_empty())
+                        .filter_map(parse_file)
                         .collect(),
                 },
             };
@@ -698,36 +740,10 @@ impl Backend for JmapBackend {
 
         let mut calls = Vec::new();
         if stored.is_none() {
-            if mail.files.iter().any(|f| f.data.len() as u64 > self.max_upload) {
-                return Ok(Outcome::Rejected(format!("the server takes files up to {} MB", self.max_upload / 1_000_000)));
+            if let Some(why) = self.too_large(mail) {
+                return Ok(Outcome::Rejected(why));
             }
-            let text = json!({ "type": "text/plain", "partId": "1" });
-            let content = if mail.files.is_empty() { text } else {
-                let mut parts = vec![text];
-                for file in &mail.files {
-                    let blob = self.upload(account, file)?;
-                    parts.push(json!({ "type": file.kind, "name": file.name, "blobId": blob, "disposition": "attachment" }));
-                }
-                json!({ "type": "multipart/mixed", "subParts": parts })
-            };
-            let list = |a: &[Address]| -> Value {
-                a.iter().map(|a| json!({ "name": (!a.name.is_empty()).then_some(&a.name), "email": a.email })).collect()
-            };
-            let mut email = json!({
-                "mailboxIds": { drafts: true }, "keywords": { "$draft": true, "$seen": true },
-                "messageId": [mail.message_id], "from": list(std::slice::from_ref(&mail.from)), "subject": mail.subject,
-                "bodyStructure": content, "bodyValues": { "1": { "value": mail.text } },
-            });
-            for (name, to) in [("to", &mail.to), ("cc", &mail.cc), ("bcc", &mail.bcc)] {
-                if !to.is_empty() {
-                    email[name] = list(to);
-                }
-            }
-            for (name, ids) in [("inReplyTo", &mail.in_reply_to), ("references", &mail.references)] {
-                if !ids.is_empty() {
-                    email[name] = json!(ids);
-                }
-            }
+            let email = self.compose(account, mail, drafts)?;
             calls.push(("Email/set", json!({ "accountId": account, "create": { "m": email } })));
         }
         // The server takes the recipients from the message, and removes Bcc before sending.
@@ -758,6 +774,76 @@ impl Backend for JmapBackend {
             _ => return Ok(result),
         };
         Ok(result)
+    }
+
+    fn draft_ids(&self, account: &str, drafts: &str) -> Result<Vec<String>> {
+        let mut ids = Vec::new();
+        loop {
+            let got = self.one("Email/query", json!({
+                "accountId": account, "filter": { "inMailbox": drafts }, "position": ids.len(), "limit": 500, "calculateTotal": true,
+                "sort": [{ "property": "receivedAt", "isAscending": false }],
+            }))?;
+            let before = ids.len();
+            ids.extend(strings(&got["ids"]));
+            if ids.len() == before || got["total"].as_u64().is_some_and(|total| ids.len() as u64 >= total) {
+                return Ok(ids);
+            }
+        }
+    }
+
+    fn read_drafts(&self, account: &str, ids: &[String]) -> Result<Vec<StoredDraft>> {
+        let mut drafts = Vec::new();
+        for ids in ids.chunks(self.max_get) {
+            let got = self.one("Email/get", json!({
+                "accountId": account, "ids": ids,
+                "properties": ["id", "messageId", "from", "to", "cc", "bcc", "subject", "receivedAt", "inReplyTo", "references", "textBody", "htmlBody", "bodyValues", "attachments"],
+                "bodyProperties": ["partId", "type", "blobId", "name", "size"],
+                "fetchTextBodyValues": true, "fetchHTMLBodyValues": true, "maxBodyValueBytes": 1_000_000,
+            }))?;
+            for e in got["list"].as_array().into_iter().flatten() {
+                let saved: jiff::Timestamp = text(&e["receivedAt"]).parse().map_err(protocol)?;
+                drafts.push(StoredDraft {
+                    id: text(&e["id"]),
+                    message_id: strings(&e["messageId"]).next().unwrap_or_default(),
+                    from: addresses(&e["from"]).into_iter().next().unwrap_or_default(),
+                    to: addresses(&e["to"]),
+                    cc: addresses(&e["cc"]),
+                    bcc: addresses(&e["bcc"]),
+                    subject: text(&e["subject"]),
+                    text: parse_body(e, "textBody", "text/plain"),
+                    html: parse_body(e, "htmlBody", "text/html"),
+                    files: e["attachments"].as_array().into_iter().flatten().filter_map(parse_file).collect(),
+                    in_reply_to: strings(&e["inReplyTo"]).collect(),
+                    references: strings(&e["references"]).collect(),
+                    saved_at: saved.as_second(),
+                    cut: e["bodyValues"].as_object().into_iter().flatten().any(|(_, v)| v["isTruncated"] == true),
+                });
+            }
+        }
+        Ok(drafts)
+    }
+
+    fn store_draft(&self, account: &str, mail: &Outgoing, drafts: &str) -> Result<String> {
+        if let Some(why) = self.too_large(mail) {
+            return Err(Error::Protocol(why));
+        }
+        let email = self.compose(account, mail, drafts)?;
+        let got = self.one("Email/set", json!({ "accountId": account, "create": { "m": email } }))?;
+        match got["created"]["m"]["id"].as_str() {
+            Some(id) => Ok(id.to_string()),
+            None => Err(method_error(&got["notCreated"]["m"])),
+        }
+    }
+
+    fn remove_drafts(&self, account: &str, ids: &[String]) -> Result<()> {
+        for ids in ids.chunks(self.max_get) {
+            let got = self.one("Email/set", json!({ "accountId": account, "destroy": ids }))?;
+            let refused = got["notDestroyed"].as_object().into_iter().flatten().find(|(_, why)| why["type"] != "notFound");
+            if let Some((_, why)) = refused {
+                return Err(method_error(why));
+            }
+        }
+        Ok(())
     }
 }
 

@@ -97,6 +97,11 @@ impl Part {
         self.kind == "text/html"
     }
 
+    /// As it is sent.
+    pub fn size(&self) -> u64 {
+        self.size
+    }
+
     pub fn attachment(&self) -> Attachment {
         // Base64 takes four letters for three bytes, and a new line now and then.
         let size = if self.encoding.eq_ignore_ascii_case("base64") { self.size * 73 / 100 } else { self.size };

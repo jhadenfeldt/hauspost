@@ -549,3 +549,69 @@ fn mail_moves_between_folders() {
 fn spam(engine: &Engine) -> Vec<InboxRow> {
     engine.folder(&Folder::Role(Role::Junk), &Default::default(), 999).unwrap().into_iter().map(|f| f.row).collect()
 }
+
+#[test]
+#[ignore = "needs dev/stalwart.sh up"]
+fn drafts_are_the_same_on_two_devices() {
+    let _turn = my_turn();
+    let bob = sign_in("bob");
+    let account = bob.accounts()[0].clone();
+    Person::start_empty("bob", &account.id);
+    let (phone, mac) = (Engine::in_memory().unwrap(), Engine::in_memory().unwrap());
+    let add = |engine: &Engine| engine.add_account(&SERVER, "bob@example.org", &account).unwrap();
+    let (p, m) = (add(&phone), add(&mac));
+    let sync = || for _ in 0..2 {
+        sync_all(&phone, p, &bob);
+        sync_all(&mac, m, &bob);
+    };
+    sync();
+
+    let d = Draft { to: "Alice <alice@example.org>, x@".into(), bcc: "carol@example.org".into(), subject: "Größe".into(), body: "Eins\n\nzwei".into(), ..phone.new_draft(Some(p)).unwrap() };
+    phone.save_draft(&d).unwrap();
+    phone.attach(d.id, "Maße.txt", "text/plain", b"one\r\ntwo").unwrap();
+    phone.close_draft(d.id);
+    sync();
+    let there = mac.drafts().unwrap();
+    assert_eq!(there.len(), 1);
+    let there = mac.take_back(there[0].id).unwrap().unwrap();
+    assert_eq!((there.to.as_str(), there.bcc.as_str(), there.subject.as_str(), there.body.as_str()), ("Alice <alice@example.org>", "carol@example.org", "Größe", "Eins\n\nzwei"));
+    assert_eq!((there.files[0].name.as_str(), there.formatted), ("Maße.txt", false));
+
+    mac.save_draft(&Draft { body: "Drei".into(), ..there.clone() }).unwrap();
+    mac.close_draft(there.id);
+    sync();
+    let back = phone.drafts().unwrap();
+    assert_eq!((back.len(), back[0].body.as_str(), back[0].files.len()), (1, "Drei", 1));
+
+    // Changed on both without a connection.
+    phone.save_draft(&Draft { body: "From the phone".into(), ..back[0].clone() }).unwrap();
+    mac.save_draft(&Draft { body: "From the Mac".into(), ..there.clone() }).unwrap();
+    sync();
+    for engine in [&phone, &mac] {
+        let mut bodies: Vec<_> = engine.drafts().unwrap().into_iter().map(|d| d.body).collect();
+        bodies.sort();
+        assert_eq!(bodies, ["From the Mac", "From the phone"]);
+    }
+    for d in phone.drafts().unwrap() {
+        phone.discard_draft(d.id).unwrap();
+    }
+    sync();
+    assert_eq!(mac.drafts().unwrap(), []);
+
+    // As a web mailer leaves it.
+    let box_id = bob.mailboxes(&account.id).unwrap().into_iter().find(|m| m.role.as_deref() == Some("drafts")).unwrap().id;
+    let web = json!({ "mailboxIds": { box_id: true }, "keywords": { "$draft": true }, "subject": "Web", "from": [{ "email": "bob@example.org" }],
+        "htmlBody": [{ "type": "text/html", "partId": "1" }], "bodyValues": { "1": { "value": "<p>Hello <b>you</b></p>" } } });
+    jmap("bob", json!([["Email/set", { "accountId": account.id, "create": { "w": web } }, "0"]]));
+    sync();
+    let web = phone.drafts().unwrap().remove(0);
+    assert!(web.formatted && web.body == "Hello you" && web.to.is_empty());
+
+    // Sent from one, it is gone from the other, and there is only the copy in Sent.
+    phone.send_later(&Draft { to: "bob@example.org".into(), ..web }, Duration::ZERO).unwrap();
+    phone.send_waiting(p, &bob).unwrap();
+    sync();
+    assert_eq!((phone.drafts().unwrap(), mac.drafts().unwrap()), (vec![], vec![]));
+    let left = jmap("bob", json!([["Email/query", { "accountId": account.id, "filter": { "hasKeyword": "$draft" } }, "0"]]));
+    assert_eq!(left[0][1]["ids"], json!([]));
+}

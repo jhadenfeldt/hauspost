@@ -562,7 +562,7 @@ class ScreensTest {
         "We should be there around seven on Friday. Thank you for the firewood, and for asking Per about the heating.",
         "On December 25, 2026 at 09:42, Nora Lindqvist wrote:",
         "The spare set is in the blue tin on the porch shelf. The front lock sticks when it is cold, so lift the handle as you turn.\n\nNora",
-        false, emptyList(), at("09:50"), false, null,
+        false, emptyList(), false, false, at("09:50"), false, null,
     )
 
     @Composable
@@ -580,6 +580,17 @@ class ScreensTest {
     private val attached = listOf(
         DraftFile(1, "Cabin inventory and everything we still have to buy.pdf", "application/pdf", 482_000u), DraftFile(2, "porch.jpg", "image/jpeg", 2_300_000u),
     )
+
+    @Test fun composeDraftOfAnotherApp() = show("compose-formatted") { Compose(Composing(reply.copy(onServer = true, formatted = true, quoteIntro = "", quote = ""), untouched = false)) }
+
+    @Test fun discardingSaysWhatHappensElsewhere() {
+        var onServer by mutableStateOf(false)
+        compose.setContent { HauspostTheme { Compose(Composing(reply.copy(onServer = onServer), untouched = false)) } }
+        compose.onNodeWithContentDescription("Discard draft").performClick()
+        compose.onNodeWithText("It is deleted in your other mail apps too.").assertDoesNotExist()
+        compose.runOnIdle { onServer = true }
+        compose.onNodeWithText("It is deleted in your other mail apps too.").assertExists()
+    }
 
     @Test fun composeWithFiles() = show("compose-files") {
         ComposeScreen(Composing(reply.copy(files = attached), untouched = false, tooLarge = listOf("holiday film.mp4")), inbox.accounts, inbox.senders, {}, {}, {}, {}, {}, attaching = true)

@@ -14,7 +14,7 @@ import kotlinx.coroutines.withContext
 import uniffi.hauspost.MailException
 import java.util.concurrent.TimeUnit
 
-/** Sends waiting messages when the app was closed or the phone was offline at the time. */
+/** Sends waiting messages, and puts drafts on the server, when the app was closed or the phone was offline at the time. */
 class SendWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
         val more = try {
@@ -26,14 +26,14 @@ class SendWorker(context: Context, parameters: WorkerParameters) : CoroutineWork
     }
 
     companion object {
-        /** The open app sends first. This comes later and finds nothing left to do. */
-        fun schedule(context: Context, delayMillis: Long) {
+        /** The open app sends first. This comes later and finds nothing left to do. A [draft] does not put off a message. */
+        fun schedule(context: Context, delayMillis: Long, draft: Boolean = false) {
             val request = OneTimeWorkRequestBuilder<SendWorker>()
                 .setInitialDelay(delayMillis + 3_000, TimeUnit.MILLISECONDS)
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
                 .build()
-            WorkManager.getInstance(context).enqueueUniqueWork("send", ExistingWorkPolicy.REPLACE, request)
+            WorkManager.getInstance(context).enqueueUniqueWork(if (draft) "drafts" else "send", ExistingWorkPolicy.REPLACE, request)
         }
     }
 }

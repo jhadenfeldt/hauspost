@@ -121,6 +121,11 @@ pub fn message(mail: &Outgoing, date: SystemTime, keep_bcc: bool) -> std::result
     if keep_bcc {
         m = m.keep_bcc();
     }
+    if mail.to.is_empty() && mail.cc.is_empty() && mail.bcc.is_empty() {
+        // A draft can be without recipients, but then the library wants to be told who gets it.
+        let own = mailbox(&mail.from)?.email;
+        m = m.envelope(address::Envelope::new(Some(own.clone()), vec![own]).map_err(|e| e.to_string())?);
+    }
     if mail.files.is_empty() {
         return m.header(ContentType::TEXT_PLAIN).body(mail.text.clone()).map_err(|e| e.to_string());
     }

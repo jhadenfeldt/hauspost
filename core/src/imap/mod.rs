@@ -10,6 +10,7 @@ mod wire;
 
 pub use find::{find_server, with_login};
 
+use crate::text::Address;
 use crate::unsubscribe;
 use crate::backend::*;
 use crate::category::{Hints, categorize};
@@ -368,7 +369,7 @@ impl Session {
             let (newest, oldest) = (count - last + 1, count - first + 1);
             return self.connection.run(&format!("UID FETCH 1:* (UID {what}) (PARTIAL -{newest}:-{oldest})"));
         }
-        self.connection.run(&format!("FETCH {first}:{last} ({what})"))
+        self.connection.run(&format!("FETCH {first}:{last} (UID {what})"))
     }
 
     /// Returns where the server stopped, if it did not get to the end.
@@ -644,6 +645,16 @@ impl Session {
         self.connection.run(&format!("UID STORE {set} {what}")).map(|_| ())
     }
 
+    /// Deletes messages of the open folder for good. Without UIDPLUS they are only marked, because
+    /// the other command would also delete what other programs marked.
+    fn expunge(&mut self, set: &str) -> Result<()> {
+        self.store(set, "+FLAGS.SILENT (\\Deleted)")?;
+        if self.connection.can("UIDPLUS") {
+            self.connection.run(&format!("UID EXPUNGE {set}"))?;
+        }
+        Ok(())
+    }
+
     fn place(&mut self, ids: &[Id], set: &str, to: &[String]) -> Result<Vec<Outcome>> {
         let from = &ids[0].folder;
         let done = Ok(vec![Outcome::Done; ids.len()]);
@@ -699,10 +710,7 @@ impl Session {
             self.connection.run(&format!("UID MOVE {set} {folder}"))?
         } else {
             let answer = self.connection.run(&format!("UID COPY {set} {folder}"))?;
-            self.store(set, "+FLAGS.SILENT (\\Deleted)")?;
-            if self.connection.can("UIDPLUS") {
-                self.connection.run(&format!("UID EXPUNGE {set}"))?;
-            }
+            self.expunge(set)?;
             answer
         };
         let code: Vec<&str> = answer.code("COPYUID").unwrap_or_default().split(' ').collect();
@@ -741,14 +749,20 @@ impl Session {
 
     /// Whether a message is among the newest of a folder. Not every server can search for its id.
     fn has_message(&mut self, folder: &str, message_id: &str) -> Result<bool> {
-        let count = self.select(folder)?.count;
+        Ok(self.newest_with(folder, message_id)?.is_some())
+    }
+
+    fn newest_with(&mut self, folder: &str, message_id: &str) -> Result<Option<Id>> {
+        let State { count, validity, .. } = self.select(folder)?;
         if count == 0 {
-            return Ok(false);
+            return Ok(None);
         }
         let first = count.saturating_sub(50).max(1);
         let answer = self.fetch_places(first, count, count, "BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)]")?;
         let has_id = |header: &[u8]| MessageParser::default().parse_headers(header).is_some_and(|m| m.message_id() == Some(message_id));
-        Ok(answer.fetched().filter_map(|item| section(item.list(), "HEADER")).any(has_id))
+        let found = answer.fetched().filter(|item| section(item.list(), "HEADER").is_some_and(has_id));
+        let uid = found.filter_map(|item| item.get("UID").and_then(Item::number)).max();
+        Ok(uid.map(|uid| Id { uid: uid as u32, validity, gmail: 0, folder: folder.into() }))
     }
 }
 
@@ -1183,6 +1197,90 @@ impl Backend for ImapBackend {
         })?;
         lock(&self.delivered).remove(&mail.message_id);
         Ok(Outcome::Done)
+    }
+
+    fn draft_ids(&self, _: &str, drafts: &str) -> Result<Vec<String>> {
+        self.with(|s| {
+            let mut uids = s.search(drafts, "UNDELETED")?;
+            uids.sort_unstable_by(|a, b| b.cmp(a));
+            uids.dedup();
+            let validity = s.enter(drafts)?;
+            Ok(uids.into_iter().map(|uid| Id { uid, validity, gmail: 0, folder: drafts.into() }.to_string()).collect())
+        })
+    }
+
+    fn read_drafts(&self, _: &str, ids: &[String]) -> Result<Vec<StoredDraft>> {
+        self.with(|s| {
+            let ids: Vec<Id> = ids.iter().filter_map(|id| Id::parse(id)).collect();
+            let Some(folder) = ids.first().map(|id| id.folder.clone()) else { return Ok(Vec::new()) };
+            let validity = s.enter(&folder)?;
+            let uids: Vec<u32> = ids.iter().filter(|id| id.folder == folder && id.validity == validity).map(|id| id.uid).collect();
+            let mut drafts = Vec::new();
+            for (uid, email, parts) in s.read(&folder, &uids, false)? {
+                let body = s.body(&folder, uid, &parts)?;
+                let got = s.fetch(&folder, &[uid], "BODY.PEEK[HEADER.FIELDS (FROM BCC IN-REPLY-TO)]")?;
+                let header = got.get(&uid).and_then(|items| section(items, "HEADER")).unwrap_or_default();
+                let header = MessageParser::default().parse_headers(header);
+                let is_text = |p: &&Part| !p.attached && matches!(p.kind.as_str(), "text/plain" | "text/html");
+                drafts.push(StoredDraft {
+                    id: Id { uid, validity, gmail: 0, folder: folder.clone() }.to_string(),
+                    message_id: body.envelope.message_id.first().cloned().unwrap_or_default(),
+                    from: Address { name: email.from_name, email: email.from_address },
+                    to: body.envelope.to,
+                    cc: body.envelope.cc,
+                    bcc: header.as_ref().map(|h| mime::addresses(h.bcc())).unwrap_or_default(),
+                    subject: email.subject,
+                    text: body.text,
+                    html: body.html,
+                    files: parts.iter().filter(|p| !is_text(p)).map(Part::attachment).collect(),
+                    in_reply_to: header.iter().flat_map(|h| h.in_reply_to().iter().flat_map(|l| l.iter()).map(Into::into).collect::<Vec<String>>()).collect(),
+                    references: body.envelope.references,
+                    saved_at: email.received_at,
+                    cut: parts.iter().filter(is_text).any(|p| p.size() >= MOST_TEXT as u64),
+                });
+            }
+            Ok(drafts)
+        })
+    }
+
+    fn store_draft(&self, _: &str, mail: &Outgoing, drafts: &str) -> Result<String> {
+        let message = smtp::message(mail, SystemTime::now(), true).map_err(Error::Protocol)?.formatted();
+        self.with(|s| {
+            let answer = s.connection.run_with(&format!("APPEND {} (\\Draft \\Seen) {{{}}}", quote(drafts)?, message.len()), &message)?;
+            let place = answer.code("APPENDUID").and_then(|code| code.split_once(' '));
+            let id = match place.and_then(|(validity, uid)| Some((validity.parse().ok()?, uid.trim().parse().ok()?))) {
+                Some((validity, uid)) => Some(Id { uid, validity, gmail: 0, folder: drafts.into() }),
+                None => s.newest_with(drafts, &mail.message_id)?,
+            };
+            id.map(|id| id.to_string()).ok_or_else(|| Error::Protocol("the server did not keep the draft".into()))
+        })
+    }
+
+    fn remove_drafts(&self, _: &str, ids: &[String]) -> Result<()> {
+        let mut folders: BTreeMap<(String, u32), Vec<Id>> = BTreeMap::new();
+        for id in ids.iter().filter_map(|id| Id::parse(id)) {
+            folders.entry((id.folder.clone(), id.validity)).or_default().push(id);
+        }
+        self.with(|s| {
+            for ((folder, validity), ids) in &folders {
+                if s.enter(folder)? != *validity {
+                    continue;
+                }
+                let set = |ids: &[Id]| sets(&ids.iter().map(|id| id.uid).collect::<Vec<_>>()).join(",");
+                match s.folder(Role::Trash).filter(|trash| s.gmail && trash != folder) {
+                    // Gmail only deletes for good what is in the trash. Elsewhere it can end up in the archive.
+                    Some(trash) => {
+                        let moved = s.move_to(ids, &set(ids), &trash)?;
+                        let there: Vec<Id> = moved.iter().filter_map(|o| if let Outcome::Moved(id) = o { Id::parse(id) } else { None }).collect();
+                        if there.first().is_some_and(|id| s.enter(&trash).is_ok_and(|validity| validity == id.validity)) {
+                            s.expunge(&set(&there))?;
+                        }
+                    }
+                    None => s.expunge(&set(ids))?,
+                }
+            }
+            Ok(())
+        })
     }
 }
 

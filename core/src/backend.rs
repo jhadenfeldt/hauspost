@@ -186,6 +186,28 @@ pub struct Outgoing {
     pub answers: Option<String>,
 }
 
+/// A message in the Drafts mailbox, as any program may have left it there.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct StoredDraft {
+    /// It stands for this content: a draft that is edited gets another one.
+    pub id: String,
+    pub message_id: String,
+    pub from: Address,
+    pub to: Vec<Address>,
+    pub cc: Vec<Address>,
+    pub bcc: Vec<Address>,
+    pub subject: String,
+    pub text: Option<String>,
+    pub html: Option<String>,
+    /// Pictures in the text too, because only the text itself can be edited here.
+    pub files: Vec<Attachment>,
+    pub in_reply_to: Vec<String>,
+    pub references: Vec<String>,
+    pub saved_at: i64,
+    /// The text is so long that some of it is missing here.
+    pub cut: bool,
+}
+
 /// A page of a mailbox, newest first.
 pub struct Page {
     /// Sync position from *before* the page was read, so mail arriving meanwhile is not missed.
@@ -270,6 +292,14 @@ pub trait Backend: Send + Sync {
     /// Sends a message by way of the `drafts` mailbox and keeps it in `sent`. With `retry`, an
     /// earlier attempt ended without an answer, so look for the message before sending it again.
     fn send(&self, account: &str, mail: &Outgoing, drafts: &str, sent: &str, retry: bool) -> Result<Outcome>;
+    /// The ids of everything in the `drafts` mailbox, newest first.
+    fn draft_ids(&self, account: &str, drafts: &str) -> Result<Vec<String>>;
+    /// Those that no longer exist are left out.
+    fn read_drafts(&self, account: &str, ids: &[String]) -> Result<Vec<StoredDraft>>;
+    /// Keeps a message, which need not be complete, in the `drafts` mailbox. Returns its id there.
+    fn store_draft(&self, account: &str, mail: &Outgoing, drafts: &str) -> Result<String>;
+    /// Deletes drafts for good. Those that no longer exist do not matter.
+    fn remove_drafts(&self, account: &str, ids: &[String]) -> Result<()>;
 }
 
 /// A mail server the user is signed in to.

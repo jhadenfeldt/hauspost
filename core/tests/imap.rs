@@ -645,3 +645,28 @@ fn mail_moves_between_folders() {
 fn spam(engine: &Engine) -> Vec<InboxRow> {
     engine.folder(&Folder::Role(Role::Junk), &Default::default(), 999).unwrap().into_iter().map(|f| f.row).collect()
 }
+
+#[test]
+#[ignore = "needs dev/stalwart.sh up"]
+fn drafts_are_kept_on_the_server() {
+    let _turn = my_turn();
+    let bobs = Person::start_empty("bob");
+    bobs.receive("drafts", 1, "From: bob@example.org\nTo: x@example.net\nBcc: y@example.net\nSubject: elsewhere\nMessage-ID: <e@x>\nContent-Type: multipart/mixed; boundary=b\n\n--b\nContent-Type: text/html\n\n<p>Hello <b>you</b></p>\n--b\nContent-Type: image/png; name=a.png\nContent-Id: <a@b>\nContent-Transfer-Encoding: base64\n\nAAEC\n--b--\n");
+    let bob = sign_in("bob");
+    let engine = Engine::in_memory().unwrap();
+    let b = add(&engine, &bob);
+    sync_all(&engine, b, &bob);
+    let d = engine.drafts().unwrap().remove(0);
+    assert_eq!((d.to.as_str(), d.bcc.as_str(), d.subject.as_str(), d.body.as_str()), ("x@example.net", "y@example.net", "elsewhere", "Hello you"));
+    assert_eq!((d.files[0].name.as_str(), d.files[0].size, d.formatted), ("a.png", 3, true));
+
+    let there = || bobs.all().into_iter().filter(|m| m.1 == "drafts").map(|m| m.0).collect::<Vec<_>>();
+    engine.save_draft(&Draft { to: String::new(), bcc: String::new(), subject: "here".into(), ..d.clone() }).unwrap();
+    sync_all(&engine, b, &bob);
+    assert_eq!(there(), ["here"]);
+    sync_all(&engine, b, &bob);
+    assert_eq!(engine.drafts().unwrap().len(), 1);
+    engine.send_later(&Draft { to: "bob@example.org".into(), subject: "sent".into(), ..d }, Duration::ZERO).unwrap();
+    engine.send_waiting(b, &bob).unwrap();
+    assert_eq!((there().len(), engine.drafts().unwrap().len()), (0, 0));
+}

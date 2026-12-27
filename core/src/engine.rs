@@ -2,7 +2,7 @@ use crate::backend::*;
 use crate::log::{note, went};
 use crate::profile::{self, Held, hold};
 use crate::store::{Account, Draft, DraftFile, DraftState, Found, InThread, InboxRow, Message, NEW_ARCHIVE, NewMail, Notice, Section, Sender, Sorting, Source, Store};
-use crate::text::{Address, forward_subject, html_to_text, join, parse_addresses, reply_subject, with_forwarded, with_quote};
+use crate::text::{Address, forward_subject, html_to_text, join, parse_addresses, reply_subject};
 use crate::unsubscribe::{self, Unsubscribe};
 use crate::{Error, Result};
 use std::collections::{HashMap, HashSet};
@@ -14,7 +14,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 const PAGE: usize = 100;
 /// The files of a message together. Gmail and Yahoo take 25 MB, and others are often set to more.
-const MOST_SENT: u64 = 25_000_000;
+pub(crate) const MOST_SENT: u64 = 25_000_000;
 
 /// Takes back what was done to messages, such as archiving them.
 #[derive(Debug, Clone, PartialEq)]
@@ -44,18 +44,22 @@ pub struct Engine {
     searches: AtomicU64,
     /// Whether Priority has taken every choice of the user into account.
     learned: AtomicBool,
+    /// Drafts that are on screen, so nothing but the user may change them.
+    pub(crate) on_screen: Mutex<HashSet<i64>>,
+    /// Drafts on servers that cannot be shown here, so that they are not read again and again.
+    pub(crate) passed_over: Mutex<HashSet<(i64, String)>>,
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Milliseconds since 1970.
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
 }
 
-fn same(a: &str, b: &str) -> bool {
+pub(crate) fn same(a: &str, b: &str) -> bool {
     a.eq_ignore_ascii_case(b)
 }
 
@@ -127,11 +131,11 @@ impl Engine {
     }
 
     fn with(store: Store) -> Self {
-        Self { store: Mutex::new(store), reader: None, syncing: Mutex::default(), moved: Mutex::default(), searches: AtomicU64::new(0), learned: AtomicBool::new(true) }
+        Self { store: Mutex::new(store), reader: None, syncing: Mutex::default(), moved: Mutex::default(), searches: AtomicU64::new(0), learned: AtomicBool::new(true), on_screen: Mutex::default(), passed_over: Mutex::default() }
     }
 
     #[track_caller]
-    fn store(&self) -> Held<'_, Store> {
+    pub(crate) fn store(&self) -> Held<'_, Store> {
         hold(&self.store, "storage")
     }
 
@@ -455,11 +459,11 @@ impl Engine {
         backend.attachment(&self.remote_id(account)?, email, &attachment)
     }
 
-    fn exchange_lock(&self, account: i64) -> Arc<Mutex<()>> {
+    pub(crate) fn exchange_lock(&self, account: i64) -> Arc<Mutex<()>> {
         lock(&self.syncing).entry(account).or_default().clone()
     }
 
-    fn remote_id(&self, account: i64) -> Result<String> {
+    pub(crate) fn remote_id(&self, account: i64) -> Result<String> {
         let found = self.accounts()?.into_iter().find(|a| a.id == account);
         Ok(found.ok_or(Error::UnknownAccount(account))?.remote_id)
     }
@@ -711,10 +715,17 @@ impl Engine {
     /// `all` then gets the people who are missing in it.
     /// `intro` writes the line above the quote from the sender and the time.
     pub fn reply(&self, account: i64, thread: &str, all: bool, intro: impl Fn(&str, i64) -> String) -> Result<Draft> {
-        let begun = self.store().drafts()?.into_iter().find(|(d, _)| {
-            d.draft.state == DraftState::Writing && d.source.as_ref().is_some_and(|s| s.account == account && s.thread == thread)
-        });
-        let begun = begun.map(|(d, _)| d.draft);
+        let begun = {
+            let store = self.store(); // held, so that a sync does not remove it before it is on screen
+            let begun = store.drafts()?.into_iter().find(|(d, _)| {
+                d.draft.state == DraftState::Writing && d.source.as_ref().is_some_and(|s| s.account == account && s.thread == thread)
+            });
+            let begun = begun.map(|(d, _)| d.draft);
+            if let Some(begun) = &begun {
+                lock(&self.on_screen).insert(begun.id);
+            }
+            begun
+        };
         if let Some(begun) = begun.as_ref().filter(|_| !all) {
             return Ok(begun.clone());
         }
@@ -834,12 +845,15 @@ impl Engine {
             quote: String::new(),
             forwarded: false,
             files: Vec::new(),
+            on_server: false,
+            formatted: false,
             updated_at: now / 1000,
             state: DraftState::Writing,
             error: None,
         };
         fill(&mut draft);
         draft.id = self.store().add_draft(&draft, source, now / 1000)?;
+        lock(&self.on_screen).insert(draft.id);
         Ok(draft)
     }
 
@@ -864,7 +878,9 @@ impl Engine {
         self.store().detach(file)
     }
 
+    /// Deletes a draft here, and at the next sync on the server.
     pub fn discard_draft(&self, id: i64) -> Result<()> {
+        self.close_draft(id);
         self.store().remove_draft(id)
     }
 
@@ -877,7 +893,8 @@ impl Engine {
         if recipients == 0 {
             return Err(Error::NoRecipient);
         }
-        let store = self.store();
+        self.close_draft(draft.id);
+        let mut store = self.store();
         store.save_draft(draft, now() / 1000)?;
         store.queue_draft(draft.id, now() + delay.as_millis() as i64)
     }
@@ -902,6 +919,7 @@ impl Engine {
         if waiting.draft.state == DraftState::Waiting {
             store.reopen_draft(id, None)?;
         }
+        lock(&self.on_screen).insert(id);
         Ok(Some(Draft { state: DraftState::Writing, ..waiting.draft }))
     }
 
@@ -923,7 +941,9 @@ impl Engine {
     pub fn send_waiting(&self, account: i64, backend: &dyn Backend) -> Result<()> {
         let exchange = self.exchange_lock(account);
         let _one_at_a_time = lock(&exchange);
-        self.send_due(account, &self.remote_id(account)?, backend)
+        let remote = self.remote_id(account)?;
+        self.send_due(account, &remote, backend)?;
+        self.sync_drafts(account, &remote, &backend.mailboxes(&remote)?, backend)
     }
 
     /// People the user has mail from, for completing an address.
@@ -948,27 +968,18 @@ impl Engine {
         let (drafts, sent) = (mailbox("Drafts", Role::Drafts)?, mailbox("Sent", Role::Sent)?);
         let identities = backend.identities(remote)?;
         let own_name = self.account(account)?.map(|a| a.sender_name).filter(|name| !name.is_empty());
+        let domain = |from: &Identity| from.email.rsplit('@').next().unwrap_or_default().to_string();
         for (waiting, _) in due {
             let draft = &waiting.draft;
             let Some(from) = identities.iter().find(|i| i.id == draft.identity) else {
                 self.store().reopen_draft(draft.id, Some("this sender address no longer exists"))?;
                 continue;
             };
-            let read = |field: &str| parse_addresses(field).map_err(Error::BadAddress);
-            let source = waiting.source.as_ref();
             let mail = Outgoing {
-                message_id: format!("{}@{}", waiting.message_id, from.email.rsplit('@').next().unwrap_or_default()),
+                message_id: format!("{}@{}", waiting.message_id, domain(from)),
                 identity: from.id.clone(),
                 from: Address { name: own_name.as_ref().unwrap_or(&from.name).clone(), email: from.email.clone() },
-                to: read(&draft.to)?,
-                cc: read(&draft.cc)?,
-                bcc: read(&draft.bcc)?,
-                subject: draft.subject.trim().replace(['\r', '\n'], " "),
-                text: (if draft.forwarded { with_forwarded } else { with_quote })(&draft.body, &draft.quote_intro, &draft.quote),
-                files: self.store().files_to_send(draft.id)?,
-                in_reply_to: source.map(|s| s.in_reply_to.clone()).unwrap_or_default(),
-                references: source.map(|s| s.references.clone()).unwrap_or_default(),
-                answers: source.filter(|s| s.account == account).map(|s| s.email.clone()),
+                ..self.outgoing(&waiting, &|field| parse_addresses(field).map_err(Error::BadAddress))?
             };
             if !self.store().begin_sending(&waiting)? {
                 continue;
@@ -1045,6 +1056,9 @@ impl Engine {
                 other => other?,
             };
             self.store().save_written(account, &written)?;
+        }
+        if !more || self.has_changed_drafts(account)? {
+            self.sync_drafts(account, &remote, &mailboxes, backend)?;
         }
         Ok(more)
     }
@@ -1164,7 +1178,7 @@ fn answer_from<'a>(senders: &'a [Sender], account: i64, author: &str, envelope: 
     from.or(senders.first()).ok_or_else(|| Error::Protocol("no account can send mail".into()))
 }
 
-fn readable(text: Option<String>, html: Option<String>, preview: &str) -> String {
+pub(crate) fn readable(text: Option<String>, html: Option<String>, preview: &str) -> String {
     match (text, html) {
         (Some(text), _) => text.replace('\r', "").trim().to_string(),
         (None, Some(html)) => html_to_text(&html),
@@ -1173,7 +1187,7 @@ fn readable(text: Option<String>, html: Option<String>, preview: &str) -> String
 }
 
 /// What the phone says a file is, unless it cannot be written in a message. Mail in mail would need another encoding.
-fn file_kind(kind: &str) -> &str {
+pub(crate) fn file_kind(kind: &str) -> &str {
     let word = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"+-._".contains(&b));
     match kind.split_once('/') {
         Some((group, sort)) if word(group) && word(sort) && !["message", "multipart"].contains(&group.to_ascii_lowercase().as_str()) => kind,

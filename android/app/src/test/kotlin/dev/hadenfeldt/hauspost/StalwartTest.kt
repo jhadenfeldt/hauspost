@@ -117,6 +117,7 @@ class StalwartTest {
         val draft = model.until("draft") { it.drafts.singleOrNull()?.body == "Danke!" && model.composing == null }.drafts.single()
         assertEquals(listOf("Re: Grüße", "Danke!", "Schöne Feiertage"), listOf(draft.subject, draft.body, draft.quote))
         assertTrue(draft.quoteIntro, draft.quoteIntro.endsWith("nora@example.net wrote:"))
+        model.until("draft on the server") { it.drafts.singleOrNull()?.onServer == true && draftsOnServer() == 1 }
         model.openDraft(draft.id)
         model.until("draft open") { model.composing != null }
 
@@ -177,7 +178,21 @@ class StalwartTest {
         model.openDraft(model.until("one left") { it.drafts.size == 1 && model.composing == null }.drafts.single().id)
         model.until("mine again") { model.composing != null }
         model.discardDraft()
-        model.until("none left") { it.drafts.isEmpty() && model.composing == null }
+        model.until("none left") { it.drafts.isEmpty() && model.composing == null && draftsOnServer() == 0 }
+
+        // One that another mail app left there.
+        val box = org.json.JSONObject(jmap("""["Mailbox/query",{"accountId":"${account()}","filter":{"role":"drafts"}},"0"]""")).getJSONArray("methodResponses").getJSONArray(0).getJSONObject(1).getJSONArray("ids").getString(0)
+        val left = jmap("""["Email/set",{"accountId":"${account()}","create":{"m":{"mailboxIds":{"$box":true},"keywords":{"${'$'}draft":true},"subject":"Laptop","htmlBody":[{"type":"text/html","partId":"1"}],"bodyValues":{"1":{"value":"<p>Von dort</p>"}}}}},"0"]""")
+        assertTrue(left, "\"created\"" in left)
+        val there = model.until("draft from there") {
+            if (it.drafts.isEmpty()) model.syncAll() // one that began earlier can miss it
+            it.drafts.size == 1
+        }.drafts.single()
+        assertEquals(listOf("Laptop", "Von dort", true), listOf(there.subject, there.body, there.formatted))
+        model.openDraft(there.id)
+        model.until("open") { model.composing != null }
+        model.discardDraft()
+        model.until("gone there too") { it.drafts.isEmpty() && draftsOnServer() == 0 }
 
         // Unread again, and read, by swiping.
         val read = model.state.value.seen.single()
@@ -379,6 +394,9 @@ class StalwartTest {
     private fun deleteAllMail() {
         jmap("""["Email/query",{"accountId":"${account()}"},"0"],["Email/set",{"accountId":"${account()}","#destroy":{"resultOf":"0","name":"Email/query","path":"/ids"}},"1"]""")
     }
+
+    private fun draftsOnServer() =
+        org.json.JSONObject(jmap("""["Email/query",{"accountId":"${account()}","filter":{"hasKeyword":"${'$'}draft"}},"0"]""")).getJSONArray("methodResponses").getJSONArray(0).getJSONObject(1).getJSONArray("ids").length()
 
     private fun inbox(): String {
         val boxes = org.json.JSONObject(jmap("""["Mailbox/get",{"accountId":"${account()}"},"0"]""")).getJSONArray("methodResponses").getJSONArray(0).getJSONObject(1).getJSONArray("list")

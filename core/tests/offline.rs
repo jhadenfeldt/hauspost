@@ -27,6 +27,9 @@ struct Fake {
     answer: Mutex<Option<Outcome>>,
     /// Sends, but the connection drops before the answer.
     drop_answer: Mutex<bool>,
+    /// What is in the Drafts mailbox. `None` when there is no such mailbox.
+    drafts: Mutex<Option<Vec<StoredDraft>>>,
+    drafts_stored: Mutex<usize>,
 }
 
 fn mail(n: i64, seen: bool) -> Email {
@@ -66,10 +69,14 @@ impl Backend for Fake {
         let m = |id: &str, role: &str| Mailbox { id: id.into(), name: role.into(), parent: None, role: Some(role.into()) };
         let mut all = vec![m("in", "inbox"), m("bin", "trash"), m("junk", "junk")];
         all.extend(self.written.lock().unwrap().is_some().then(|| m("sent", "sent")));
+        all.extend(self.drafts.lock().unwrap().is_some().then(|| m("arch", "drafts")));
         all.extend(self.folders.iter().map(|(id, name, parent)| Mailbox { id: id.to_string(), name: name.to_string(), parent: parent.map(Into::into), role: None }));
         Ok(all)
     }
-    fn create_mailbox(&self, _: &str, _: &str, _: Role) -> Result<String> {
+    fn create_mailbox(&self, _: &str, _: &str, role: Role) -> Result<String> {
+        if role == Role::Drafts && !self.no_new_mailboxes {
+            self.drafts.lock().unwrap().get_or_insert_default();
+        }
         if self.no_new_mailboxes { Err(Error::Protocol("forbidden".into())) } else { Ok("arch".into()) }
     }
     fn page(&self, _: &str, mailbox: &str, until: Option<i64>, limit: usize) -> Result<Page> {
@@ -155,6 +162,33 @@ impl Backend for Fake {
             return Err(Error::Offline("lost".into()));
         }
         Ok(self.answer.lock().unwrap().clone().unwrap_or(Outcome::Done))
+    }
+    fn draft_ids(&self, _: &str, _: &str) -> Result<Vec<String>> {
+        self.check()?;
+        Ok(self.drafts.lock().unwrap().iter().flatten().rev().map(|d| d.id.clone()).collect())
+    }
+    fn read_drafts(&self, _: &str, ids: &[String]) -> Result<Vec<StoredDraft>> {
+        self.check()?;
+        Ok(self.drafts.lock().unwrap().iter().flatten().filter(|d| ids.contains(&d.id)).cloned().collect())
+    }
+    fn store_draft(&self, _: &str, mail: &Outgoing, _: &str) -> Result<String> {
+        self.check()?;
+        if *self.refuse.lock().unwrap() {
+            return Err(Error::Protocol("forbidden".into()));
+        }
+        let mut count = self.drafts_stored.lock().unwrap();
+        *count += 1;
+        let d = StoredDraft {
+            id: format!("d{count}"), message_id: mail.message_id.clone(), from: mail.from.clone(), to: mail.to.clone(), cc: mail.cc.clone(), bcc: mail.bcc.clone(),
+            subject: mail.subject.clone(), text: Some(mail.text.clone()), saved_at: 1_000, ..Default::default()
+        };
+        self.drafts.lock().unwrap().as_mut().unwrap().push(d.clone());
+        if std::mem::take(&mut *self.drop_answer.lock().unwrap()) { Err(Error::Offline("lost".into())) } else { Ok(d.id) }
+    }
+    fn remove_drafts(&self, _: &str, ids: &[String]) -> Result<()> {
+        self.check()?;
+        self.drafts.lock().unwrap().as_mut().unwrap().retain(|d| !ids.contains(&d.id));
+        Ok(())
     }
 }
 
@@ -1451,4 +1485,211 @@ fn images_are_shown_for_chosen_senders() {
     assert!(!engine.shows_images("other@shop.example").unwrap());
     engine.show_images("NEWS@shop.example", false).unwrap();
     assert!(!engine.shows_images("news@shop.example").unwrap());
+}
+
+/// Subject and text of what the server has in Drafts.
+fn on_server(server: &Fake) -> Vec<(String, String)> {
+    server.drafts.lock().unwrap().iter().flatten().map(|d| (d.subject.clone(), d.text.clone().unwrap_or_default().trim().to_string())).collect()
+}
+
+fn here(engine: &Engine) -> Vec<(String, String)> {
+    engine.drafts().unwrap().into_iter().map(|d| (d.subject, d.body)).collect()
+}
+
+fn pair(subject: &str, text: &str) -> (String, String) {
+    (subject.into(), text.into())
+}
+
+fn elsewhere(id: &str, subject: &str, text: &str) -> StoredDraft {
+    StoredDraft { id: id.into(), message_id: format!("{id}@other"), subject: subject.into(), text: Some(text.into()), saved_at: 2_000, ..Default::default() }
+}
+
+/// A draft that was written here and is on the server.
+fn stored(engine: &Engine, server: &Fake, a: i64) -> Draft {
+    let d = Draft { subject: "Plan".into(), body: "One".into(), ..engine.new_draft(Some(a)).unwrap() };
+    engine.save_draft(&d).unwrap();
+    engine.close_draft(d.id);
+    sync_all(engine, a, server);
+    assert_eq!(on_server(server), [pair("Plan", "One")]);
+    d
+}
+
+#[test]
+fn drafts_go_to_the_server() {
+    let (engine, server, a) = with_mail(Envelope::default());
+    let d = engine.new_draft(Some(a)).unwrap();
+    engine.close_draft(d.id);
+    sync_all(&engine, a, &server);
+    assert_eq!(server.drafts.lock().unwrap().as_ref(), None); // nothing was written yet
+
+    let d = Draft { to: "Bob <bob@x.org>, eve@".into(), subject: "Plan".into(), body: "One".into(), ..engine.take_back(d.id).unwrap().unwrap() };
+    engine.save_draft(&d).unwrap();
+    sync_all(&engine, a, &server);
+    assert!(on_server(&server).is_empty()); // it is still being written
+    assert_eq!(engine.accounts_with_changed_drafts().unwrap(), [a]);
+    engine.close_draft(d.id);
+    sync_all(&engine, a, &server);
+    assert_eq!(on_server(&server), [pair("Plan", "One")]);
+    assert_eq!(server.drafts.lock().unwrap().as_ref().unwrap()[0].to, [address("Bob", "bob@x.org")]);
+    assert!(engine.accounts_with_changed_drafts().unwrap().is_empty());
+    let now = engine.drafts().unwrap().remove(0);
+    assert!(now.on_server && now.to == "Bob <bob@x.org>, eve@"); // what is not finished stays here
+
+    engine.save_draft(&d).unwrap(); // says the same as before
+    sync_all(&engine, a, &server);
+    assert_eq!(*server.drafts_stored.lock().unwrap(), 1);
+    let file = engine.attach(d.id, "a.txt", "text/plain", b"x").unwrap();
+    sync_all(&engine, a, &server);
+    engine.detach(file.id).unwrap();
+    engine.save_draft(&Draft { body: "Two".into(), ..d.clone() }).unwrap();
+    sync_all(&engine, a, &server);
+    assert_eq!((on_server(&server), *server.drafts_stored.lock().unwrap()), (vec![pair("Plan", "Two")], 3));
+
+    // What the user does without a connection happens later.
+    *server.offline.lock().unwrap() = true;
+    engine.discard_draft(d.id).unwrap();
+    assert!(engine.sync(a, &server).is_err());
+    *server.offline.lock().unwrap() = false;
+    assert_eq!(engine.accounts_with_changed_drafts().unwrap(), [a]);
+    sync_all(&engine, a, &server);
+    assert!(on_server(&server).is_empty() && here(&engine).is_empty());
+}
+
+#[test]
+fn sending_takes_the_draft_off_the_server() {
+    let (engine, server, a) = with_mail(Envelope::default());
+    let d = Draft { to: "bob@x.org".into(), ..stored(&engine, &server, a) };
+    engine.send_later(&d, Duration::from_secs(60)).unwrap();
+    sync_all(&engine, a, &server);
+    assert_eq!(on_server(&server), [pair("Plan", "One")]); // until it is really sent
+    engine.take_back(d.id).unwrap();
+    engine.send_later(&d, Duration::ZERO).unwrap();
+    engine.send_waiting(a, &server).unwrap();
+    assert!(on_server(&server).is_empty() && here(&engine).is_empty());
+    let sent = server.sent.lock().unwrap();
+    assert!(sent.len() == 1 && !sent[0].0.message_id.contains("draft"));
+}
+
+#[test]
+fn drafts_of_other_programs_appear_here() {
+    let (engine, server, a) = with_mail(Envelope::default());
+    let file = Attachment { place: "p".into(), name: "../a.pdf".into(), kind: "application/pdf".into(), size: 9 };
+    *server.drafts.lock().unwrap() = Some(vec![
+        StoredDraft { cut: true, ..elsewhere("long", "Long", "...") },
+        StoredDraft {
+            from: address("", "TEAM@example.org"), to: vec![address("Bob", "bob@x.org")], bcc: vec![address("", "eve@x.org")],
+            text: None, html: Some("<p>Hello <b>you</b></p>".into()), files: vec![file], in_reply_to: vec!["1@x".into()], references: vec!["0@x".into(), "1@x".into()],
+            ..elsewhere("w1", "From the web", "")
+        },
+    ]);
+    sync_all(&engine, a, &server);
+    sync_all(&engine, a, &server);
+    let d = engine.drafts().unwrap();
+    assert_eq!(d.len(), 1);
+    let d = d[0].clone();
+    assert_eq!((d.to.as_str(), d.bcc.as_str(), d.subject.as_str(), d.body.as_str()), ("Bob <bob@x.org>", "eve@x.org", "From the web", "Hello you"));
+    assert!(d.formatted && d.on_server && d.updated_at == 2_000 && d.identity == "2");
+    assert_eq!((d.files.len(), d.files[0].name.as_str()), (1, "_a.pdf"));
+    assert_eq!(*server.drafts_stored.lock().unwrap(), 0); // there is nothing new to say
+
+    // Changed here, it replaces the one there, and goes out as an answer with its file.
+    let d = engine.take_back(d.id).unwrap().unwrap();
+    engine.save_draft(&Draft { body: "Hello all".into(), ..d.clone() }).unwrap();
+    engine.close_draft(d.id);
+    sync_all(&engine, a, &server);
+    assert_eq!(on_server(&server), [pair("Long", "..."), pair("From the web", "Hello all")]);
+    assert!(!engine.drafts().unwrap()[0].formatted);
+    engine.send_later(&d, Duration::ZERO).unwrap();
+    sync_all(&engine, a, &server);
+    let sent = server.sent.lock().unwrap();
+    assert_eq!((sent[0].0.files[0].data.as_slice(), sent[0].0.in_reply_to.as_slice(), &sent[0].0.answers), (&b"p of w1"[..], &["1@x".to_string()][..], &None));
+    assert_eq!(on_server(&server), [pair("Long", "...")]);
+}
+
+#[test]
+fn a_draft_changed_elsewhere_is_never_lost() {
+    let (engine, server, a) = with_mail(Envelope::default());
+    let there = |id: &str, text: &str| *server.drafts.lock().unwrap() = Some(vec![elsewhere(id, "Plan", text)]);
+    let d = stored(&engine, &server, a);
+
+    // Only changed there: the new one takes its place.
+    there("w1", "Two");
+    sync_all(&engine, a, &server);
+    assert_eq!(here(&engine), [pair("Plan", "Two")]);
+
+    // Open here, and changed there: what the user sees stays, and both stay once it says something else.
+    let old = d.id;
+    let d = engine.take_back(engine.drafts().unwrap()[0].id).unwrap().unwrap();
+    assert_ne!(d.id, old);
+    there("w2", "Three");
+    sync_all(&engine, a, &server);
+    assert_eq!(here(&engine).len(), 2);
+    engine.save_draft(&Draft { body: "Mine".into(), ..d.clone() }).unwrap();
+    engine.close_draft(d.id);
+    sync_all(&engine, a, &server);
+    sync_all(&engine, a, &server);
+    assert_eq!(on_server(&server), [pair("Plan", "Three"), pair("Plan", "Mine")]);
+    assert_eq!(here(&engine).len(), 2);
+
+    // Sent or discarded there: gone here too.
+    *server.drafts.lock().unwrap() = Some(vec![]);
+    sync_all(&engine, a, &server);
+    assert!(here(&engine).is_empty());
+
+    // Only looked at here meanwhile: it goes once it is closed.
+    let d = stored(&engine, &server, a);
+    engine.take_back(d.id).unwrap();
+    *server.drafts.lock().unwrap() = Some(vec![]);
+    sync_all(&engine, a, &server);
+    assert_eq!(here(&engine).len(), 1);
+    engine.close_draft(d.id);
+    sync_all(&engine, a, &server);
+    assert!(here(&engine).is_empty() && on_server(&server).is_empty());
+}
+
+#[test]
+fn a_lost_answer_leaves_no_second_draft() {
+    let (engine, server, a) = with_mail(Envelope::default());
+    let d = stored(&engine, &server, a);
+    engine.save_draft(&Draft { body: "Two".into(), ..d.clone() }).unwrap();
+    *server.drop_answer.lock().unwrap() = true;
+    assert!(engine.sync(a, &server).is_err());
+    assert_eq!(on_server(&server).len(), 2);
+    sync_all(&engine, a, &server);
+    assert_eq!((on_server(&server), here(&engine)), (vec![pair("Plan", "Two")], vec![pair("Plan", "Two")]));
+}
+
+#[test]
+fn a_draft_moves_with_its_sender() {
+    let (engine, server, a) = with_mail(Envelope::default());
+    let t = add(&engine, "team");
+    let other = Fake::with(vec![]);
+    sync_all(&engine, t, &other);
+    let d = stored(&engine, &server, a);
+    engine.save_draft(&Draft { account: t, identity: "1".into(), ..d }).unwrap();
+    assert_eq!(engine.accounts_with_changed_drafts().unwrap(), [a, t]);
+    sync_all(&engine, a, &server);
+    sync_all(&engine, t, &other);
+    assert!(on_server(&server).is_empty());
+    assert_eq!(on_server(&other), [pair("Plan", "One")]);
+}
+
+#[test]
+fn a_server_without_drafts_does_not_stop_the_mail() {
+    let (engine, mut server, a) = with_mail(Envelope::default());
+    server.no_new_mailboxes = true;
+    let d = Draft { subject: "Plan".into(), ..engine.new_draft(Some(a)).unwrap() };
+    engine.save_draft(&d).unwrap();
+    engine.close_draft(d.id);
+    sync_all(&engine, a, &server);
+    server.no_new_mailboxes = false;
+    *server.refuse.lock().unwrap() = true;
+    sync_all(&engine, a, &server);
+    *server.refuse.lock().unwrap() = false;
+    sync_all(&engine, a, &server);
+    assert!(on_server(&server).is_empty()); // not again before it changes
+    assert!(engine.accounts_with_changed_drafts().unwrap().is_empty());
+    engine.save_draft(&Draft { subject: "Plan B".into(), ..d }).unwrap();
+    sync_all(&engine, a, &server);
+    assert_eq!(on_server(&server), [pair("Plan B", "")]);
 }

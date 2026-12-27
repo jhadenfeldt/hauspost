@@ -300,6 +300,10 @@ pub struct Draft {
     pub forwarded: bool,
     /// Changed by `attach` and `detach`, never by saving the draft.
     pub files: Vec<DraftFile>,
+    /// Other mail programs show it too. Saving the draft does not change this, nor the next.
+    pub on_server: bool,
+    /// Another program wrote it with formatting, which is lost when it is changed here.
+    pub formatted: bool,
     pub updated_at: i64,
     pub waiting: bool,
     /// Why the server refused it.
@@ -321,6 +325,8 @@ impl From<core::Draft> for Draft {
             quote: d.quote,
             forwarded: d.forwarded,
             files: d.files.into_iter().map(Into::into).collect(),
+            on_server: d.on_server,
+            formatted: d.formatted,
             updated_at: d.updated_at,
             waiting: d.state == core::DraftState::Waiting,
             error: d.error,
@@ -343,6 +349,8 @@ impl From<Draft> for core::Draft {
             quote: d.quote,
             forwarded: d.forwarded,
             files: Vec::new(), // saving does not look at them
+            on_server: d.on_server,
+            formatted: d.formatted,
             updated_at: d.updated_at,
             state: if d.waiting { core::DraftState::Waiting } else { core::DraftState::Writing },
             error: d.error,
@@ -1078,6 +1086,16 @@ impl Mail {
         Ok(self.engine.discard_draft(id)?)
     }
 
+    /// The draft is no longer on screen. Until this is said, a sync neither replaces nor removes it.
+    pub fn close_draft(&self, id: i64) {
+        self.engine.close_draft(id);
+    }
+
+    /// Accounts with drafts that a sync or `send_waiting` would put on the server, or delete there.
+    pub fn accounts_with_changed_drafts(&self) -> Result<Vec<i64>> {
+        Ok(self.engine.accounts_with_changed_drafts()?)
+    }
+
     /// Lets a message go out after a delay, in which `take_back` can still stop it.
     pub fn send_later(&self, draft: Draft, delay_ms: u64) -> Result<()> {
         Ok(self.engine.send_later(&draft.into(), Duration::from_millis(delay_ms))?)
@@ -1088,16 +1106,16 @@ impl Mail {
         Ok(self.engine.take_back(id)?.map(Into::into))
     }
 
-    /// Sends the messages that are due, for every account. Uses the network.
-    /// Returns true while there are more to send later.
+    /// Sends the messages that are due, for every account, and puts changed drafts on the server. Uses the network.
+    /// Returns true while there is more to do later.
     pub fn send_waiting(&self) -> Result<bool> {
-        for (account, wait) in self.engine.waiting_to_send()? {
-            if wait.is_zero() {
-                // A problem with one account must not hold up the others. Its mail stays queued.
-                let _ = self.with_backend(account, |backend| self.engine.send_waiting(account, backend));
-            }
+        let due = self.engine.waiting_to_send()?.into_iter().filter(|(_, wait)| wait.is_zero()).map(|(account, _)| account);
+        let accounts: std::collections::BTreeSet<i64> = due.chain(self.engine.accounts_with_changed_drafts()?).collect();
+        for account in accounts {
+            // A problem with one account must not hold up the others. Its mail stays queued.
+            let _ = self.with_backend(account, |backend| self.engine.send_waiting(account, backend));
         }
-        Ok(!self.engine.waiting_to_send()?.is_empty())
+        Ok(!self.engine.waiting_to_send()?.is_empty() || !self.engine.accounts_with_changed_drafts()?.is_empty())
     }
 
     /// Completes a name or an address from mail received.

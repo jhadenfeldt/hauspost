@@ -11,6 +11,7 @@ use url::Url;
 const ALL: &str = "[Gmail]/Alle Nachrichten";
 const SENT: &str = "[Gmail]/Gesendet";
 const SPAM: &str = "[Gmail]/Spam";
+const DRAFTS: &str = "[Gmail]/Entw&APw-rfe";
 const TRASH: &str = "[Gmail]/Papierkorb";
 const PASSWORD: &str = "abcdefghijklmnop";
 
@@ -103,6 +104,7 @@ impl Gmail {
             let shows = |m: &Mail, folder: &str| match folder {
                 "INBOX" => m.folder == ALL && m.labels.iter().any(|l| l == "\\Inbox"),
                 SENT => m.folder == ALL && m.labels.iter().any(|l| l == "\\Sent"),
+                DRAFTS => m.folder == ALL && m.labels.iter().any(|l| l == "\\Draft"),
                 _ => m.folder == folder,
             };
             match (words[0], *words.get(1).unwrap_or(&"")) {
@@ -183,10 +185,27 @@ impl Gmail {
                             "-X-GM-LABELS (\\Inbox)" => m.labels.retain(|l| l != "\\Inbox"),
                             "+X-GM-LABELS (\"Reisen & Meer\")" => m.labels.push("Reisen & Meer".into()),
                             "-X-GM-LABELS (\"Reisen & Meer\")" => m.labels.retain(|l| l != "Reisen & Meer"),
+                            "+FLAGS.SILENT (\\Deleted)" if folder == TRASH => m.labels.push("deleted".into()),
                             other => panic!("{other}"),
                         }
                     }
                     write!(out, "{tag} OK Success\r\n")?;
+                }
+                ("UID", "EXPUNGE") => {
+                    s.mail.retain(|m| !(m.folder == folder && in_set(m.uid, words[2]) && m.labels.iter().any(|l| l == "deleted")));
+                    write!(out, "{tag} OK Success\r\n")?;
+                }
+                ("APPEND", _) => {
+                    assert!(command.starts_with(&format!("APPEND \"{DRAFTS}\" (\\Draft \\Seen) {{")), "{command}");
+                    let size: usize = command.rsplit_once('{').unwrap().1.trim_end_matches('}').parse().unwrap();
+                    drop(s);
+                    write!(out, "+ go ahead\r\n")?;
+                    out.flush()?;
+                    let mut data = vec![0; size + 2];
+                    lines.read_exact(&mut data)?;
+                    self.receive(ALL, &["\\Draft"], 900, 40, String::from_utf8(data).unwrap());
+                    let uid = self.state().mail.last().unwrap().uid;
+                    write!(out, "{tag} OK [APPENDUID 11 {uid}] (Success)\r\n")?;
                 }
                 ("UID", "MOVE") => {
                     let set = words[2].to_string();
@@ -526,4 +545,27 @@ fn labels_are_folders() {
 /// What is stored of Junk.
 fn spam(engine: &Engine) -> Vec<InboxRow> {
     engine.folder(&Folder::Role(Role::Junk), &Default::default(), 999).unwrap().into_iter().map(|f| f.row).collect()
+}
+
+#[test]
+fn drafts_are_kept_at_gmail_without_leaving_old_ones() {
+    let gmail = Gmail::start();
+    gmail.receive(ALL, &["\\Inbox"], 500, 1, raw("question", ""));
+    gmail.receive(ALL, &["\\Draft"], 501, 2, "From: me@gmail.com\r\nTo: Nora <nora@example.net>\r\nBcc: eve@example.net\r\nSubject: web\r\nMessage-ID: <w@mail.gmail.com>\r\nIn-Reply-To: <question@example.net>\r\n\r\nFrom the web\r\n".into());
+    let (engine, a, server) = start(&gmail);
+    while engine.sync(a, &server).unwrap() {}
+    let web = engine.drafts().unwrap().remove(0);
+    assert_eq!((web.to.as_str(), web.bcc.as_str(), web.subject.as_str(), web.body.as_str()), ("Nora <nora@example.net>", "eve@example.net", "web", "From the web"));
+    assert_eq!(subjects(&engine), ["question"]);
+
+    let there = || -> Vec<String> { gmail.state().mail.iter().filter(|m| m.labels.iter().any(|l| l == "\\Draft")).map(|m| m.raw.split_once("\r\n\r\n").unwrap().1.trim().to_string()).collect() };
+    engine.save_draft(&Draft { body: "Changed here".into(), ..web.clone() }).unwrap();
+    engine.sync(a, &server).unwrap();
+    assert_eq!(there(), ["Changed here"]); // not in the trash either
+    assert!(gmail.state().mail.iter().any(|m| m.raw.contains("Changed here") && m.raw.contains("Bcc: eve@example.net") && m.raw.contains("In-Reply-To: <question@example.net>")));
+    engine.sync(a, &server).unwrap();
+    assert_eq!(engine.drafts().unwrap().len(), 1);
+    engine.discard_draft(web.id).unwrap();
+    engine.sync(a, &server).unwrap();
+    assert_eq!((there().len(), engine.drafts().unwrap().len()), (0, 0));
 }

@@ -64,7 +64,7 @@ PRAGMA user_version = 1;
 ";
 
 /// Steps from each released version to the next. Never change one that has been released.
-const MIGRATIONS: [&str; 11] = ["
+const MIGRATIONS: [&str; 12] = ["
 ALTER TABLE email ADD COLUMN possible_spam INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE body ADD COLUMN envelope TEXT; -- null for messages downloaded before this version
 CREATE TABLE identity (
@@ -167,6 +167,19 @@ ALTER TABLE account ADD COLUMN sender_name TEXT NOT NULL DEFAULT ''; -- empty fo
 ALTER TABLE account ADD COLUMN signature TEXT NOT NULL DEFAULT '';
 CREATE TABLE image_sender (email TEXT PRIMARY KEY) WITHOUT ROWID; -- in lower case
 PRAGMA user_version = 12;
+", "
+-- Drafts on the server. A draft there never changes: another version of it has another id.
+ALTER TABLE draft ADD COLUMN remote TEXT;                          -- the version on the server
+ALTER TABLE draft ADD COLUMN revision INTEGER NOT NULL DEFAULT 1;  -- goes up with every change
+ALTER TABLE draft ADD COLUMN stored INTEGER NOT NULL DEFAULT 0;    -- the revision that is on the server
+ALTER TABLE draft ADD COLUMN storing INTEGER NOT NULL DEFAULT 0;   -- it went to the server, which did not answer yet
+ALTER TABLE draft ADD COLUMN formatted INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE draft_gone ( -- to be deleted on the server
+    account INTEGER NOT NULL REFERENCES account ON DELETE CASCADE,
+    remote TEXT NOT NULL,
+    PRIMARY KEY (account, remote)
+) WITHOUT ROWID;
+PRAGMA user_version = 13;
 "];
 
 /// How many choices to learn from.
@@ -326,6 +339,10 @@ pub struct Draft {
     pub forwarded: bool,
     /// Changed by [`crate::Engine::attach`] and [`crate::Engine::detach`], never by saving the draft.
     pub files: Vec<DraftFile>,
+    /// The server has a version of it, which other programs show. Saving does not change this, nor the next.
+    pub on_server: bool,
+    /// Another program wrote it with formatting, of which only the text is here.
+    pub formatted: bool,
     pub updated_at: i64,
     pub state: DraftState,
     /// Why the server refused it.
@@ -347,6 +364,17 @@ pub(crate) struct Waiting {
     pub message_id: String,
     pub tried: bool,
     pub source: Option<Source>,
+    pub remote: Option<String>,
+    pub revision: i64,
+    pub stored: i64,
+    pub storing: bool,
+}
+
+impl Waiting {
+    /// It says something that the server does not know. One that nobody wrote anything in has revision 0.
+    pub fn is_changed(&self) -> bool {
+        self.revision > self.stored
+    }
 }
 
 pub(crate) struct SyncState {
@@ -1233,27 +1261,111 @@ impl Store {
 
     pub fn add_draft(&self, d: &Draft, source: Option<&Source>, now: i64) -> Result<i64> {
         self.0.execute(
-            "INSERT INTO draft (account, identity, recipients, cc, bcc, subject, body, quote_intro, quote, source, updated_at, forwarded, message_id)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, lower(hex(randomblob(16))))",
+            "INSERT INTO draft (account, identity, recipients, cc, bcc, subject, body, quote_intro, quote, source, updated_at, forwarded, revision, message_id)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, lower(hex(randomblob(16))))",
             params![d.account, d.identity, d.to, d.cc, d.bcc, d.subject, d.body, d.quote_intro, d.quote, source.map(json), now, d.forwarded],
         )?;
         Ok(self.0.last_insert_rowid())
     }
 
     /// Does nothing once the draft is waiting to be sent.
-    pub fn save_draft(&self, d: &Draft, now: i64) -> Result<()> {
-        self.0.execute(
-            "UPDATE draft SET account = ?, identity = ?, recipients = ?, cc = ?, bcc = ?, subject = ?, body = ?,
-                 quote_intro = ?, quote = ?, updated_at = ?
-             WHERE id = ? AND send_at IS NULL",
+    pub fn save_draft(&mut self, d: &Draft, now: i64) -> Result<()> {
+        let tx = self.0.transaction()?;
+        // With another sender, it moves to the server of that account.
+        let moves = "id = ? AND account IS NOT ? AND send_at IS NULL";
+        tx.execute(&format!("INSERT OR IGNORE INTO draft_gone SELECT account, remote FROM draft WHERE {moves} AND remote IS NOT NULL"), params![d.id, d.account])?;
+        tx.execute(&format!("UPDATE draft SET remote = NULL, storing = 0 WHERE {moves}"), params![d.id, d.account])?;
+        tx.execute(
+            "UPDATE draft SET account = ?1, identity = ?2, recipients = ?3, cc = ?4, bcc = ?5, subject = ?6, body = ?7,
+                 quote_intro = ?8, quote = ?9, updated_at = ?10, revision = revision + 1
+             WHERE id = ?11 AND send_at IS NULL
+                 AND (account, identity, recipients, cc, bcc, subject, body, quote_intro, quote) IS NOT (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![d.account, d.identity, d.to, d.cc, d.bcc, d.subject, d.body, d.quote_intro, d.quote, now, d.id],
         )?;
+        Ok(tx.commit()?)
+    }
+
+    /// Removes it on the server too, at the next chance.
+    pub fn remove_draft(&mut self, id: i64) -> Result<()> {
+        let tx = self.0.transaction()?;
+        tx.execute("INSERT OR IGNORE INTO draft_gone SELECT account, remote FROM draft WHERE id = ? AND remote IS NOT NULL", [id])?;
+        tx.execute("DELETE FROM draft WHERE id = ?", [id])?;
+        Ok(tx.commit()?)
+    }
+
+    /// The server no longer has it.
+    pub fn forget_draft(&self, id: i64) -> Result<()> {
+        self.0.execute("DELETE FROM draft WHERE id = ?", [id])?;
         Ok(())
     }
 
-    pub fn remove_draft(&self, id: i64) -> Result<()> {
-        self.0.execute("DELETE FROM draft WHERE id = ?", [id])?;
+    /// The version it was based on is gone, but it says something else by now, so it becomes a draft of its own.
+    pub fn part_draft(&self, id: i64) -> Result<()> {
+        self.0.execute("UPDATE draft SET remote = NULL, storing = 0, message_id = lower(hex(randomblob(16))) WHERE id = ?", [id])?;
         Ok(())
+    }
+
+    /// Notes that this revision goes to the server now.
+    pub fn storing_draft(&self, id: i64) -> Result<()> {
+        self.0.execute("UPDATE draft SET storing = 1 WHERE id = ?", [id])?;
+        Ok(())
+    }
+
+    /// The server would not take this revision. There is no use in trying before it changes.
+    pub fn refused_draft(&self, id: i64, revision: i64) -> Result<()> {
+        self.0.execute("UPDATE draft SET stored = ? WHERE id = ?", params![revision, id])?;
+        Ok(())
+    }
+
+    /// The server has a draft as `remote` now, in place of the version before. With a `revision` it is that one.
+    pub fn stored_draft(&mut self, account: i64, id: i64, remote: &str, revision: Option<i64>) -> Result<()> {
+        let tx = self.0.transaction()?;
+        let here = "id = ?1 AND account = ?2 AND remote IS NOT ?3";
+        tx.execute(&format!("INSERT OR IGNORE INTO draft_gone SELECT account, remote FROM draft WHERE {here} AND remote IS NOT NULL"), params![id, account, remote])?;
+        let sql = format!("UPDATE draft SET remote = ?3, storing = 0, stored = coalesce(?4, stored), formatted = formatted AND ?4 IS NULL WHERE {here}");
+        if tx.execute(&sql, params![id, account, remote, revision])? == 0 {
+            // It was discarded meanwhile, or got a sender in another account.
+            tx.execute("INSERT OR IGNORE INTO draft_gone VALUES (?, ?)", params![account, remote])?;
+        }
+        Ok(tx.commit()?)
+    }
+
+    /// Adds a draft that another program left on the server, unless it is here.
+    pub fn import_draft(&mut self, d: &Draft, source: Option<&Source>, remote: &str, files: &[OutgoingFile]) -> Result<()> {
+        let tx = self.0.transaction()?;
+        tx.execute(
+            "INSERT INTO draft (account, identity, recipients, cc, bcc, subject, body, quote_intro, quote, source, updated_at, formatted, remote, stored, message_id)
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, '', '', ?8, ?9, ?10, ?11, 1, lower(hex(randomblob(16)))
+             WHERE NOT EXISTS (SELECT 1 FROM draft WHERE account = ?1 AND remote = ?11)",
+            params![d.account, d.identity, d.to, d.cc, d.bcc, d.subject, d.body, source.map(json), d.updated_at, d.formatted, remote],
+        )?;
+        if tx.changes() > 0 {
+            let id = tx.last_insert_rowid();
+            for f in files {
+                let sql = "INSERT INTO draft_file (draft, name, kind, size, data) VALUES (?, ?, ?, ?, ?)";
+                tx.execute(sql, params![id, f.name, f.kind, f.data.len() as i64, f.data])?;
+            }
+        }
+        Ok(tx.commit()?)
+    }
+
+    /// Drafts to delete on the server of this account.
+    pub fn gone_drafts(&self, account: i64) -> Result<Vec<String>> {
+        let mut q = self.0.prepare_cached("SELECT remote FROM draft_gone WHERE account = ?")?;
+        Ok(q.query_map([account], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn accounts_with_gone_drafts(&self) -> Result<Vec<i64>> {
+        let mut q = self.0.prepare_cached("SELECT DISTINCT account FROM draft_gone")?;
+        Ok(q.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn forget_gone_drafts(&mut self, account: i64, gone: &[String]) -> Result<()> {
+        let tx = self.0.transaction()?;
+        for remote in gone {
+            tx.execute("DELETE FROM draft_gone WHERE account = ? AND remote = ?", params![account, remote])?;
+        }
+        Ok(tx.commit()?)
     }
 
     pub fn queue_draft(&self, id: i64, send_at: i64) -> Result<()> {
@@ -1280,10 +1392,11 @@ impl Store {
     pub fn drafts(&self) -> Result<Vec<(Waiting, Option<i64>)>> {
         let mut q = self.0.prepare_cached(
             "SELECT id, account, identity, recipients, cc, bcc, subject, body, quote_intro, quote, updated_at, send_at, error,
-                 message_id, tried, source, forwarded FROM draft ORDER BY updated_at DESC, id DESC",
+                 message_id, tried, source, forwarded, remote, revision, stored, storing, formatted FROM draft ORDER BY updated_at DESC, id DESC",
         )?;
         let rows = q.query_map([], |r| {
             let send_at: Option<i64> = r.get(11)?;
+            let remote: Option<String> = r.get(17)?;
             let draft = Draft {
                 id: r.get(0)?,
                 account: r.get(1)?,
@@ -1297,11 +1410,23 @@ impl Store {
                 quote: r.get(9)?,
                 forwarded: r.get(16)?,
                 files: Vec::new(),
+                on_server: remote.is_some(),
+                formatted: r.get(21)?,
                 updated_at: r.get(10)?,
                 state: if send_at.is_some() { DraftState::Waiting } else { DraftState::Writing },
                 error: r.get(12)?,
             };
-            Ok((Waiting { draft, message_id: r.get(13)?, tried: r.get(14)?, source: from_json(r, 15)? }, send_at))
+            let waiting = Waiting {
+                draft,
+                message_id: r.get(13)?,
+                tried: r.get(14)?,
+                source: from_json(r, 15)?,
+                remote,
+                revision: r.get(18)?,
+                stored: r.get(19)?,
+                storing: r.get(20)?,
+            };
+            Ok((waiting, send_at))
         })?;
         let mut drafts: Vec<(Waiting, Option<i64>)> = rows.collect::<rusqlite::Result<_>>()?;
         let mut q = self.0.prepare_cached("SELECT id, name, kind, size FROM draft_file WHERE draft = ? ORDER BY id")?;
@@ -1322,11 +1447,14 @@ impl Store {
         }
         let sql = "INSERT INTO draft_file (draft, name, kind, size, data) VALUES (?, ?, ?, ?, ?)";
         self.0.execute(sql, params![draft, name, kind, size as i64, data])?;
-        Ok(DraftFile { id: self.0.last_insert_rowid(), name: name.into(), kind: kind.into(), size })
+        let id = self.0.last_insert_rowid();
+        self.0.execute("UPDATE draft SET revision = revision + 1 WHERE id = ?", [draft])?;
+        Ok(DraftFile { id, name: name.into(), kind: kind.into(), size })
     }
 
     /// Does nothing once the draft is waiting to be sent.
     pub fn detach(&self, file: i64) -> Result<()> {
+        self.0.execute("UPDATE draft SET revision = revision + 1 WHERE send_at IS NULL AND id = (SELECT draft FROM draft_file WHERE id = ?)", [file])?;
         self.0.execute("DELETE FROM draft_file WHERE id = ? AND draft IN (SELECT id FROM draft WHERE send_at IS NULL)", [file])?;
         Ok(())
     }
