@@ -158,6 +158,21 @@ impl Engine {
         self.store().update_account(id, name, color, in_unified)
     }
 
+    /// The name that recipients see, or an empty one for that of the server, and what stands below new messages.
+    pub fn set_writing(&self, account: i64, sender_name: &str, signature: &str) -> Result<()> {
+        let name = sender_name.split_whitespace().collect::<Vec<_>>().join(" ");
+        self.store().set_writing(account, &name, signature.trim_matches(['\r', '\n']).trim_end())
+    }
+
+    /// Whether pictures in mail from this address are always loaded.
+    pub fn shows_images(&self, email: &str) -> Result<bool> {
+        self.reader().shows_images(email)
+    }
+
+    pub fn show_images(&self, email: &str, always: bool) -> Result<()> {
+        self.store().show_images(email, always)
+    }
+
     /// Whether Updates and Promotions are kept apart from the other new mail of an account.
     pub fn set_sorting(&self, account: i64, on: bool) -> Result<()> {
         self.store().set_sorting(account, on)
@@ -688,7 +703,8 @@ impl Engine {
         let senders = self.senders()?;
         let from = senders.iter().find(|s| Some(s.account) == account).or(senders.first());
         let from = from.ok_or_else(|| Error::Protocol("no account can send mail".into()))?;
-        self.start_draft(from, None, |_| {})
+        let signature = self.signature(from.account)?;
+        self.start_draft(from, None, |d| d.body = signature.clone())
     }
 
     /// Starts an answer to the newest message of a conversation, or returns the one already begun. An answer to
@@ -761,7 +777,9 @@ impl Engine {
         };
         let quote = readable(body.text, body.html, &message.preview);
         let name = if author.name.is_empty() { &author.email } else { &author.name };
+        let signature = self.signature(from.account)?;
         self.start_draft(from, Some(&source), |d| {
+            d.body = signature.clone();
             d.to = join(&to);
             d.cc = join(&cc);
             d.subject = reply_subject(&message.subject);
@@ -781,12 +799,24 @@ impl Engine {
         let from = answer_from(&senders, account, &message.from_address, &body.envelope)?;
         let quote = readable(body.text, body.html, &message.preview);
         let intro = intro(&message, &join(&body.envelope.to));
+        let signature = self.signature(from.account)?;
         self.start_draft(from, None, |d| {
+            d.body = signature.clone();
             d.subject = forward_subject(&message.subject);
             d.quote_intro = intro.clone();
             d.quote = quote.clone();
             d.forwarded = true;
         })
+    }
+
+    fn account(&self, id: i64) -> Result<Option<Account>> {
+        Ok(self.reader().accounts()?.into_iter().find(|a| a.id == id))
+    }
+
+    /// What the text of a new message begins with: room to write, then the signature.
+    fn signature(&self, account: i64) -> Result<String> {
+        let signature = self.account(account)?.map(|a| a.signature).unwrap_or_default();
+        Ok(if signature.is_empty() { signature } else { format!("\n\n{signature}") })
     }
 
     fn start_draft(&self, from: &Sender, source: Option<&Source>, fill: impl Fn(&mut Draft)) -> Result<Draft> {
@@ -917,6 +947,7 @@ impl Engine {
         };
         let (drafts, sent) = (mailbox("Drafts", Role::Drafts)?, mailbox("Sent", Role::Sent)?);
         let identities = backend.identities(remote)?;
+        let own_name = self.account(account)?.map(|a| a.sender_name).filter(|name| !name.is_empty());
         for (waiting, _) in due {
             let draft = &waiting.draft;
             let Some(from) = identities.iter().find(|i| i.id == draft.identity) else {
@@ -928,7 +959,7 @@ impl Engine {
             let mail = Outgoing {
                 message_id: format!("{}@{}", waiting.message_id, from.email.rsplit('@').next().unwrap_or_default()),
                 identity: from.id.clone(),
-                from: Address { name: from.name.clone(), email: from.email.clone() },
+                from: Address { name: own_name.as_ref().unwrap_or(&from.name).clone(), email: from.email.clone() },
                 to: read(&draft.to)?,
                 cc: read(&draft.cc)?,
                 bcc: read(&draft.bcc)?,

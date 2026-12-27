@@ -1,5 +1,9 @@
 package dev.hadenfeldt.hauspost
 
+import dev.hadenfeldt.hauspost.ui.AppearanceScreen
+import dev.hadenfeldt.hauspost.ui.danger
+import dev.hadenfeldt.hauspost.ui.paletteOf
+import androidx.compose.ui.graphics.toArgb
 import dev.hadenfeldt.hauspost.ui.Places
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.isToggleable
@@ -898,5 +902,135 @@ class ScreensTest {
         assertTrue(page.indexOf("img-src data:;") in 0..<page.indexOf("t.example"))
         assertTrue(dev.hadenfeldt.hauspost.ui.isDesigned("<TABLE width=1>"))
         assertFalse(dev.hadenfeldt.hauspost.ui.isDesigned("<div dir=ltr>Hi<br></div>"))
+    }
+
+    private val signed = studio.copy(senderName = "Alex Hollis", signature = "Alex Hollis\nNorthlight Studio")
+
+    @Test fun accountPageWriting() {
+        compose.setContent { HauspostTheme(true) { Box(Modifier.background(LocalPalette.current.background)) { AccountScreen(signed, {}, {}, {}, sentAs = "Alex") } } }
+        compose.onNodeWithText("Signature").performScrollTo()
+        compose.onRoot().captureRoboImage("build/screens/account-writing.png")
+    }
+
+    @Test fun signatureAndNameAreSaved() {
+        var saved: Account? = null
+        compose.setContent { HauspostTheme { AccountScreen(studio, {}, { saved = it }, {}, sentAs = "Alex") } }
+        compose.onNodeWithText("Your name").performScrollTo().performTextReplacement("Alex Hollis")
+        compose.onNodeWithText("Signature").performScrollTo().performTextReplacement("Alex Hollis\nNorthlight Studio")
+        compose.onNodeWithText("Save").performScrollTo().performClick()
+        assertEquals(signed, saved)
+    }
+
+    @Test fun signatureFollowsTheSender() {
+        val accounts = listOf(home, signed, team.copy(signature = "The team"))
+        val from = { account: Account -> Sender(account.id, "1", account.username) }
+        val draft = reply.copy(account = 1, identity = "1", body = "Hello")
+        val asStudio = draft.sentBy(from(signed), accounts)
+        assertEquals("Hello\n\nAlex Hollis\nNorthlight Studio", asStudio.body)
+        assertEquals(5, asStudio.beforeSignature(accounts))
+        assertEquals("Hello\n\nThe team", asStudio.sentBy(from(team), accounts).body)
+        assertEquals(draft, asStudio.sentBy(from(home), accounts))
+        // What was changed by hand is not touched.
+        assertEquals("Hello\n\nA.", asStudio.copy(body = "Hello\n\nA.").sentBy(from(team), accounts).body)
+        assertEquals(asStudio.body, asStudio.sentBy(from(signed).copy(identity = "2"), accounts).body)
+    }
+
+    @Test fun writingStartsAboveTheSignature() {
+        val accounts = listOf(home.copy(signature = "Alex"), signed)
+        var draft by mutableStateOf(reply.copy(account = 1, identity = "1", body = "\n\nAlex"))
+        val senders = listOf(Sender(1, "1", home.username), Sender(2, "1", signed.username))
+        compose.setContent {
+            HauspostTheme(true) { Box(Modifier.fillMaxSize().background(LocalPalette.current.background)) { ComposeScreen(Composing(draft, untouched = false), accounts, senders, { draft = it(draft) }, {}, {}, {}, {}) } }
+        }
+        compose.onNodeWithContentDescription("Message").performTextInput("Hello")
+        compose.waitForIdle()
+        assertEquals("Hello\n\nAlex", draft.body)
+        compose.onNodeWithText("From").performClick()
+        compose.onNodeWithText("Studio").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithContentDescription("Message").performTextInput("!")
+        compose.waitForIdle()
+        assertEquals("Hello!\n\nAlex Hollis\nNorthlight Studio", draft.body)
+        compose.onRoot().captureRoboImage("build/screens/compose-signature.png")
+    }
+
+    private fun withPictures(always: Boolean, spam: Boolean = false) = parcel.copy(
+        messages = parcel.messages.map { it.copy(text = null, html = "<table><tr><td><img src='https://t.example/x.gif'>News</td></tr></table>", showImages = always, possibleSpam = spam) },
+    )
+
+    @Test fun imagesCanAlwaysBeShown() {
+        val did = mutableListOf<String>()
+        var open by mutableStateOf(withPictures(false))
+        compose.setContent {
+            HauspostTheme(true) { ConversationScreen(open, home, {}, {}, {}, {}, {}, {}, {}, onImages = { address, on -> did += "$address $on"; open = withPictures(on) }) }
+        }
+        compose.onNodeWithText("Always from this sender").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Show images").assertDoesNotExist()
+        compose.onNodeWithText("Stop showing images from this sender").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Show images").performClick()
+        compose.onNodeWithText("Always from this sender").assertExists() // still offered
+        val address = parcel.messages.last().address
+        assertEquals(listOf("$address true", "$address false"), did)
+        open = withPictures(false, spam = true)
+        compose.waitForIdle()
+        compose.onNodeWithText("Always from this sender").assertDoesNotExist()
+    }
+
+    private fun appearance(name: String, look: Look) {
+        compose.setContent { HauspostTheme(look) { Box(Modifier.fillMaxSize().background(LocalPalette.current.background)) { AppearanceScreen(look, {}, {}) } } }
+        compose.onRoot().captureRoboImage("build/screens/$name.png")
+    }
+
+    @Test fun appearanceDark() = appearance("appearance-dark", Look(brightness = Brightness.Dark))
+
+    @Test fun appearanceMaterialYou() = appearance("appearance-material-you", Look(Theme.MaterialYou, Brightness.Light))
+
+    @Test fun appearancePostgelb() = appearance("appearance-postgelb", Look(Theme.Postgelb, Brightness.Light))
+
+    @Test fun appearanceBlack() = appearance("appearance-black", Look(Theme.Moss, Brightness.Dark, black = true))
+
+    @Test
+    @Config(qualifiers = "w390dp-h844dp-xhdpi", fontScale = 1.6f)
+    fun appearanceWithLargeText() = appearance("appearance-large-text", Look(Theme.HighContrast, Brightness.Light))
+
+    @Test fun swipingChoosesATheme() {
+        var look by mutableStateOf(Look(brightness = Brightness.Dark))
+        compose.setContent { HauspostTheme(look) { AppearanceScreen(look, {}, { look = it }) } }
+        compose.onNodeWithContentDescription("Graphite").performTouchInput { swipeLeft() }
+        compose.waitForIdle()
+        assertEquals(Theme.Paper, look.theme)
+        compose.onNodeWithContentDescription("Fjord").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Light").performScrollTo().performClick()
+        compose.onNodeWithText("Pure black").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertEquals(Look(Theme.Fjord, Brightness.Light, black = true), look)
+        val app = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        look.save(app)
+        assertEquals(look, Look.of(app))
+    }
+
+    /** Text needs 4.5 to 1 to be easy to read, the bars of the accounts 3 to 1. */
+    @Test fun everyThemeIsReadable() {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val poor = mutableListOf<String>()
+        for (theme in Theme.entries) for (dark in listOf(false, true)) run {
+            val p = paletteOf(theme, dark, context)
+            fun check(what: String, a: androidx.compose.ui.graphics.Color, b: androidx.compose.ui.graphics.Color, least: Double) {
+                val contrast = androidx.core.graphics.ColorUtils.calculateContrast(a.toArgb(), b.toArgb())
+                if (contrast < least) poor += "$theme dark=$dark $what: %.1f".format(contrast)
+            }
+            for ((where, back) in listOf("page" to p.background, "drawer" to p.drawer, "button" to p.button, "selected" to p.selected)) {
+                check("ink on $where", p.ink, back, 4.5)
+                check("accent on $where", p.accent, back, if (where == "page") 4.5 else 3.0)
+                if (where != "selected") check("faint on $where", p.faint, back, 4.5)
+            }
+            check("danger", p.danger, p.background, 4.5)
+            check("on accent", p.onAccent, p.accent, 4.5)
+            p.accounts.forEachIndexed { i, color -> check("account $i", color, p.background, 3.0) }
+        }
+        assertEquals("", poor.joinToString("\n"))
     }
 }

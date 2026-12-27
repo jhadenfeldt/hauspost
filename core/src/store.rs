@@ -64,7 +64,7 @@ PRAGMA user_version = 1;
 ";
 
 /// Steps from each released version to the next. Never change one that has been released.
-const MIGRATIONS: [&str; 10] = ["
+const MIGRATIONS: [&str; 11] = ["
 ALTER TABLE email ADD COLUMN possible_spam INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE body ADD COLUMN envelope TEXT; -- null for messages downloaded before this version
 CREATE TABLE identity (
@@ -162,6 +162,11 @@ PRAGMA user_version = 10;
 ", "
 ALTER TABLE email ADD COLUMN recipients TEXT; -- null for messages stored before this version
 PRAGMA user_version = 11;
+", "
+ALTER TABLE account ADD COLUMN sender_name TEXT NOT NULL DEFAULT ''; -- empty for the one the server has
+ALTER TABLE account ADD COLUMN signature TEXT NOT NULL DEFAULT '';
+CREATE TABLE image_sender (email TEXT PRIMARY KEY) WITHOUT ROWID; -- in lower case
+PRAGMA user_version = 12;
 "];
 
 /// How many choices to learn from.
@@ -188,6 +193,10 @@ pub struct Account {
     pub sorting: bool,
     /// Whether what matters is told apart from the rest. Otherwise all its mail counts as Priority.
     pub priority: bool,
+    /// The name that recipients see. Empty for the one the server has.
+    pub sender_name: String,
+    /// Stands below what is written. Empty for none.
+    pub signature: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -393,7 +402,7 @@ impl Store {
 
     pub fn accounts(&self) -> Result<Vec<Account>> {
         let mut q = self.0.prepare(
-            "SELECT id, session_url, username, remote_id, name, personal, color, in_unified, sorting, priority FROM account ORDER BY id",
+            "SELECT id, session_url, username, remote_id, name, personal, color, in_unified, sorting, priority, sender_name, signature FROM account ORDER BY id",
         )?;
         let rows = q.query_map([], |r| {
             Ok(Account {
@@ -407,6 +416,8 @@ impl Store {
                 in_unified: r.get(7)?,
                 sorting: r.get(8)?,
                 priority: r.get(9)?,
+                sender_name: r.get(10)?,
+                signature: r.get(11)?,
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -415,6 +426,23 @@ impl Store {
     pub fn update_account(&self, id: i64, name: &str, color: u8, in_unified: bool) -> Result<()> {
         let sql = "UPDATE account SET name = ?, color = ?, in_unified = ? WHERE id = ?";
         self.0.execute(sql, params![name, color, in_unified, id])?;
+        Ok(())
+    }
+
+    pub fn set_writing(&self, account: i64, sender_name: &str, signature: &str) -> Result<()> {
+        self.0.execute("UPDATE account SET sender_name = ?, signature = ? WHERE id = ?", params![sender_name, signature, account])?;
+        Ok(())
+    }
+
+    /// Whether pictures in mail from this address are always loaded.
+    pub fn shows_images(&self, email: &str) -> Result<bool> {
+        let mut q = self.0.prepare_cached("SELECT EXISTS (SELECT 1 FROM image_sender WHERE email = ?)")?;
+        Ok(q.query_row([email.to_lowercase()], |r| r.get(0))?)
+    }
+
+    pub fn show_images(&self, email: &str, always: bool) -> Result<()> {
+        let sql = if always { "INSERT OR IGNORE INTO image_sender (email) VALUES (?)" } else { "DELETE FROM image_sender WHERE email = ?" };
+        self.0.execute(sql, [email.to_lowercase()])?;
         Ok(())
     }
 

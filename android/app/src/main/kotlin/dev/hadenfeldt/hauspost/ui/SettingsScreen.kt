@@ -47,6 +47,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -54,6 +55,7 @@ import dev.hadenfeldt.hauspost.Delivery
 import dev.hadenfeldt.hauspost.R
 import dev.hadenfeldt.hauspost.Swipe
 import dev.hadenfeldt.hauspost.Swipes
+import dev.hadenfeldt.hauspost.Theme
 import uniffi.hauspost.Account
 import uniffi.hauspost.Category
 
@@ -71,10 +73,13 @@ fun SettingsScreen(
     onContacts: (Boolean) -> Unit,
     onAccount: (Account) -> Unit,
     onLog: () -> Unit,
+    theme: Theme = Theme.Graphite,
+    onAppearance: () -> Unit = {},
 ) = Column(Modifier.fillMaxSize().systemBarsPadding()) {
     TopBar(R.string.settings, onBack)
     Column(Modifier.verticalScroll(rememberScrollState())) {
         SettingRow(stringResource(R.string.inbox), stringResource(R.string.inbox_settings_text), Icons.Inbox, onClick = onInbox)
+        SettingRow(stringResource(R.string.appearance), stringResource(theme.title), Icons.Look, onClick = onAppearance)
         val how = when (delivery) {
             Delivery.Instant -> R.string.instantly
             Delivery.Regular -> R.string.regularly
@@ -199,10 +204,19 @@ private val Swipe.title
 
 /** How one account appears in the app. */
 @Composable
-fun AccountScreen(account: Account, onBack: () -> Unit, onSave: (Account) -> Unit, onRemove: () -> Unit, canSort: Boolean = true, hasPriority: Boolean = false, refused: Boolean = false) {
+fun AccountScreen(
+    account: Account, onBack: () -> Unit, onSave: (Account) -> Unit, onRemove: () -> Unit, canSort: Boolean = true, hasPriority: Boolean = false,
+    /** The name that the server puts on mail. Null when this account cannot send. */
+    sentAs: String? = null,
+    refused: Boolean = false,
+) {
     // What is stored can change meanwhile, so only what the user sees here is kept.
-    val saver = listSaver<Account, Any>({ listOf(it.name, it.color.toInt(), it.inUnified, it.sorting, it.priority) }) { (name, color, inUnified, sorting, priority) ->
-        account.copy(name = name as String, color = (color as Int).toUByte(), inUnified = inUnified as Boolean, sorting = sorting as Boolean, priority = priority as Boolean)
+    val saver = listSaver<Account, Any>({ listOf(it.name, it.color.toInt(), it.inUnified, it.sorting, it.priority, it.senderName, it.signature) }) { kept ->
+        val (name, color, inUnified, sorting, priority) = kept
+        account.copy(
+            name = name as String, color = (color as Int).toUByte(), inUnified = inUnified as Boolean, sorting = sorting as Boolean, priority = priority as Boolean,
+            senderName = kept[5] as String, signature = kept[6] as String,
+        )
     }
     var edited by rememberSaveable(account.id, stateSaver = saver) { mutableStateOf(account) }
     var removing by remember { mutableStateOf(false) }
@@ -223,6 +237,17 @@ fun AccountScreen(account: Account, onBack: () -> Unit, onSave: (Account) -> Uni
             SwitchRow(stringResource(R.string.show_in_all), stringResource(R.string.show_in_all_text), edited.inUnified) { edited = edited.copy(inUnified = it) }
             if (canSort) SwitchRow(stringResource(R.string.sort_inbox), stringResource(R.string.sort_inbox_text), edited.sorting) { edited = edited.copy(sorting = it) }
             if (hasPriority) SwitchRow(stringResource(R.string.account_priority), stringResource(R.string.account_priority_text), edited.priority) { edited = edited.copy(priority = it) }
+            if (sentAs != null) {
+                Text(stringResource(R.string.writing), Modifier.padding(top = 6.dp).semantics { heading() }, LocalPalette.current.faint, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                Field(
+                    R.string.sender_name, edited.senderName, { edited = edited.copy(senderName = it) },
+                    KeyboardOptions(KeyboardCapitalization.Words, imeAction = ImeAction.Next), hint = sentAs.ifEmpty { null }, note = stringResource(R.string.sender_name_text),
+                )
+                Field(
+                    R.string.signature, edited.signature, { edited = edited.copy(signature = it) },
+                    KeyboardOptions(KeyboardCapitalization.Sentences), note = stringResource(R.string.signature_text), lines = 3,
+                )
+            }
             Button(save, Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled = edited.name.isNotBlank(), shape = RoundedCornerShape(8.dp)) {
                 Text(stringResource(R.string.save), fontWeight = FontWeight.SemiBold)
             }

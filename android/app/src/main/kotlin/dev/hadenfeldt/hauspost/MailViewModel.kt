@@ -103,6 +103,8 @@ data class UiState(
     val offerContacts: Boolean = false,
     val showSettings: Boolean = false,
     val showInboxSettings: Boolean = false,
+    val look: Look = Look(),
+    val showAppearance: Boolean = false,
     /** The text on the page of the log, while that is open. */
     val log: String? = null,
     /** Whether the app measures how long things take. */
@@ -346,7 +348,7 @@ class MailViewModel(
     init {
         Log.arrange(app)
         Log.begin("open the app, until the inbox shows")
-        _state.update { it.copy(swipes = Swipes.of(app), measuring = Log.measuring) }
+        _state.update { it.copy(swipes = Swipes.of(app), look = Look.of(app), measuring = Log.measuring) }
         viewModelScope.launch {
             lookForModel()
             reload()
@@ -746,6 +748,18 @@ class MailViewModel(
         }
     }
 
+    /** Always loads the pictures in mail from this address, or no longer. */
+    fun alwaysShowImages(address: String, always: Boolean) {
+        _state.update { now ->
+            val shown = now.open?.run { copy(messages = messages.map { if (it.address.equals(address, true) && !it.possibleSpam) it.copy(showImages = always) else it }) }
+            now.copy(open = shown)
+        }
+        viewModelScope.launch {
+            withContext(io) { mail.showImages(address, always) }
+            reload()
+        }
+    }
+
     fun archive(account: Long, thread: String) = remove(account, Move.Archived) { mail.archive(account, thread) }
 
     fun delete(account: Long, thread: String, from: Folder? = null) = remove(account, Move.Deleted) { mail.delete(account, thread, from) }
@@ -922,6 +936,13 @@ class MailViewModel(
 
     fun showInboxSettings(show: Boolean) = _state.update { it.copy(showInboxSettings = show) }
 
+    fun showAppearance(show: Boolean) = _state.update { it.copy(showAppearance = show) }
+
+    fun choose(look: Look) {
+        look.save(getApplication())
+        _state.update { it.copy(look = look) }
+    }
+
     fun choose(swipes: Swipes) {
         swipes.save(getApplication())
         _state.update { it.copy(swipes = swipes) }
@@ -973,6 +994,7 @@ class MailViewModel(
                     mail.updateAccount(account.id, account.name, account.color, account.inUnified)
                     mail.setSorting(account.id, account.sorting)
                     mail.setPriority(account.id, account.priority)
+                    mail.setWriting(account.id, account.senderName, account.signature)
                 }
                 Log.write("account ${account.id} saved, color ${account.color}")
             } catch (e: MailException) {
@@ -1018,7 +1040,7 @@ class MailViewModel(
                 if (mail.accounts().any { it.id == account }) mail.conversation(account, thread, null).lastOrNull() else null
             } ?: return@launch
             stopAdding()
-            _state.update { it.copy(folder = null, search = null, group = null, showDrafts = false, delivery = null, showSettings = false, showInboxSettings = false, log = null, editing = null) }
+            _state.update { it.copy(folder = null, search = null, group = null, showDrafts = false, delivery = null, showSettings = false, showInboxSettings = false, showAppearance = false, log = null, editing = null) }
             open(account, thread, newest.subject)
         }
     }
@@ -1229,7 +1251,7 @@ class MailViewModel(
             if (_state.value.accounts.isEmpty()) return@launch _state.update { it.copy(toast = Toast.Note(R.string.share_no_account)) }
             stopAdding()
             startWriting({ mail.newDraft(_state.value.run { accounts.firstOrNull { it.id in tabs }?.id }) }) {
-                if (shared.text.isNotEmpty() || shared.subject.isNotEmpty() || shared.to.isNotEmpty()) write { it.copy(to = shared.to, subject = shared.subject, body = shared.text) }
+                if (shared.text.isNotEmpty() || shared.subject.isNotEmpty() || shared.to.isNotEmpty()) write { it.copy(to = shared.to, subject = shared.subject, body = shared.text + it.body) }
                 attach(shared.files)
             }
         }

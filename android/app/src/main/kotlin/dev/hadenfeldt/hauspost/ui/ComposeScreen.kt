@@ -70,6 +70,8 @@ import uniffi.hauspost.Account
 import uniffi.hauspost.Draft
 import uniffi.hauspost.DraftFile
 import uniffi.hauspost.MailException
+import dev.hadenfeldt.hauspost.beforeSignature
+import dev.hadenfeldt.hauspost.sentBy
 import uniffi.hauspost.Sender
 import uniffi.hauspost.mostSent
 
@@ -139,7 +141,9 @@ fun ComposeScreen(
             }
             if (draft.files.isNotEmpty() || attaching) AttachedFiles(draft.files, attaching, onDetach)
             val label = stringResource(R.string.message)
-            var body by remember { mutableStateOf(TextFieldValue(draft.body, TextRange(draft.body.length))) }
+            var body by remember { mutableStateOf(TextFieldValue(draft.body, TextRange(draft.beforeSignature(accounts)))) }
+            // Another sender can bring another signature.
+            if (body.text != draft.body) body = TextFieldValue(draft.body, TextRange(body.selection.start.coerceAtMost(draft.body.length)))
             BasicTextField(
                 body,
                 {
@@ -205,7 +209,7 @@ private fun FromRow(draft: Draft, accounts: List<Account>, senders: List<Sender>
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 10.dp).clip(RoundedCornerShape(8.dp))
                     .background(if (sender == from) palette.selected else palette.background)
-                    .clickable { open = false; write { it.copy(account = sender.account, identity = sender.identity) } }
+                    .clickable { open = false; write { it.sentBy(sender, accounts) } }
                     .heightIn(min = 48.dp).padding(horizontal = 10.dp),
                 Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
             ) { Who(sender, Modifier.weight(1f)) }

@@ -241,6 +241,7 @@ fn writes_and_replies() {
             "#ids": { "resultOf": "0", "name": "Email/query", "path": "/ids" } }, "1"]]));
         got[1][1]["list"].as_array().unwrap().clone()
     };
+    engine.set_writing(a, "Alice Müller", "").unwrap();
     let draft = Draft {
         to: "Bob <bob@example.org>".into(), bcc: "carol@example.org".into(),
         subject: "Schlüssel 🔑".into(), body: "Grüße\n.\nAlice".into(), ..engine.new_draft(Some(a)).unwrap()
@@ -253,7 +254,7 @@ fn writes_and_replies() {
     assert_eq!(engine.drafts().unwrap(), []);
 
     let row = wait_for_mail(&engine, b, &bob, 1).remove(0);
-    assert_eq!((row.subject.as_str(), row.from_name.as_str()), ("Schlüssel 🔑", "Alice Example"));
+    assert_eq!((row.subject.as_str(), row.from_name.as_str()), ("Schlüssel 🔑", "Alice Müller"));
     wait_for_mail(&engine, c, &carol, 1);
     for (user, account) in [("bob", &bobs), ("carol", &carols)] {
         let got = raw(user, &account.id).remove(0);
@@ -274,7 +275,7 @@ fn writes_and_replies() {
     assert!(engine.attachment(b, &row.thread, &message.id, 1, &bob).unwrap() == large);
 
     let reply = engine.reply(b, &row.thread, false, |who, _| format!("{who} wrote:")).unwrap();
-    assert_eq!((reply.to.as_str(), reply.subject.as_str()), ("Alice Example <alice@example.org>", "Re: Schlüssel 🔑"));
+    assert_eq!((reply.to.as_str(), reply.subject.as_str()), ("Alice Müller <alice@example.org>", "Re: Schlüssel 🔑"));
     std::thread::sleep(Duration::from_millis(1100)); // the order of arrival is known to the second
     engine.send_later(&Draft { body: "Danke".into(), ..reply }, Duration::ZERO).unwrap();
     sync_all(&engine, b, &bob);
@@ -282,7 +283,7 @@ fn writes_and_replies() {
     engine.load_conversation(a, &answer.thread, &alice).unwrap();
     let texts: Vec<_> = engine.conversation(a, &answer.thread).unwrap().into_iter()
         .map(|m| m.body.unwrap().text.unwrap().replace('\r', "").trim().to_string()).collect();
-    assert_eq!(texts, ["Grüße\n.\nAlice", "Danke\n\nAlice Example wrote:\n> Grüße\n> .\n> Alice"]);
+    assert_eq!(texts, ["Grüße\n.\nAlice", "Danke\n\nAlice Müller wrote:\n> Grüße\n> .\n> Alice"]);
     assert!(raw("bob", &bobs.id).iter().any(|m| m["keywords"]["$answered"] == true));
 
     // The connection dropped after sending: asking again finds the message and sends no second one.

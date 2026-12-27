@@ -61,6 +61,11 @@ pub struct Account {
     /// Whether what matters is told apart from the rest.
     #[uniffi(default = true)]
     pub priority: bool,
+    /// The name that recipients see. Empty for the one the server has.
+    #[uniffi(default = "")]
+    pub sender_name: String,
+    #[uniffi(default = "")]
+    pub signature: String,
 }
 
 /// A group of the inbox.
@@ -170,6 +175,9 @@ pub struct Message {
     /// Empty until it has been downloaded.
     #[uniffi(default = [])]
     pub attachments: Vec<Attachment>,
+    /// Pictures from this sender are always loaded. Never set for what may be spam.
+    #[uniffi(default = false)]
+    pub show_images: bool,
 }
 
 #[derive(uniffi::Record)]
@@ -254,6 +262,9 @@ pub struct Sender {
     pub account: i64,
     pub identity: String,
     pub email: String,
+    /// The name of the person that the server has.
+    #[uniffi(default = "")]
+    pub name: String,
 }
 
 /// A file attached to a draft.
@@ -661,6 +672,11 @@ impl Mail {
         Ok(self.engine.update_account(id, &name, color, in_unified)?)
     }
 
+    /// The name that recipients see, or an empty one for that of the server, and what stands below new messages.
+    pub fn set_writing(&self, account: i64, sender_name: String, signature: String) -> Result<()> {
+        Ok(self.engine.set_writing(account, &sender_name, &signature)?)
+    }
+
     /// Whether Updates and Promotions are kept apart from the other new mail of an account.
     pub fn set_sorting(&self, account: i64, on: bool) -> Result<()> {
         Ok(self.engine.set_sorting(account, on)?)
@@ -711,6 +727,8 @@ impl Mail {
             in_unified: a.in_unified,
             sorting: a.sorting,
             priority: a.priority,
+            sender_name: a.sender_name,
+            signature: a.signature,
         };
         Ok(self.engine.accounts()?.into_iter().map(account).collect())
     }
@@ -838,8 +856,12 @@ impl Mail {
             let other = |a: &core::Address| !is_mine(&a.email) && !a.email.eq_ignore_ascii_case(&m.from_address);
             // An answer to one's own message goes to its recipients anyway.
             let to_others = body.envelope.cc.iter().any(other) || (!mine && body.envelope.to.iter().any(other));
-            Message {
+            // Anyone can write any address into a mail, so none that may be spam is trusted.
+            let trusted = !m.possible_spam && set_aside != Some(core::Role::Junk);
+            let show_images = trusted && self.engine.shows_images(&m.from_address)?;
+            Ok(Message {
                 id: m.id,
+                show_images,
                 sender: if m.from_name.is_empty() { m.from_address.clone() } else { m.from_name },
                 address: m.from_address,
                 mine,
@@ -856,13 +878,18 @@ impl Mail {
                 html: body.html,
                 // An answer to spam only tells the sender that somebody reads this address.
                 unsubscribe: body.envelope.unsubscribe.filter(|_| set_aside.is_none() && !mine && !m.possible_spam).map(Into::into),
-            }
+            })
         };
         let stored = match set_aside {
             Some(role) => self.engine.conversation_in(account, &thread, role)?,
             None => self.engine.conversation(account, &thread)?,
         };
-        Ok(stored.into_iter().map(message).collect())
+        stored.into_iter().map(message).collect()
+    }
+
+    /// Always loads the pictures in mail from this address, or no longer.
+    pub fn show_images(&self, address: String, always: bool) -> Result<()> {
+        Ok(self.engine.show_images(&address, always)?)
     }
 
     /// Downloads a conversation. Uses the network.
@@ -1001,7 +1028,7 @@ impl Mail {
 
     /// Every address to write from. The first one of an account is its own.
     pub fn senders(&self) -> Result<Vec<Sender>> {
-        let sender = |s: core::Sender| Sender { account: s.account, identity: s.identity, email: s.email };
+        let sender = |s: core::Sender| Sender { account: s.account, identity: s.identity, name: s.name, email: s.email };
         Ok(self.engine.senders()?.into_iter().map(sender).collect())
     }
 

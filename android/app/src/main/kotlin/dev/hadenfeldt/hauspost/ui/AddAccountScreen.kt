@@ -134,12 +134,14 @@ internal fun ErrorLine(text: String, modifier: Modifier = Modifier, maxLines: In
 internal fun Field(
     label: Int, value: String, onChange: (String) -> Unit, keyboard: KeyboardOptions, onNext: () -> Unit = {},
     hint: String? = null, hidden: Boolean = false, error: String? = null, trailing: (@Composable () -> Unit)? = null,
+    /** Explains it below. */
+    note: String? = null, lines: Int = 1,
 ) = OutlinedTextField(
-    value, onChange, Modifier.fillMaxWidth(), label = { Text(stringResource(label)) }, singleLine = true,
+    value, onChange, Modifier.fillMaxWidth(), label = { Text(stringResource(label)) }, singleLine = lines == 1, minLines = lines,
     placeholder = hint?.let { { Text(it) } }, trailingIcon = trailing, isError = error != null, shape = RoundedCornerShape(8.dp),
     visualTransformation = if (hidden) PasswordVisualTransformation() else VisualTransformation.None,
     keyboardOptions = keyboard, keyboardActions = KeyboardActions(onGo = { onNext() }),
-    supportingText = error?.let { { ErrorLine(it, Modifier.padding(top = 4.dp).semantics { liveRegion = LiveRegionMode.Assertive }) } },
+    supportingText = error?.let { { ErrorLine(it, Modifier.padding(top = 4.dp).semantics { liveRegion = LiveRegionMode.Assertive }) } } ?: note?.let { { Text(it, color = LocalPalette.current.faint) } },
 )
 
 @Composable

@@ -100,6 +100,8 @@ fun ConversationScreen(
     onForward: () -> Unit = {},
     folders: List<OwnFolder> = emptyList(),
     onMove: (Folder, name: String) -> Unit = { _, _ -> },
+    /** Always shows pictures from this address, or no longer. */
+    onImages: (String, Boolean) -> Unit = { _, _ -> },
 ) {
     val targets = open.targets(folders)
     var moving by rememberSaveable { mutableStateOf(false) }
@@ -138,7 +140,7 @@ fun ConversationScreen(
                 var expanded by rememberSaveable { mutableStateOf(false) }
                 // It stays open when an answer comes in below.
                 if (last && !open.loading) LaunchedEffect(Unit) { expanded = true }
-                if (last || expanded) MessageView(message, account, open.loading, open.spam) {
+                if (last || expanded) MessageView(message, account, open.loading, open.spam, { onImages(message.address, it) }) {
                     message.unsubscribe?.let { UnsubscribeLine(it, knownName(message.sender, message.address, false), open.unsubscribing[message.id]) { onUnsubscribe(message.id) } }
                     if (message.attachments.isNotEmpty()) FileList(message, open.files, onFile, onSaveFile)
                 } else Collapsed(message, account, open.spam) { expanded = true }
@@ -294,7 +296,7 @@ private fun Collapsed(message: Message, account: Account, spam: Boolean, onOpen:
 }
 
 @Composable
-internal fun MessageView(message: Message, account: Account, loading: Boolean, spam: Boolean, belowSender: @Composable () -> Unit = {}) = Column(Modifier.padding(vertical = 12.dp)) {
+internal fun MessageView(message: Message, account: Account, loading: Boolean, spam: Boolean, onImages: ((Boolean) -> Unit)? = null, belowSender: @Composable () -> Unit = {}) = Column(Modifier.padding(vertical = 12.dp)) {
     val palette = LocalPalette.current
     // The address too, because anyone can choose a name that looks right.
     val details = when {
@@ -320,7 +322,7 @@ internal fun MessageView(message: Message, account: Account, loading: Boolean, s
     val html = message.html
     when {
         !message.loaded -> Text(stringResource(if (loading) R.string.loading_message else R.string.message_unavailable), color = palette.faint)
-        html != null && (text == null || isDesigned(html)) -> HtmlBody(html)
+        html != null && (text == null || isDesigned(html)) -> HtmlBody(html, message.showImages, onImages.takeIf { !spam && !message.possibleSpam })
         else -> SelectionContainer {
             Text(withLinks(text.orEmpty().replace("\r", "").trim(), palette.accent), fontSize = 16.sp, lineHeight = 25.sp)
         }

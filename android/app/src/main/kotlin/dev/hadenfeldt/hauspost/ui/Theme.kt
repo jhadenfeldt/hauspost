@@ -1,5 +1,8 @@
 package dev.hadenfeldt.hauspost.ui
 
+import android.content.Context
+import android.os.Build
+import androidx.annotation.RequiresApi
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
@@ -7,10 +10,13 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -19,10 +25,15 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.hadenfeldt.hauspost.Brightness
+import dev.hadenfeldt.hauspost.Look
+import dev.hadenfeldt.hauspost.Theme
 
 /** The colors of the design in `design/screens/App-*.dc.html`. */
 @Immutable
@@ -74,15 +85,95 @@ val Palette.danger get() = if (dark) Color(0xFFF28B82) else Color(0xFFB3261E)
 
 fun Palette.account(index: Int) = accounts[index % accounts.size]
 
+/** The accounts keep their colors in every theme, so that they stay easy to tell. */
+internal fun paletteOf(theme: Theme, dark: Boolean, context: Context): Palette = when (theme) {
+    Theme.MaterialYou -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) fromWallpaper(dark, context) else paletteOf(Theme.Graphite, dark, context)
+    Theme.Graphite -> if (dark) Graphite else Light
+    Theme.Paper -> if (dark) Graphite.copy(
+        background = Color(0xFF221D17), drawer = Color(0xFF1A1611), ink = Color(0xFFEFE6D6), faint = Color(0xFFB3A690), line = Color(0xFF3A3228),
+        selected = Color(0xFF46371F), button = Color(0xFF312A21), accent = Color(0xFFE5B071), onAccent = Color(0xFF36200A),
+    ) else Light.copy(
+        background = Color(0xFFFBF6EA), drawer = Color(0xFFF2EAD8), ink = Color(0xFF2B241A), faint = Color(0xFF6B5F4C), line = Color(0xFFE2D7C0),
+        selected = Color(0xFFECDCBC), button = Color(0xFFEFE6D2), accent = Color(0xFF8A4B14), onAccent = Color(0xFFFFFFFF),
+    )
+    Theme.Fjord -> if (dark) Graphite.copy(
+        background = Color(0xFF222B36), drawer = Color(0xFF1B232D), ink = Color(0xFFE3EAF1), faint = Color(0xFFA2B0BF), line = Color(0xFF35414F),
+        selected = Color(0xFF2F4A5C), button = Color(0xFF2F3A47), accent = Color(0xFF88C8DE), onAccent = Color(0xFF0A2B38),
+    ) else Light.copy(
+        background = Color(0xFFF4F7FA), drawer = Color(0xFFE6ECF2), ink = Color(0xFF1F2A36), faint = Color(0xFF536272), line = Color(0xFFD5DDE6),
+        selected = Color(0xFFD0E2EE), button = Color(0xFFE2E9F0), accent = Color(0xFF1B6484), onAccent = Color(0xFFFFFFFF),
+    )
+    Theme.Moss -> if (dark) Graphite.copy(
+        background = Color(0xFF1A211A), drawer = Color(0xFF131913), ink = Color(0xFFE4EBE0), faint = Color(0xFFA2B09C), line = Color(0xFF2D372C),
+        selected = Color(0xFF2C4329), button = Color(0xFF273026), accent = Color(0xFF9BD188), onAccent = Color(0xFF10300A),
+    ) else Light.copy(
+        background = Color(0xFFF7FAF4), drawer = Color(0xFFE8F0E2), ink = Color(0xFF1C261B), faint = Color(0xFF55634F), line = Color(0xFFD7E1D0),
+        selected = Color(0xFFD3E6C8), button = Color(0xFFE6EEE0), accent = Color(0xFF35692B), onAccent = Color(0xFFFFFFFF),
+    )
+    Theme.Plum -> if (dark) Graphite.copy(
+        background = Color(0xFF231B24), drawer = Color(0xFF1A141B), ink = Color(0xFFEEE4ED), faint = Color(0xFFB5A3B3), line = Color(0xFF3A2E3B),
+        selected = Color(0xFF4A2F49), button = Color(0xFF322733), accent = Color(0xFFEBA6DA), onAccent = Color(0xFF3F0F35),
+    ) else Light.copy(
+        background = Color(0xFFFCF7FB), drawer = Color(0xFFF3E8F1), ink = Color(0xFF2A1C28), faint = Color(0xFF6B5866), line = Color(0xFFE6D7E3),
+        selected = Color(0xFFEFD5EA), button = Color(0xFFF0E4EE), accent = Color(0xFF8C3179), onAccent = Color(0xFFFFFFFF),
+    )
+    Theme.Postgelb -> if (dark) Graphite.copy(
+        background = Color(0xFF1D1B15), drawer = Color(0xFF15130E), ink = Color(0xFFF0ECDF), faint = Color(0xFFB2AB96), line = Color(0xFF35322A),
+        selected = Color(0xFF4A3D0C), button = Color(0xFF2C2921), accent = Color(0xFFFFCC00), onAccent = Color(0xFF2B2200),
+    ) else Light.copy(
+        background = Color(0xFFFFFFFF), drawer = Color(0xFFFFF3BF), ink = Color(0xFF1E1B10), faint = Color(0xFF635D49), line = Color(0xFFE9E3CC),
+        selected = Color(0xFFFFE070), button = Color(0xFFF5EFD9), accent = Color(0xFF705600), onAccent = Color(0xFFFFFFFF),
+    )
+    Theme.HighContrast -> if (dark) Graphite.copy(
+        background = Color(0xFF000000), drawer = Color(0xFF000000), ink = Color(0xFFFFFFFF), faint = Color(0xFFDCDCDC), line = Color(0xFF8C8C8C),
+        selected = Color(0xFF173A78), button = Color(0xFF242424), accent = Color(0xFFA9CCFF), onAccent = Color(0xFF001A40),
+    ) else Light.copy(
+        background = Color(0xFFFFFFFF), drawer = Color(0xFFFFFFFF), ink = Color(0xFF000000), faint = Color(0xFF303030), line = Color(0xFF6E6E6E),
+        selected = Color(0xFFCFE0FF), button = Color(0xFFE6E6E6), accent = Color(0xFF003A9E), onAccent = Color(0xFFFFFFFF),
+    )
+}
+
+@RequiresApi(Build.VERSION_CODES.S)
+private fun fromWallpaper(dark: Boolean, context: Context): Palette {
+    val colors = if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+    return (if (dark) Graphite else Light).copy(
+        background = colors.surface, drawer = if (dark) colors.surfaceContainerLowest else colors.surfaceContainer,
+        ink = colors.onSurface, faint = colors.onSurfaceVariant, line = colors.outlineVariant,
+        selected = colors.secondaryContainer, button = colors.surfaceContainerHigh, accent = colors.primary, onAccent = colors.onPrimary,
+    )
+}
+
 @Composable
-fun HauspostTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
-    val palette = if (dark) Graphite else Light
-    val base = if (dark) darkColorScheme() else lightColorScheme()
+fun Look.isDark() = when (brightness) {
+    Brightness.System -> isSystemInDarkTheme()
+    Brightness.Light -> false
+    Brightness.Dark -> true
+}
+
+/** Read again when Android changes something, such as the wallpaper. */
+@Composable
+fun Look.palette(): Palette {
+    val dark = isDark()
+    val context = LocalContext.current
+    return remember(this, dark, LocalConfiguration.current) {
+        paletteOf(theme, dark, context).let { if (dark && black) it.copy(background = Color.Black, drawer = Color.Black) else it }
+    }
+}
+
+@Composable
+fun HauspostTheme(dark: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) =
+    HauspostTheme(Look(brightness = if (dark) Brightness.Dark else Brightness.Light), content)
+
+@Composable
+fun HauspostTheme(look: Look, content: @Composable () -> Unit) {
+    val palette = look.palette()
+    val base = if (palette.dark) darkColorScheme() else lightColorScheme()
     val scheme = base.copy(
         primary = palette.accent, onPrimary = palette.onAccent,
         background = palette.background, onBackground = palette.ink,
         surface = palette.background, onSurface = palette.ink, onSurfaceVariant = palette.faint,
-        error = palette.danger, surfaceContainerHigh = palette.button, outline = palette.faint, outlineVariant = palette.line,
+        error = palette.danger, surfaceContainerHigh = palette.button, surfaceContainerHighest = palette.button,
+        secondaryContainer = palette.selected, onSecondaryContainer = palette.ink, outline = palette.faint, outlineVariant = palette.line,
     )
     MaterialTheme(scheme) {
         CompositionLocalProvider(
@@ -121,6 +212,7 @@ object Icons {
     val Browser = icon("M10 5H5v14h14v-5M13.500 4.500h6v6M19.500 4.500l-9 9")
     val Unread = icon("M4 6h16v12.500H4zM4 7l8 6 8-6")
     val Settings = icon("M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4")
+    val Look = icon("M12 4a8 8 0 1 0 .01 0zM12 4v16M12 8.500l5-2M12 13l7.500-3M12 17.500l6.500-2.500")
     val Bell = icon("M6 16.500v-6a6 6 0 0 1 12 0v6l1.500 1.500h-15zM10 20.500h4")
     val Person = icon("M12 4.500a3.750 3.750 0 1 0 .01 0zM4.500 20c.5-4 3.500-6 7.500-6s7 2 7.500 6")
     val Search = icon("M11 4.500a6.500 6.500 0 1 0 .01 0zM16 16l4.500 4.500")

@@ -59,6 +59,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.LocalActivity
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.ui.graphics.toArgb
+import androidx.core.graphics.drawable.toDrawable
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.hadenfeldt.hauspost.Contacts
@@ -77,12 +83,27 @@ import uniffi.hauspost.Folder
 import uniffi.hauspost.MailException
 import uniffi.hauspost.OwnFolder
 
+/** The bars of Android, and what is behind the app while it draws, have to match when the app is not as bright as the system. */
+@Composable
+private fun FitWindow() {
+    val activity = LocalActivity.current as? ComponentActivity ?: return
+    val palette = LocalPalette.current
+    LaunchedEffect(activity, palette.dark, palette.background) {
+        val clear = android.graphics.Color.TRANSPARENT
+        // The scrim is for the buttons of Android, below which mail scrolls.
+        val scrim = palette.background.copy(alpha = .8f).toArgb()
+        activity.enableEdgeToEdge(SystemBarStyle.auto(clear, clear) { palette.dark }, SystemBarStyle.auto(scrim, scrim) { palette.dark })
+        activity.window.setBackgroundDrawable(palette.background.toArgb().toDrawable())
+    }
+}
+
 @Composable
 fun HauspostApp(model: MailViewModel) {
     val state by model.state.collectAsStateWithLifecycle()
     val useContacts = askForContacts(model::useContacts)
     val places = rememberPlaces()
-    HauspostTheme {
+    HauspostTheme(state.look) {
+        FitWindow()
         CompositionLocalProvider(LocalContacts provides state.contacts) { Box(Modifier.fillMaxSize().background(LocalPalette.current.background)) {
             val adding = state.adding
             val open = state.open
@@ -129,7 +150,7 @@ fun HauspostApp(model: MailViewModel) {
                         onSort = model::sortSender, state.categories,
                         onPriority = { model.choosePriority(open.account, open.thread, it) }, onUnsubscribe = model::unsubscribe,
                         onFile = model::openFile, onSaveFile = model::saveFile, onForward = model::forward,
-                        folders = state.folders, onMove = model::move,
+                        folders = state.folders, onMove = model::move, onImages = model::alwaysShowImages,
                     )
                 }
                 search != null -> {
@@ -145,7 +166,7 @@ fun HauspostApp(model: MailViewModel) {
                 }
                 state.accounts.any { it.id == state.editing } -> {
                     val account = state.accounts.first { it.id == state.editing }
-                    AccountScreen(account, onBack = { model.editAccount(null) }, model::saveAccount, onRemove = { model.removeAccount(account.id) }, canSort = state.categories.isNotEmpty(), hasPriority = state.priority.ready, refused = state.problems[account.id] is MailException.AuthFailed)
+                    AccountScreen(account, onBack = { model.editAccount(null) }, model::saveAccount, onRemove = { model.removeAccount(account.id) }, canSort = state.categories.isNotEmpty(), hasPriority = state.priority.ready, sentAs = state.senders.firstOrNull { it.account == account.id }?.name, refused = state.problems[account.id] is MailException.AuthFailed)
                 }
                 state.delivery != null -> {
                     BackHandler { model.showNotifications(false) }
@@ -159,11 +180,15 @@ fun HauspostApp(model: MailViewModel) {
                     BackHandler { model.showInboxSettings(false) }
                     InboxSettingsScreen(state.swipes, state.categories, state.priority, onBack = { model.showInboxSettings(false) }, model::choose, model::showCategory, model::downloadModel, model::removeModel)
                 }
+                state.showAppearance -> {
+                    BackHandler { model.showAppearance(false) }
+                    AppearanceScreen(state.look, onBack = { model.showAppearance(false) }, model::choose)
+                }
                 state.showSettings -> {
                     BackHandler { model.showSettings(false) }
                     SettingsScreen(
                         Delivery.of(LocalContext.current), state.accounts, state.contacts != null, useContacts.refused, onBack = { model.showSettings(false) },
-                        onInbox = { model.showInboxSettings(true) }, onNotifications = { model.showNotifications(true) },
+                        onInbox = { model.showInboxSettings(true) }, onNotifications = { model.showNotifications(true) }, theme = state.look.theme, onAppearance = { model.showAppearance(true) },
                         onContacts = { if (it) useContacts.ask() else model.useContacts(false) },
                         onAccount = { model.editAccount(it.id) }, onLog = { model.showLog(true) },
                     )

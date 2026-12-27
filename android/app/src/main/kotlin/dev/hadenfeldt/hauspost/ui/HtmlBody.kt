@@ -11,7 +11,7 @@ import android.webkit.WebViewClient
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
@@ -56,17 +56,29 @@ fun htmlPage(html: String, images: Boolean, dark: Boolean): String {
 
 /** Designed mail keeps its own colors on a white panel. A button darkens it. */
 @Composable
-fun HtmlBody(html: String) {
+fun HtmlBody(
+    html: String,
+    /** The user wants the pictures of this sender in every mail. */
+    always: Boolean = false,
+    /** Null when that cannot be chosen. */
+    onAlways: ((Boolean) -> Unit)? = null,
+) {
     val palette = LocalPalette.current
-    var images by rememberSaveable { mutableStateOf(false) }
+    var once by rememberSaveable { mutableStateOf(false) }
+    val images = once || always
     var dark by rememberSaveable { mutableStateOf(false) }
     // An empty white panel would flash before the page is drawn. The delay is for a page that never says it is ready.
     var drawn by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { delay(1000); drawn = true }
     val alpha by animateFloatAsState(if (drawn) 1f else 0f, tween(150))
     Column {
-        Row {
-            if (!images && REMOTE.containsMatchIn(html)) TextButton({ images = true }) { Text(stringResource(R.string.show_images)) }
+        FlowRow {
+            if (remember(html) { REMOTE.containsMatchIn(html) }) {
+                if (!images) TextButton({ once = true }) { Text(stringResource(R.string.show_images)) }
+                if (onAlways != null) TextButton({ once = false; onAlways(!always) }) {
+                    Text(stringResource(if (always) R.string.images_not_always else R.string.images_always))
+                }
+            }
             if (palette.dark) TextButton({ dark = !dark }) { Text(stringResource(if (dark) R.string.lighten else R.string.darken)) }
         }
         AndroidView(

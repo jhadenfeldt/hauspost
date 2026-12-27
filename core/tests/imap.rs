@@ -414,6 +414,7 @@ fn writes_and_replies() {
     let senders: Vec<_> = engine.senders().unwrap().into_iter().map(|s| (s.account, s.email)).collect();
     assert_eq!(senders, [(a, "alice@example.org".into()), (b, "bob@example.org".into())]);
 
+    engine.set_writing(a, "Alice Müller", "").unwrap();
     let mut draft = engine.new_draft(Some(a)).unwrap();
     draft.to = "bob@example.org".into();
     draft.bcc = "carol@example.org".into();
@@ -429,7 +430,7 @@ fn writes_and_replies() {
     assert_eq!(sent.iter().filter(|m| m.0 == "Schlüssel").collect::<Vec<_>>(), [&("Schlüssel".into(), "sent".into(), vec!["$hasattachment".into(), "$seen".into()])]);
 
     let row = wait_for(&engine, b, &bob, "Schlüssel");
-    assert_eq!((row.from_name.as_str(), row.preview.as_str()), ("Alice Example", "Wo sind sie? . Grüße"));
+    assert_eq!((row.from_name.as_str(), row.preview.as_str()), ("Alice Müller", "Wo sind sie? . Grüße"));
     engine.load_conversation(b, &row.thread, &bob).unwrap();
     let got = engine.conversation(b, &row.thread).unwrap()[0].body.clone().unwrap();
     assert_eq!(got.text.unwrap().replace('\r', "").trim(), "Wo sind sie?\n.\nGrüße");
@@ -442,7 +443,7 @@ fn writes_and_replies() {
     assert!(engine.attachment(b, &row.thread, &message.id, 1, &bob).unwrap() == large);
 
     let mut reply = engine.reply(b, &row.thread, true, |who, _| format!("{who}:")).unwrap();
-    assert_eq!(reply.to, "Alice Example <alice@example.org>");
+    assert_eq!(reply.to, "Alice Müller <alice@example.org>");
     reply.body = "Im Schrank.".into();
     engine.send_later(&reply, Duration::ZERO).unwrap();
     engine.send_waiting(b, &bob).unwrap();

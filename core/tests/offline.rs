@@ -1036,6 +1036,7 @@ fn choices_of_the_trial_are_kept() {
 fn unsubscribing_by_mail_goes_out_from_the_right_address() {
     let way = Unsubscribe::Mail { to: "leave@list.example".into(), subject: "stop".into(), body: String::new() };
     let (engine, server, a) = with_mail(Envelope { to: vec![address("", "alias@example.org")], unsubscribe: Some(way), ..Default::default() });
+    engine.set_writing(a, "", "My signature").unwrap();
     engine.unsubscribe(a, "t1", "e1").unwrap();
     engine.sync(a, &server).unwrap();
     let (sent, _) = server.sent.lock().unwrap().remove(0);
@@ -1409,4 +1410,45 @@ fn moves_mail_to_a_folder_and_back() {
 /// What is stored of Junk.
 fn spam(engine: &Engine) -> Vec<InboxRow> {
     engine.folder(&Folder::Role(Role::Junk), &Default::default(), 999).unwrap().into_iter().map(|f| f.row).collect()
+}
+
+#[test]
+fn a_new_message_has_the_signature_and_name_of_its_account() {
+    let engine = Engine::in_memory().unwrap();
+    let server = Fake::with(vec![mail(1, false)]);
+    let a = add(&engine, "a");
+    sync_all(&engine, a, &server);
+    assert_eq!(engine.new_draft(Some(a)).unwrap().body, "");
+    engine.set_writing(a, " Alex \r\n Hollis ", "\nAlex\n+49 30 1234 \n\n").unwrap();
+    let account = &engine.accounts().unwrap()[0];
+    assert_eq!((account.sender_name.as_str(), account.signature.as_str()), ("Alex Hollis", "Alex\n+49 30 1234"));
+
+    let d = engine.new_draft(Some(a)).unwrap();
+    assert_eq!(d.body, "\n\nAlex\n+49 30 1234");
+    let d_body = d.body.clone();
+    engine.send_later(&Draft { to: "bob@x.org".into(), body: format!("Hi{}", d.body), ..d }, Duration::ZERO).unwrap();
+    let r = engine.reply(a, "t1", false, |_, _| "They wrote:".into()).unwrap();
+    assert_eq!(r.body, "\n\nAlex\n+49 30 1234");
+    engine.load_conversation(a, "t1", &server).unwrap();
+    assert_eq!(engine.forward(a, "t1", "e1", |_, _| "Forwarded".into()).unwrap().body, d_body);
+    // Another name does not reach what the server calls the person.
+    assert_eq!(engine.senders().unwrap()[0].name, "Alex");
+    engine.sync(a, &server).unwrap();
+    engine.set_writing(a, "", "").unwrap();
+    engine.send_later(&Draft { to: "bob@x.org".into(), ..engine.new_draft(Some(a)).unwrap() }, Duration::ZERO).unwrap();
+    engine.sync(a, &server).unwrap();
+    let sent = server.sent.lock().unwrap();
+    assert_eq!(sent.iter().map(|(m, _)| (m.from.name.as_str(), m.text.as_str())).collect::<Vec<_>>(), [("Alex Hollis", "Hi\n\nAlex\n+49 30 1234\n"), ("Alex", "\n")]);
+}
+
+#[test]
+fn images_are_shown_for_chosen_senders() {
+    let engine = Engine::in_memory().unwrap();
+    assert!(!engine.shows_images("news@shop.example").unwrap());
+    engine.show_images("News@Shop.example", true).unwrap();
+    engine.show_images("news@shop.example", true).unwrap();
+    assert!(engine.shows_images("news@SHOP.example").unwrap());
+    assert!(!engine.shows_images("other@shop.example").unwrap());
+    engine.show_images("NEWS@shop.example", false).unwrap();
+    assert!(!engine.shows_images("news@shop.example").unwrap());
 }
