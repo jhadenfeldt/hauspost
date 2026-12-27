@@ -173,7 +173,10 @@ fun HauspostTheme(look: Look, content: @Composable () -> Unit) {
         background = palette.background, onBackground = palette.ink,
         surface = palette.background, onSurface = palette.ink, onSurfaceVariant = palette.faint,
         error = palette.danger, surfaceContainerHigh = palette.button, surfaceContainerHighest = palette.button,
-        secondaryContainer = palette.selected, onSecondaryContainer = palette.ink, outline = palette.faint, outlineVariant = palette.line,
+        secondaryContainer = palette.selected, onSecondaryContainer = palette.ink,
+        // Of the time picker.
+        primaryContainer = palette.selected, onPrimaryContainer = palette.ink, tertiaryContainer = palette.selected, onTertiaryContainer = palette.ink,
+        outline = palette.faint, outlineVariant = palette.line,
     )
     MaterialTheme(scheme) {
         CompositionLocalProvider(

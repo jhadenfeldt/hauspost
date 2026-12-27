@@ -128,7 +128,7 @@ private fun PickTime(onClose: () -> Unit, onPick: (Long) -> Unit) {
     val passed = at <= System.currentTimeMillis()
     AlertDialog(
         onDismissRequest = onClose,
-        title = { Text(dueTime(LocalContext.current, at)) },
+        title = { Text(dueTime(LocalContext.current, at).replaceFirstChar { it.uppercase() }) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 TimeInput(time)

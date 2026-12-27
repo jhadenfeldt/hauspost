@@ -26,8 +26,8 @@ itself, and talks to your mail server directly. No account with us, no ads, no t
   an Unsubscribe button. Your contacts stay on the phone.
 - **Feels like yours.** Eight themes, including the colors of your wallpaper and pure black. Swipes do what you choose.
 
-And what you expect from a mail app: attachments, folders, forwarding, signatures, snooze, send later, undo, spam reports, drafts that
-are kept on the server, and sharing from other apps.
+And what you expect from a mail app: attachments, folders, forwarding, signatures, snooze, send later, undo, spam
+reports, drafts that are kept on the server, and sharing from other apps.
 
 ## Install
 
