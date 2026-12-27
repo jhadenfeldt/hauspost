@@ -27,11 +27,13 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
+      - uses: actions/checkout@v7
       - id: version
         env:
           WANTED: ${{ inputs.version || github.ref_name }}
           KEYSTORE: ${{ secrets.HAUSPOST_KEYSTORE_BASE64 }}
           PASSWORD: ${{ secrets.HAUSPOST_KEYSTORE_PASSWORD }}
+          TRIAL: ${{ inputs.trial }}
         run: |
           version=${WANTED#v}
           if ! [[ $version =~ ^[0-9]+\.[0-9]{1,3}\.[0-9]{1,3}$ ]]; then
@@ -40,6 +42,9 @@ jobs:
           # Never fall back to another key: phones would refuse the update.
           if [ -z "$KEYSTORE" ] || [ -z "$PASSWORD" ]; then
             echo "::error::The signing key is missing. See docs/releasing.md."; exit 1
+          fi
+          if [ "$TRIAL" != true ] && ! dev/release-notes.sh "$version"; then
+            echo "::error::Write what is new in $version into CHANGELOG.md first."; exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
@@ -53,6 +58,8 @@ jobs:
     timeout-minutes: 40
     permissions:
       contents: write # to create the release
+      id-token: write # to confirm where it was built
+      attestations: write
     env:
       VERSION: ${{ needs.check.outputs.version }}
     steps:
@@ -81,12 +88,21 @@ jobs:
           apk=hauspost-$VERSION.apk
           mv android/app/build/outputs/apk/release/app-release.apk "$apk"
           tools=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-          "$tools/apksigner" verify --print-certs "$apk"
+          "$tools/apksigner" verify --print-certs "$apk" | tee certs.txt
+          # The one in the README, which people compare with.
+          grep -q "SHA-256 digest: c82c2395e784832efba0e434d574b3577dad80088c0c31079ca9bf341b26f011$" certs.txt || { echo "::error::This is not the usual key."; exit 1; }
           sha256sum "$apk" > "$apk.sha256"
+      - name: Confirm that it was built here
+        # GitHub offers this to public repositories.
+        if: ${{ !github.event.repository.private }}
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: hauspost-*.apk
       - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
           TRIAL: ${{ inputs.trial && '--prerelease' || '' }}
         run: |
+          dev/release-notes.sh "$VERSION" "$PWD/hauspost-$VERSION.apk" > notes.md || echo "Only for trying out." > notes.md
           gh release create "v$VERSION" "hauspost-$VERSION.apk" "hauspost-$VERSION.apk.sha256" \
-            --target "$GITHUB_SHA" --title "Hauspost $VERSION" --generate-notes $TRIAL
+            --target "$GITHUB_SHA" --title "Hauspost $VERSION" --notes-file notes.md $TRIAL

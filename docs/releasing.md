@@ -25,10 +25,14 @@ bash hauspost/android/create-signing-key.sh
 
 ## Every time
 
-In the repository's **Actions** tab, choose **Release**, then **Run workflow**, and enter
+Write what is new for the people who use the app into `CHANGELOG.md`, under a heading with the version.
+It becomes the release notes, and there is no release without it.
+
+Then, in the repository's **Actions** tab, choose **Release**, then **Run workflow**, and enter
 the version, such as `0.1.0`. Pushing a tag such as `v0.1.0` does the same.
 
-It runs all tests, builds and signs the app, and puts the APK on the **Releases** page.
+It runs all tests, builds and signs the app, and puts the APK on the **Releases** page, with its checksum
+and, once the repository is public, GitHub's confirmation of where it was built.
 Versions must go up: phones refuse an older one.
 
 ## Test builds
