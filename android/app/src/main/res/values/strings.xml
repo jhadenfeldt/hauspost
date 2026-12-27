@@ -73,6 +73,14 @@
     <string name="message">Message</string>
     <string name="remove_quote">Remove quote</string>
     <string name="sending_from">Sending from %1$s</string>
+    <string name="file_details">%1$s · %2$s</string>
+    <string name="file_all">Show all files</string>
+    <string name="file_loading">Downloading…</string>
+    <string name="file_failed">Could not be downloaded. Tap to try again.</string>
+    <string name="file_save">Save %1$s</string>
+    <string name="file_saved">Saved</string>
+    <string name="file_not_saved">Could not be saved</string>
+    <string name="file_no_app">No app on this phone opens this kind of file. You can save it.</string>
     <string name="action_failed">That did not work</string>
     <string name="mail_gone">This mail is no longer on the server</string>
     <string name="newest_only">Only the newest %1$d are shown</string>

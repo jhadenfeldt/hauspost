@@ -100,7 +100,25 @@ pub struct Envelope {
     /// How to get no more of this mail. Missing in what earlier versions stored.
     #[serde(default)]
     pub unsubscribe: Option<Unsubscribe>,
+    #[serde(default)]
+    pub attachments: Vec<Attachment>,
 }
+
+/// A file that came with a message.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Attachment {
+    /// Where the server keeps it. Only the backend knows what it means.
+    pub place: String,
+    /// As the sender wrote it, which can be anything, or nothing.
+    pub name: String,
+    /// Such as `application/pdf`.
+    pub kind: String,
+    /// In bytes, and only roughly for some servers.
+    pub size: u64,
+}
+
+/// No attachment is larger than this, once decoded.
+pub(crate) const MOST_ATTACHED: usize = 200_000_000;
 
 /// A message the user has sent.
 #[derive(Debug, Clone, PartialEq)]
@@ -193,6 +211,8 @@ pub trait Backend: Send + Sync {
     /// Every message of a conversation, including replies in other mailboxes. The ones that are
     /// `known` here help servers that cannot search for them.
     fn conversation(&self, account: &str, thread: &str, known: &[String]) -> Result<Vec<(Email, Body)>>;
+    /// The content of a file that came with this message.
+    fn attachment(&self, account: &str, email: &str, attachment: &Attachment) -> Result<Vec<u8>>;
     /// Messages that no longer exist are left out.
     fn emails(&self, account: &str, ids: &[String]) -> Result<Vec<Email>>;
     /// The newest messages, `limit` at most, that have all these words in their text, subject or addresses, and

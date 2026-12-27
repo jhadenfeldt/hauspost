@@ -1,8 +1,9 @@
 //! Which parts a message has, and what its text says.
 
 use super::wire::Item;
+use crate::backend::Attachment;
 use crate::text::Address;
-use mail_parser::{AddressList, MessageParser, preview_html, preview_text};
+use mail_parser::{AddressList, Encoding, MessageParser, preview_html, preview_text};
 
 const PREVIEW: usize = 256;
 
@@ -16,6 +17,9 @@ pub struct Part {
     charset: String,
     encoding: String,
     pub attached: bool,
+    pub name: String,
+    /// As it is sent, which is more than its content.
+    size: u64,
 }
 
 /// Reads a BODYSTRUCTURE.
@@ -44,19 +48,42 @@ fn walk(item: &Item, prefix: &str, parts: &mut Vec<Part>) {
 fn part(item: &Item, section: String) -> Part {
     let field = |i: usize| item.list().get(i).unwrap_or(&Item::Nil);
     let kind = format!("{}/{}", field(0).text(), field(1).text()).to_ascii_lowercase();
-    let disposition = field(match kind.as_str() {
+    let full = field(match kind.as_str() {
         "message/rfc822" => 11,
         k if k.starts_with("text/") => 9,
         _ => 8,
     });
-    let disposition = disposition.list().first().map(|d| d.text().to_ascii_lowercase()).unwrap_or_default();
+    let disposition = full.list().first().map(|d| d.text().to_ascii_lowercase()).unwrap_or_default();
     let attached = match disposition.as_str() {
         "attachment" => true,
-        // A picture that the text shows has an id. Some apps send every file as `inline`.
+        // A picture that the text shows has an id. Some programs call everything inline.
         _ => !kind.starts_with("text/") && *field(3) == Item::Nil,
     };
     let charset = field(2).get("CHARSET").map(Item::text).unwrap_or_default();
-    Part { section, kind, charset, encoding: field(5).text(), attached }
+    let name = name(full.list().get(1).unwrap_or(&Item::Nil), "filename").or_else(|| name(field(2), "name"));
+    let size = field(6).number().unwrap_or(0);
+    Part { section, kind, charset, encoding: field(5).text(), attached, name: name.unwrap_or_default(), size }
+}
+
+/// The name of a file. It can be encoded, and even split, in ways that the mail parser knows.
+fn name(parameters: &Item, key: &str) -> Option<String> {
+    let mut header = String::from("Content-Disposition: attachment");
+    let mut found = false;
+    for [name, value] in parameters.list().as_chunks().0 {
+        let (name, value) = (name.text().to_ascii_lowercase(), String::from_utf8_lossy(value.bytes()).replace(['\r', '\n'], " "));
+        let Some(rest) = name.strip_prefix(key).filter(|rest| rest.is_empty() || rest.starts_with('*')) else { continue };
+        found = true;
+        if rest.ends_with('*') {
+            header += &format!("; filename{rest}={}", value.replace([';', '"', ' '], ""));
+        } else {
+            header += &format!("; filename{rest}=\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""));
+        }
+    }
+    if !found {
+        return None;
+    }
+    let message = MessageParser::default().parse(format!("{header}\r\n\r\n").as_bytes())?.into_owned();
+    message.content_disposition()?.attribute("filename").map(Into::into).filter(|n: &String| !n.is_empty())
 }
 
 /// The part to take the preview from, and whether it is HTML.
@@ -68,6 +95,12 @@ pub fn preview_part(parts: &[Part]) -> Option<&Part> {
 impl Part {
     pub fn is_html(&self) -> bool {
         self.kind == "text/html"
+    }
+
+    pub fn attachment(&self) -> Attachment {
+        // Base64 takes four letters for three bytes, and a new line now and then.
+        let size = if self.encoding.eq_ignore_ascii_case("base64") { self.size * 73 / 100 } else { self.size };
+        Attachment { place: format!("{} {}", self.section, self.encoding), name: self.name.clone(), kind: self.kind.clone(), size }
     }
 
     /// Decodes this part, or the beginning of it.
@@ -91,6 +124,17 @@ impl Part {
         let text = if self.is_html() { preview_html(&text, PREVIEW) } else { preview_text(text.trim_start(), PREVIEW).into_owned() };
         text.split_whitespace().collect::<Vec<_>>().join(" ")
     }
+}
+
+/// Decodes a file that is encoded for mail.
+pub fn decode(encoding: &str, data: &[u8]) -> Vec<u8> {
+    match encoding.trim().to_ascii_lowercase().as_str() {
+        "base64" => Encoding::Base64,
+        "quoted-printable" => Encoding::QuotedPrintable,
+        _ => Encoding::None,
+    }
+    .decode(data)
+    .into_owned()
 }
 
 pub fn addresses(list: Option<AddressList>) -> Vec<Address> {
@@ -135,9 +179,27 @@ mod tests {
     }
 
     #[test]
+    fn finds_names_and_decodes_files() {
+        let named = |kind: &str, more: &str| {
+            let item = format!("(\"application\" \"pdf\" ({kind}) NIL NIL \"base64\" 1000 NIL {more} NIL)");
+            parts(&items(item.as_bytes())[0]).remove(0)
+        };
+        assert_eq!(named("\"NAME\" \"b.pdf\"", "(\"attachment\" (\"FILENAME\" \"a b;.pdf\"))").name, "a b;.pdf");
+        assert_eq!(named("\"name\" \"=?UTF-8?Q?Gr=C3=BC=C3=9Fe.pdf?=\"", "NIL").name, "Grüße.pdf");
+        assert_eq!(named("\"x\" \"y\"", "(\"attachment\" (\"filename*\" \"UTF-8''Gr%C3%BC%C3%9Fe%20an.pdf\"))").name, "Grüße an.pdf");
+        assert_eq!(named("\"x\" \"y\"", "(\"attachment\" (\"filename*0*\" \"UTF-8''Gr%C3%BC\" \"filename*1*\" \"%C3%9Fe.pdf\"))").name, "Grüße.pdf");
+        assert_eq!(named("\"x\" \"y\"", "NIL").name, "");
+        assert!(named("\"x\" \"y\"", "(\"inline\" (\"filename\" \"a.pdf\"))").attached);
+        assert_eq!(named("\"x\" \"y\"", "NIL").attachment().size, 730);
+        assert_eq!(decode("BASE64", b"AAEC\r\n/w0K\r\n"), [0, 1, 2, 255, 13, 10]);
+        assert_eq!(decode("quoted-printable", b"Gr=C3=BC=\r\n!"), "Grü!".as_bytes());
+        assert_eq!(decode("7bit", b"a\r\n\r\nb\r\n"), b"a\r\n\r\nb\r\n");
+    }
+
+    #[test]
     fn reads_the_beginning_of_a_part() {
         let part = |kind: &str, encoding: &str| Part {
-            section: "1".into(), kind: kind.into(), charset: "utf-8".into(), encoding: encoding.into(), attached: false,
+            section: "1".into(), kind: kind.into(), charset: "utf-8".into(), encoding: encoding.into(), attached: false, name: String::new(), size: 0,
         };
         // "Hallo Größe" and more, cut off in the middle.
         assert!(part("text/plain", "BASE64").read(b"SGFsbG8gR3LDtsOfZSB1b\r\nmQ").starts_with("Hallo Größe un"));

@@ -121,6 +121,7 @@ object Icons {
     val Bell = icon("M6 16.500v-6a6 6 0 0 1 12 0v6l1.500 1.500h-15zM10 20.500h4")
     val Person = icon("M12 4.500a3.750 3.750 0 1 0 .01 0zM4.500 20c.5-4 3.500-6 7.500-6s7 2 7.500 6")
     val Search = icon("M11 4.500a6.500 6.500 0 1 0 .01 0zM16 16l4.500 4.500")
+    val Save = icon("M12 4v11M7 10.500l5 5 5-5M5 20h14")
     val Clip = icon("M18 11l-6.5 6.5a3.5 3.5 0 0 1-5-5L13.500 5.500a2.300 2.300 0 0 1 3.300 3.300L10 15.500")
 
     private fun icon(path: String) = ImageVector.Builder(defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f)

@@ -318,6 +318,40 @@ class StalwartTest {
     }
 
     /** Set HAUSPOST_MODEL to a folder that has the model. See `core/src/priority`. */
+    @Test fun filesAreDownloadedAndSaved() {
+        assumeTrue(server.isNotEmpty())
+        deleteAllMail()
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        val box = org.json.JSONObject(jmap("""["Mailbox/query",{"accountId":"${account()}","filter":{"role":"inbox"}},"0"]""")).getJSONArray("methodResponses").getJSONArray(0).getJSONObject(1).getJSONArray("ids").getString(0)
+        jmap("""["Email/set",{"accountId":"${account()}","create":{"m":{"mailboxIds":{"$box":true},"subject":"Plan","from":[{"email":"nora@example.net"}],"bodyStructure":{"type":"multipart/mixed","subParts":[{"type":"text/plain","partId":"1"},{"type":"text/csv","partId":"2","name":"Plan.csv","disposition":"attachment"}]},"bodyValues":{"1":{"value":"Hier"},"2":{"value":"a;b"}}}}},"0"]""")
+        val mail = Mail.open(folder.root.resolve("mail.db").path, Memory())
+        val bob = mail.addAccount(signIn("bob@example.org", findServer("", server), "bob@example.org", "hauspost-bob-pw"), account(), "Work", 1u, true)
+        while (mail.sync(bob)) Unit
+        val model = MailViewModel(context, Dispatchers.IO) { mail }
+        val row = model.until("mail") { it.new.size == 1 }.new.single()
+        assertTrue(row.hasAttachment)
+        model.open(row)
+        val message = model.until("files") { it.open?.messages?.singleOrNull()?.attachments?.size == 1 }.open!!.messages.single()
+        val file = message.attachments.single()
+        assertEquals("Plan.csv" to "text/csv", file.name to file.kind)
+        model.openFile(message.id, 0, file)
+        val ready = model.until("downloaded") { it.open?.fileToOpen != null }.open!!.fileToOpen!!
+        assertEquals(listOf("Plan.csv", "a;b", "text/csv"), listOf(ready.file.name, ready.file.readText(), ready.kind))
+        model.fileOpened(worked = false)
+        model.until("no app for it") { (it.toast as? Toast.Note)?.text == R.string.file_no_app && it.open?.fileToOpen == null }
+        val copy = folder.root.resolve("copy.csv")
+        model.saveFile(message.id, 0, file, android.net.Uri.fromFile(copy))
+        model.until("saved") { (it.toast as? Toast.Note)?.text == R.string.file_saved }
+        assertEquals("a;b", copy.readText())
+
+        // One that cannot be had says so.
+        model.openFile(message.id, 7, file)
+        model.until("failed") { it.open?.files?.get(FileKey(message.id, 7)) == FileState.Failed }
+        model.removeAccount(bob)
+        model.until("removed") { it.accounts.isEmpty() }
+        assertTrue(!ready.file.exists())
+    }
+
     @Test fun whatMattersIsApart() {
         val files = System.getenv("HAUSPOST_MODEL").orEmpty()
         assumeTrue(server.isNotEmpty() && files.isNotEmpty())

@@ -336,6 +336,17 @@ impl Engine {
         self.searches.fetch_add(1, Ordering::Relaxed);
     }
 
+    /// Downloads a file that came with a message, by its place in the list.
+    pub fn attachment(&self, account: i64, thread: &str, email: &str, index: usize, backend: &dyn Backend) -> Result<Vec<u8>> {
+        let store = self.reader();
+        let messages = [store.conversation(account, thread, false)?, store.conversation(account, thread, true)?];
+        drop(store);
+        let message = messages.into_iter().flatten().find(|m| m.id == email);
+        let attachment = message.and_then(|m| m.body?.envelope.attachments.into_iter().nth(index));
+        let attachment = attachment.ok_or_else(|| Error::Protocol("this message is no longer there".into()))?;
+        backend.attachment(&self.remote_id(account)?, email, &attachment)
+    }
+
     fn exchange_lock(&self, account: i64) -> Arc<Mutex<()>> {
         lock(&self.syncing).entry(account).or_default().clone()
     }
@@ -937,6 +948,21 @@ impl Engine {
         }
         Ok(())
     }
+}
+
+/// A name for a file that is safe to use and to show, whatever the sender wrote.
+pub fn file_name(name: &str) -> String {
+    // Some characters are not seen, and can make a name look as if it ended in something else.
+    let odd = |c: char| c.is_control() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}');
+    let name: String = name.chars().filter(|c| !odd(*c)).map(|c| if "/\\:*?\"<>|".contains(c) { '_' } else { c }).collect();
+    let name = name.trim_matches(|c: char| c == '.' || c.is_whitespace());
+    let (stem, end) = name.rsplit_once('.').filter(|(_, end)| end.len() <= 10).map_or((name, String::new()), |(stem, end)| (stem, format!(".{end}")));
+    // File systems count bytes.
+    let mut stem = stem.to_string();
+    while stem.len() + end.len() > 120 {
+        stem.pop();
+    }
+    if stem.is_empty() { "file".to_string() + &end } else { stem + &end }
 }
 
 /// Quotes would mean something to some servers only.

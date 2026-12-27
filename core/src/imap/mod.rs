@@ -918,6 +918,34 @@ impl Backend for ImapBackend {
         })
     }
 
+    fn attachment(&self, _: &str, email: &str, attachment: &Attachment) -> Result<Vec<u8>> {
+        const PIECE: usize = 4_000_000;
+        let gone = || Error::Protocol("this message is no longer there".into());
+        let id = Id::parse(email).ok_or_else(gone)?;
+        let (place, encoding) = attachment.place.split_once(' ').unwrap_or((&attachment.place, ""));
+        if !place.chars().all(|c| c.is_ascii_digit() || c == '.') {
+            return Err(gone());
+        }
+        let mut data = Vec::new();
+        loop {
+            // One piece at a time, so that a sync can go on in between.
+            let piece = self.with(|s| {
+                if s.enter(&id.folder)? != id.validity {
+                    return Err(gone());
+                }
+                let got = s.fetch(&id.folder, &[id.uid], &format!("BODY.PEEK[{place}]<{}.{PIECE}>", data.len()))?;
+                Ok(section(got.get(&id.uid).ok_or_else(gone)?, place).unwrap_or_default().to_vec())
+            })?;
+            data.extend_from_slice(&piece);
+            if data.len() > MOST_ATTACHED {
+                return Err(Error::Protocol("this file is too large".into()));
+            }
+            if piece.len() < PIECE {
+                return Ok(mime::decode(encoding, &data));
+            }
+        }
+    }
+
     fn emails(&self, _: &str, ids: &[String]) -> Result<Vec<Email>> {
         self.with(|s| {
             let mut folders: BTreeMap<(String, u32), Vec<u32>> = BTreeMap::new();
@@ -1137,8 +1165,10 @@ impl Session {
                 let header = |name: &str| m.headers().all(name).next().map(|h| String::from_utf8_lossy(h.raw_value()).into_owned()).unwrap_or_default();
                 unsubscribe::find(&header("List-Unsubscribe"), &header("List-Unsubscribe-Post"))
             },
+            attachments: Vec::new(),
         });
-        Ok(Body { text: text(false), html: text(true), envelope: envelope.unwrap_or_default() })
+        let attachments = parts.iter().filter(|p| p.attached).map(Part::attachment).collect();
+        Ok(Body { text: text(false), html: text(true), envelope: Envelope { attachments, ..envelope.unwrap_or_default() } })
     }
 }
 

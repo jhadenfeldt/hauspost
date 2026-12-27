@@ -15,8 +15,8 @@ mod store;
 mod text;
 mod unsubscribe;
 
-pub use backend::{Backend, Body, Category, Change, Email, EmailUpdate, Envelope, Identity, Known, Listen, Mailbox, Outcome, Outgoing, Page, RemoteAccount, Role, Server, Written};
-pub use engine::{Engine, Undo};
+pub use backend::{Attachment, Backend, Body, Category, Change, Email, EmailUpdate, Envelope, Identity, Known, Listen, Mailbox, Outcome, Outgoing, Page, RemoteAccount, Role, Server, Written};
+pub use engine::{Engine, Undo, file_name};
 pub use imap::{ImapBackend, find_server, with_login};
 pub use jmap::{Credentials, JmapBackend, discover};
 pub use store::{Account, Draft, DraftState, Found, InboxRow, Message, NewMail, Notice, Section, Sender, Sorting};

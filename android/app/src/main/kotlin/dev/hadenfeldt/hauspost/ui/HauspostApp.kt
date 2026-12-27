@@ -61,6 +61,7 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.hadenfeldt.hauspost.Contacts
 import dev.hadenfeldt.hauspost.Delivery
+import dev.hadenfeldt.hauspost.Files
 import dev.hadenfeldt.hauspost.MailViewModel
 import dev.hadenfeldt.hauspost.Move
 import dev.hadenfeldt.hauspost.Notifier
@@ -111,6 +112,8 @@ fun HauspostApp(model: MailViewModel) {
                 }
                 open != null -> {
                     BackHandler(onBack = model::closeConversation)
+                    val context = LocalContext.current
+                    open.fileToOpen?.let { LaunchedEffect(it) { model.fileOpened(Files.open(context, it.file, it.kind)) } }
                     ConversationScreen(
                         open, state.accounts.first { it.id == open.account }, model::closeConversation,
                         onReply = model::reply.takeIf { state.senders.isNotEmpty() && !open.spam },
@@ -120,6 +123,7 @@ fun HauspostApp(model: MailViewModel) {
                         onDelete = { model.delete(open.account, open.thread) },
                         onSort = model::sortSender, state.categories,
                         onPriority = { model.choosePriority(open.account, open.thread, it) }, onUnsubscribe = model::unsubscribe,
+                        onFile = model::openFile, onSaveFile = model::saveFile,
                     )
                 }
                 search != null -> {

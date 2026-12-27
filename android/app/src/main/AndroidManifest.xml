@@ -40,7 +40,7 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Keeps a connection to the user's own mail server open, on which it reports new mail." />
         </service>
-        <!-- Hands the log to the app the user shares it with, and nothing else. -->
+        <!-- Hands the log, or a file that came with a mail, to the app the user opens it with, and nothing else. -->
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.log"

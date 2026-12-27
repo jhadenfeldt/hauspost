@@ -88,6 +88,10 @@ impl Backend for Fake {
         let body = |e: &Email| Body { text: Some(format!("Text of {}", e.id)), html: None, envelope: self.envelope.clone() };
         Ok(mail.iter().filter(|e| e.thread == thread).map(|e| (e.clone(), body(e))).collect())
     }
+    fn attachment(&self, _: &str, email: &str, attachment: &Attachment) -> Result<Vec<u8>> {
+        self.check()?;
+        Ok(format!("{} of {email}", attachment.place).into_bytes())
+    }
     fn emails(&self, _: &str, ids: &[String]) -> Result<Vec<Email>> {
         Ok(self.mail.lock().unwrap().iter().filter(|e| ids.contains(&e.id)).cloned().collect())
     }
@@ -402,7 +406,7 @@ fn a_reply_goes_to_the_right_people_from_the_right_address() {
         cc: vec![eve, bob, address("", "sender@example.org")],
         message_id: vec!["m1@x".into()],
         references: vec!["m0@x".into()],
-        unsubscribe: None,
+        unsubscribe: None, attachments: vec![],
     });
     let mut d = engine.reply(a, "t1", false, intro).unwrap();
     assert_eq!((d.to.as_str(), d.cc.as_str(), d.subject.as_str()), ("Sender 1 <sender@example.org>", "", "Re: Subject 1"));
@@ -1100,6 +1104,17 @@ fn search_finds_what_is_here_and_what_the_server_has() {
     assert!(engine.search("may", false, &none, &Default::default(), 100).unwrap()[0].seen);
     sync_all(&engine, a, &first);
     assert!(first.mail.lock().unwrap().iter().any(|e| e.thread == "t4" && e.seen));
+}
+
+#[test]
+fn files_have_safe_names() {
+    for (given, safe) in [
+        ("Rechnung März.pdf", "Rechnung März.pdf"), ("../../etc/passwd", "_.._etc_passwd"), ("", "file"), (".pdf", "pdf"), ("a\u{202e}fdp.exe", "afdp.exe"), ("a\nb\0.txt", "ab.txt"),
+    ] {
+        assert_eq!(file_name(given), safe);
+    }
+    let long = file_name(&format!("{}.pdf", "ü".repeat(300)));
+    assert!(long.len() <= 120 && long.ends_with("ü.pdf"));
 }
 
 /// Mail that is not in the inbox, with an answer by the user.

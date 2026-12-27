@@ -518,6 +518,15 @@ fn searches_every_folder() {
     assert_eq!(find("spare tin", false), ["one"]); // not what was deleted
     assert_eq!(find("", true), ["two"]);
     assert!(find("spare köln", false).is_empty());
+
+    // The file can be downloaded.
+    let thread = engine.search("two", false, &Default::default(), &Default::default(), 9).unwrap().remove(0).row.thread;
+    engine.load_conversation(a, &thread, &alice).unwrap();
+    let message = engine.conversation(a, &thread).unwrap().remove(0);
+    let files = message.body.unwrap().envelope.attachments;
+    assert_eq!(files.iter().map(|f| (f.name.as_str(), f.kind.as_str())).collect::<Vec<_>>(), [("a.pdf", "application/pdf")]);
+    assert_eq!(engine.attachment(a, &thread, &message.id, 0, &alice).unwrap(), b"x");
+    assert!(engine.attachment(a, &thread, &message.id, 1, &alice).is_err());
 }
 
 #[test]

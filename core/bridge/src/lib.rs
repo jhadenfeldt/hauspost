@@ -164,6 +164,19 @@ pub struct Message {
     pub unsubscribe: Option<Unsubscribe>,
     #[uniffi(default = false)]
     pub has_attachment: bool,
+    /// Empty until it has been downloaded.
+    #[uniffi(default = [])]
+    pub attachments: Vec<Attachment>,
+}
+
+#[derive(uniffi::Record)]
+pub struct Attachment {
+    /// Safe to use for a file.
+    pub name: String,
+    /// Such as `application/pdf`.
+    pub kind: String,
+    /// In bytes, and only roughly for some servers.
+    pub size: u64,
 }
 
 /// How many conversations of each account a search shows. The app has the same number, to say so.
@@ -765,6 +778,7 @@ impl Mail {
                 to_others,
                 possible_spam: m.possible_spam,
                 has_attachment: m.has_attachment,
+                attachments: body.envelope.attachments.iter().map(|a| Attachment { name: core::file_name(&a.name), kind: a.kind.clone(), size: a.size }).collect(),
                 subject: m.subject,
                 preview: m.preview,
                 received_at: m.received_at,
@@ -783,6 +797,15 @@ impl Mail {
     pub fn load_conversation(&self, account: i64, thread: String) -> Result<()> {
         let backend = self.backend(account)?;
         Ok(self.engine.load_conversation(account, &thread, &*backend)?)
+    }
+
+    /// Downloads a file that came with a message and writes it to `path`. Uses the network.
+    pub fn save_attachment(&self, account: i64, thread: String, message: String, index: u32, path: String) -> Result<()> {
+        let data = self.with_backend(account, |backend| self.engine.attachment(account, &thread, &message, index as usize, backend))?;
+        // So that a file that is there is always complete.
+        let part = format!("{path}.part");
+        let written = std::fs::write(&part, data).and_then(|()| std::fs::rename(&part, &path));
+        written.map_err(|e| MailError::Other { detail: e.to_string() })
     }
 
     pub fn mark_seen(&self, account: i64, thread: String, seen: bool) -> Result<()> {

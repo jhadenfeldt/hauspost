@@ -66,6 +66,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import uniffi.hauspost.Account
+import uniffi.hauspost.Attachment
 import uniffi.hauspost.Category
 import uniffi.hauspost.Draft
 import uniffi.hauspost.FoundAccount
@@ -485,8 +486,22 @@ class ScreensTest {
         assertEquals(listOf("cabin plan true", " false", "Tomás Rey"), did)
     }
 
-    @Test fun conversationWithAttachment() = show("conversation-attachment") {
-        ConversationScreen(conversation.copy(messages = conversation.messages.map { it.copy(hasAttachment = true) }), home, {}, {}, {}, {}, {}, {}, {})
+    private val withFiles = conversation.copy(messages = conversation.messages.map {
+        it.copy(hasAttachment = true, attachments = listOf(
+            Attachment("Floor plan, second pass, with the notes from Thursday.pdf", "application/pdf", 2_400_000u), Attachment("porch.jpg", "image/jpeg", 840_000u), Attachment("file", "", 300u),
+        ))
+    }, files = mapOf(FileKey("2", 1) to FileState.Loading, FileKey("2", 2) to FileState.Failed))
+
+    @Test fun conversationWithAttachment() = show("conversation-attachment") { ConversationScreen(withFiles, home, {}, {}, {}, {}, {}, {}, {}) }
+
+    @Test fun conversationWithAttachmentLight() = show("conversation-attachment-light", dark = false) { ConversationScreen(withFiles, home, {}, {}, {}, {}, {}, {}, {}) }
+
+    @Test fun filesOpen() {
+        val did = mutableListOf<String>()
+        compose.setContent { HauspostTheme { ConversationScreen(withFiles, home, {}, {}, {}, {}, {}, {}, {}, onFile = { message, index, file -> did += "$message $index ${file.name}" }) } }
+        compose.onNodeWithText("porch.jpg").performClick()
+        compose.onNodeWithContentDescription("Save porch.jpg").assertExists()
+        assertEquals(listOf("2 1 porch.jpg"), did)
     }
 
     @Test fun spam() = show("spam") { SpamScreen(inbox, listOf(prize) + seen, {}, {}) }

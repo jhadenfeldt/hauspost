@@ -2,6 +2,7 @@ package dev.hadenfeldt.hauspost
 
 import android.app.Application
 import android.content.Context
+import android.net.Uri
 import android.text.format.DateFormat
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -23,6 +24,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import uniffi.hauspost.Account
+import uniffi.hauspost.Attachment
 import uniffi.hauspost.Category
 import uniffi.hauspost.Draft
 import uniffi.hauspost.Found
@@ -39,6 +41,7 @@ import uniffi.hauspost.Sorting
 import uniffi.hauspost.Undo
 import uniffi.hauspost.findServer
 import uniffi.hauspost.signIn
+import java.io.File
 import java.util.Date
 
 data class UiState(
@@ -153,7 +156,18 @@ data class OpenConversation(
     val inInbox: Boolean = true,
     /** By message. */
     val unsubscribing: Map<String, Unsubscribing> = emptyMap(),
+    /** Files being downloaded, and those where that failed. */
+    val files: Map<FileKey, FileState> = emptyMap(),
+    /** Downloaded, and to be opened as soon as the app is on screen. */
+    val fileToOpen: FileToOpen? = null,
 )
+
+/** The message, and the place in its list of files. */
+data class FileKey(val message: String, val index: Int)
+
+enum class FileState { Loading, Failed }
+
+data class FileToOpen(val file: File, val kind: String)
 
 sealed interface Toast {
     data class Moved(val how: Move, val undo: Undo, val conversations: Int = 1) : Toast
@@ -301,6 +315,7 @@ class MailViewModel(
         viewModelScope.launch {
             lookForModel()
             reload()
+            withContext(io) { Files.forgetOld(app) }
         }
     }
 
@@ -954,6 +969,57 @@ class MailViewModel(
 
     fun closeConversation() = _state.update { it.copy(open = null) }
 
+    // ---- Files ----
+
+    /** Downloads a file unless it is here already, and returns it, or null when that failed. */
+    private suspend fun file(open: OpenConversation, message: String, index: Int, attachment: Attachment): File? {
+        val key = FileKey(message, index)
+        fun show(state: FileState?) = _state.update { now ->
+            val current = now.open?.takeIf { it.account == open.account && it.thread == open.thread } ?: return@update now
+            now.copy(open = current.copy(files = if (state == null) current.files - key else current.files + (key to state)))
+        }
+        val file = withContext(io) { Files.place(getApplication(), open.account, message, index, attachment.name) }
+        if (withContext(io) { file.exists() }) return file
+        show(FileState.Loading)
+        return try {
+            withContext(io) { Log.timed("download a file") { mail.saveAttachment(open.account, open.thread, message, index.toUInt(), file.path) } }
+            show(null)
+            file
+        } catch (_: MailException) {
+            show(FileState.Failed)
+            null
+        }
+    }
+
+    fun openFile(message: String, index: Int, attachment: Attachment) {
+        val open = _state.value.open ?: return
+        if (open.files[FileKey(message, index)] == FileState.Loading) return
+        viewModelScope.launch {
+            val file = file(open, message, index, attachment) ?: return@launch
+            // Not when the user has moved on to something else.
+            _state.update { now ->
+                val current = now.open?.takeIf { it.account == open.account && it.thread == open.thread } ?: return@update now
+                now.copy(open = current.copy(fileToOpen = FileToOpen(file, Files.kind(attachment))))
+            }
+        }
+    }
+
+    fun fileOpened(worked: Boolean) = _state.update {
+        it.copy(open = it.open?.copy(fileToOpen = null), toast = if (worked) it.toast else Toast.Note(R.string.file_no_app))
+    }
+
+    fun saveFile(message: String, index: Int, attachment: Attachment, to: Uri) {
+        val open = _state.value.open ?: return
+        viewModelScope.launch {
+            val file = file(open, message, index, attachment)
+            val saved = withContext(io) {
+                if (file == null) Files.discard(getApplication(), to)
+                file != null && Files.save(getApplication(), file, to)
+            }
+            _state.update { it.copy(toast = Toast.Note(if (saved) R.string.file_saved else R.string.file_not_saved)) }
+        }
+    }
+
     // ---- Writing ----
 
     fun showDrafts(show: Boolean) = _state.update { it.copy(showDrafts = show) }
@@ -1080,6 +1146,7 @@ class MailViewModel(
         editAccount(null)
         act(null) {
             mail.removeAccount(id)
+            Files.forgetAll(getApplication())
             _state.update { it.copy(problems = it.problems - id) }
             arrangeDelivery()
         }

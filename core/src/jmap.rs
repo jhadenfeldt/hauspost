@@ -142,6 +142,9 @@ fn probe(agent: &ureq::Agent, base: &str) -> Result<Option<Url>> {
 pub struct JmapBackend {
     agent: ureq::Agent,
     api: Url,
+    /// Where files are, with places to fill in.
+    download: String,
+    session: Url,
     /// Where the server reports changes. `None` when it does not.
     events: Option<Url>,
     authorization: String,
@@ -202,6 +205,8 @@ impl JmapBackend {
             max_get: limit("maxObjectsInGet", 200),
             agent,
             api,
+            download: text(&body["downloadUrl"]),
+            session: session.clone(),
             events,
             authorization,
             accounts,
@@ -491,11 +496,11 @@ impl Backend for JmapBackend {
 
     fn conversation(&self, account: &str, thread: &str, _: &[String]) -> Result<Vec<(Email, Body)>> {
         let properties: Vec<_> =
-            EMAIL_PROPERTIES.iter().chain(&["textBody", "htmlBody", "bodyValues", "replyTo", "to", "cc", "messageId", "references", UNSUBSCRIBE_POST]).collect();
+            EMAIL_PROPERTIES.iter().chain(&["textBody", "htmlBody", "bodyValues", "replyTo", "to", "cc", "messageId", "references", "attachments", UNSUBSCRIBE_POST]).collect();
         let answers = self.call(&[
             ("Thread/get", json!({ "accountId": account, "ids": [thread] })),
             ("Email/get", json!({
-                "accountId": account, "properties": properties, "bodyProperties": ["partId", "type"],
+                "accountId": account, "properties": properties, "bodyProperties": ["partId", "type", "blobId", "name", "size", "disposition", "cid"],
                 "fetchTextBodyValues": true, "fetchHTMLBodyValues": true, "maxBodyValueBytes": 1_000_000,
                 "#ids": { "resultOf": "0", "name": "Thread/get", "path": "/list/*/emailIds" },
             })),
@@ -515,11 +520,34 @@ impl Backend for JmapBackend {
                     message_id: strings(&e["messageId"]).collect(),
                     references: strings(&e["references"]).collect(),
                     unsubscribe: unsubscribe::find(e[LIST_UNSUBSCRIBE].as_str().unwrap_or_default(), e[UNSUBSCRIBE_POST].as_str().unwrap_or_default()),
+                    attachments: e["attachments"].as_array().into_iter().flatten()
+                        // A picture that the text shows has an id.
+                        .filter(|a| a["disposition"] == "attachment" || a["cid"].is_null())
+                        .map(|a| Attachment { place: text(&a["blobId"]), name: text(&a["name"]), kind: text(&a["type"]), size: a["size"].as_u64().unwrap_or(0) })
+                        .filter(|a| !a.place.is_empty())
+                        .collect(),
                 },
             };
             Ok((parse_email(e)?, body))
         })
         .collect()
+    }
+
+    fn attachment(&self, account: &str, _: &str, attachment: &Attachment) -> Result<Vec<u8>> {
+        let fill = |value: &str| url::form_urlencoded::byte_serialize(value.as_bytes()).collect::<String>().replace('+', "%20");
+        let address = self.download.replace("{accountId}", &fill(account)).replace("{blobId}", &fill(&attachment.place));
+        let address = address.replace("{type}", "application%2Foctet-stream").replace("{name}", "file");
+        let url = self.session.join(&address).map_err(protocol)?;
+        require_secure(&url)?;
+        let start = Instant::now();
+        let request = self.agent.get(url.as_str()).header("Authorization", &self.authorization);
+        let request = request.config().timeout_global(Some(Duration::from_secs(900))).build();
+        let answer = request.call().map_err(offline).and_then(|mut response| {
+            check(response.status().as_u16())?;
+            response.body_mut().with_config().limit(MOST_ATTACHED as u64).read_to_vec().map_err(offline)
+        });
+        note!("jmap: download a file: {} ({} ms)", went(&answer), start.elapsed().as_millis());
+        answer
     }
 
     fn emails(&self, account: &str, ids: &[String]) -> Result<Vec<Email>> {

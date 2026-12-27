@@ -1,5 +1,13 @@
 package dev.hadenfeldt.hauspost.ui
 
+import uniffi.hauspost.Attachment
+import dev.hadenfeldt.hauspost.Files
+import dev.hadenfeldt.hauspost.FileState
+import dev.hadenfeldt.hauspost.FileKey
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.compose.rememberLauncherForActivityResult
+import android.text.format.Formatter
+import android.net.Uri
 import androidx.compose.ui.draw.alpha
 import androidx.compose.runtime.key
 import androidx.compose.runtime.LaunchedEffect
@@ -81,6 +89,9 @@ fun ConversationScreen(
     categories: List<Category> = listOf(Category.UPDATES, Category.PROMOTIONS),
     /** Puts it in Priority, or in Other. */
     onPriority: (Boolean) -> Unit = {},
+    /** Opens a file that came with this message, the one at this place in its list. */
+    onFile: (message: String, index: Int, Attachment) -> Unit = { _, _, _ -> },
+    onSaveFile: (message: String, index: Int, Attachment, to: Uri) -> Unit = { _, _, _, _ -> },
     /** Asks the sender of a message to send no more. */
     onUnsubscribe: (message: String) -> Unit = {},
 ) {
@@ -116,6 +127,7 @@ fun ConversationScreen(
                 if (last && !open.loading) LaunchedEffect(Unit) { expanded = true }
                 if (last || expanded) MessageView(message, account, open.loading, open.spam) {
                     message.unsubscribe?.let { UnsubscribeLine(it, knownName(message.sender, message.address, false), open.unsubscribing[message.id]) { onUnsubscribe(message.id) } }
+                    if (message.attachments.isNotEmpty()) FileList(message, open.files, onFile, onSaveFile)
                 } else Collapsed(message, account, open.spam) { expanded = true }
             } }
         }
@@ -298,6 +310,42 @@ internal fun MessageView(message: Message, account: Account, loading: Boolean, s
             Text(withLinks(text.orEmpty().replace("\r", "").trim(), palette.accent), fontSize = 16.sp, lineHeight = 25.sp)
         }
     }
+}
+
+/** The files of a message, above its text, where they are not missed in a long one. */
+@Composable
+private fun FileList(
+    message: Message, states: Map<FileKey, FileState>,
+    onOpen: (String, Int, Attachment) -> Unit, onSave: (String, Int, Attachment, Uri) -> Unit,
+) = Column(Modifier.padding(bottom = 14.dp), Arrangement.spacedBy(6.dp)) {
+    val palette = LocalPalette.current
+    var all by rememberSaveable(message.id) { mutableStateOf(message.attachments.size <= 4) }
+    message.attachments.take(if (all) message.attachments.size else 3).forEachIndexed { index, file ->
+        val state = states[FileKey(message.id, index)]
+        val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(Files.kind(file))) { to -> if (to != null) onSave(message.id, index, file, to) }
+        Row(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(palette.button).clickable(onClickLabel = stringResource(R.string.open), role = Role.Button) { onOpen(message.id, index, file) }
+                .heightIn(min = 56.dp).padding(start = 14.dp),
+            Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
+        ) {
+            Glyph(Icons.Clip, null, Modifier.size(18.dp), palette.faint)
+            Column(Modifier.weight(1f).padding(vertical = 8.dp).semantics { liveRegion = LiveRegionMode.Polite }) {
+                // The end says what kind of file it is, so it always shows.
+                Text(file.name, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+                val size = Formatter.formatShortFileSize(LocalContext.current, file.size.toLong())
+                Text(
+                    when (state) {
+                        FileState.Loading -> stringResource(R.string.file_loading)
+                        FileState.Failed -> stringResource(R.string.file_failed)
+                        null -> file.name.substringAfterLast('.', "").uppercase().let { if (it.isEmpty()) size else stringResource(R.string.file_details, it, size) }
+                    },
+                    color = if (state == FileState.Failed) palette.danger else palette.faint, fontSize = 13.sp,
+                )
+            }
+            IconButton(Icons.Save, stringResource(R.string.file_save, file.name)) { runCatching { save.launch(file.name) } }
+        }
+    }
+    if (!all) LineButton(R.string.file_all) { all = true }
 }
 
 private val DESIGNED = Regex("<(table|img|style)\\b|background", RegexOption.IGNORE_CASE)

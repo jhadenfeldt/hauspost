@@ -467,4 +467,13 @@ fn searches_mail_that_is_not_on_the_phone() {
     }
     assert_eq!(find("", true), ["two"]);
     assert!(find("spare köln", false).is_empty());
+
+    // The file can be downloaded.
+    let thread = engine.search("two", false, &Default::default(), &Default::default(), 9).unwrap().remove(0).row.thread;
+    engine.load_conversation(b, &thread, &bob).unwrap();
+    let message = engine.conversation(b, &thread).unwrap().remove(0);
+    let files = message.body.unwrap().envelope.attachments;
+    assert_eq!(files.iter().map(|f| (f.name.as_str(), f.kind.as_str())).collect::<Vec<_>>(), [("a.pdf", "application/pdf")]);
+    assert_eq!(engine.attachment(b, &thread, &message.id, 0, &bob).unwrap(), b"x");
+    assert!(engine.attachment(b, &thread, &message.id, 1, &bob).is_err());
 }
