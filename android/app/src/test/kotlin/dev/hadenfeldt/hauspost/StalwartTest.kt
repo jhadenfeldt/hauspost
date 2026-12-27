@@ -323,7 +323,7 @@ class StalwartTest {
 
         // Marks only this page as read. The open conversation can be moved too.
         model.markAllSeen()
-        model.until("read") { it.halves == Halves(1, 0) && it.seen.size == 1 }
+        model.until("read") { it.halves == Halves(1, 0) && it.pageSeen.size == 1 && it.seen.isEmpty() }
         model.open(row)
         model.until("open") { it.open?.priority == false && it.peek == null }
         model.choosePriority(row.account, row.thread, true, tell = false)

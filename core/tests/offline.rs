@@ -1000,3 +1000,44 @@ fn lists_and_counts_agree() {
     assert_eq!((all[0].messages, all.iter().filter(|r| r.flagged).count()), (3, 1));
     assert_eq!(seen(3, 5), all[3..8]);
 }
+
+#[test]
+fn what_was_read_is_sorted_too() {
+    let engine = Engine::in_memory().unwrap();
+    let a = add(&engine, "a");
+    let read = |n, subject| Email { seen: true, ..about(n, subject) };
+    let news = Email { seen: true, ..in_group(6, "bot@x.org", Category::Updates) };
+    let answered = Email { thread: "t3".into(), ..read(5, "Party") }; // the newest message counts
+    let old = Email { received_at: -40 * 86400, ..read(9, "Please, long ago") };
+    let mail = vec![about(1, "Please call"), read(2, "Please pay"), read(3, "Please come"), read(4, "Notes"), answered, news, old];
+    sync_all(&engine, a, &Fake::with(mail));
+    let (_, model) = words();
+    let show = |account| [Section::Priority, Section::SeenPriority, Section::SeenOther].map(|s| threads(&engine, account, s).join(" "));
+    assert!(engine.sort_by_priority(&model, 1).unwrap());
+    assert_eq!(show(None), ["t1", "", "t6 t3 t4 t2 t9"]); // what is new comes first
+    while engine.sort_by_priority(&model, 9).unwrap() {}
+    assert_eq!(show(None), ["t1", "t2", "t6 t3 t4 t9"]);
+    assert_eq!(threads(&engine, None, Section::Seen), ["t6", "t3", "t4", "t2", "t9"]);
+    // Reading a mail leaves it on its page, and moving it works there too.
+    engine.mark_seen(a, "t1", true).unwrap();
+    engine.choose_priority(a, "t4", Some(true)).unwrap();
+    engine.choose_priority(a, "t2", Some(false)).unwrap();
+    assert_eq!(show(Some(a)), ["", "t4 t1", "t6 t3 t2 t9"]);
+    engine.set_priority(a, false).unwrap();
+    assert_eq!(show(None), ["", "t3 t4 t2 t1 t9", "t6"]);
+}
+
+#[test]
+fn pages_of_a_large_archive_open_quickly() {
+    let engine = Engine::in_memory().unwrap();
+    let a = add(&engine, "a");
+    let mail = (1..=20_000).map(|n| Email { seen: true, received_at: n * 600, ..about(n, if n % 20 == 0 { "Please" } else { "Notes" }) });
+    sync_all(&engine, a, &Fake { page_size: Some(2000), ..Fake::with(mail.collect()) });
+    let (_, model) = words();
+    while engine.sort_by_priority(&model, 50).unwrap() {}
+    let start = std::time::Instant::now();
+    assert_eq!(engine.inbox(None, Section::SeenPriority, 0, 100).unwrap().len(), 10);
+    assert_eq!(engine.inbox(None, Section::SeenOther, 0, 100).unwrap().len(), 100);
+    println!("both pages: {:?}", start.elapsed());
+    assert!(start.elapsed() < Duration::from_secs(1), "{:?}", start.elapsed());
+}

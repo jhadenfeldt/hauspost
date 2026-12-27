@@ -195,7 +195,7 @@ impl Engine {
         Ok(!self.learned.load(Ordering::Relaxed) || !self.reader().unread_by_model(1)?.is_empty())
     }
 
-    /// Lets the model read up to `limit` new messages, and judges all that is unread by what the user chose.
+    /// Lets the model read up to `limit` messages, and judges all recent mail by what the user chose.
     /// Returns true while there is more to read.
     pub fn sort_by_priority(&self, model: &Priority, limit: u32) -> Result<bool> {
         let start = Instant::now();

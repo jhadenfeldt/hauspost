@@ -271,7 +271,7 @@ class ScreensTest {
         assertEquals(listOf(Category.PRIMARY, null), chosen)
     }
 
-    private val halves = sorted.copy(halves = Halves(3, 6), priority = PriorityState(1, 1), group = null)
+    private val halves = sorted.copy(halves = Halves(3, 6), seen = seen.take(2), seenRest = seen.drop(2), priority = PriorityState(1, 1), group = null)
 
     @Test fun priorityDark() = show("priority-dark") { Inbox(halves) }
 

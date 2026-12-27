@@ -22,7 +22,7 @@ from the phone's contacts, which stay on the phone. It has no attachments yet. T
 
 ## Priority and Other
 
-Turn it on in **Settings > Inbox**. The inbox then has two pages for new mail: Priority, for what matters
+Turn it on in **Settings > Inbox**. The inbox then has two pages: Priority, for what matters
 to you, and Other. A small language model on the phone decides, so no mail leaves it. It is
 [multilingual-e5-small](https://huggingface.co/intfloat/multilingual-e5-small) (MIT licence), in a
 [smaller form](https://huggingface.co/Xenova/multilingual-e5-small), and is downloaded once.
@@ -30,8 +30,9 @@ to you, and Other. A small language model on the phone decides, so no mail leave
 - Press and hold a mail to look at it without marking it as read, and to move it to the other page.
   Similar mail follows. What you move counts most in its own account, and only a little in the others.
 - An account can be left out on its page. All its mail is then in Priority.
-- Mail in Updates and Promotions stays there.
-- Of the unread mail in each account, the newest 200 messages of the last 30 days are sorted. Older mail is in Other.
+- New mail in Updates and Promotions stays there. Once read, it is in Other.
+- In each account, the newest 200 unread and the newest 200 read messages of the last 30 days are sorted to
+  begin with, and then whatever arrives. Older mail is in Other.
 - For learning, the app keeps numbers that stand for a mail, not its text. Turning Priority off deletes them.
 
 ## Unsubscribing

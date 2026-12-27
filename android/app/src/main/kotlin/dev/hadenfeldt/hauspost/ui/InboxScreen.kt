@@ -130,13 +130,13 @@ fun InboxScreen(
                     }
                     if (state.page.isEmpty()) {
                         // The switch above already says that a page has nothing new. Only an empty screen needs words.
-                        if (state.halves == null || state.seen.isEmpty() && state.groups.isEmpty()) item("nothing") {
+                        if (state.halves == null || state.pageSeen.isEmpty() && state.groups.isEmpty()) item("nothing") {
                             Row(Modifier.heightIn(min = 52.dp).padding(horizontal = 16.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
                                 Glyph(Icons.Check, null, tint = palette.faint)
                                 val nothing = when {
-                                    state.halves != null -> if (state.halves.run { priority + other } == 0) R.string.empty_inbox else R.string.nothing_new
+                                    state.halves != null -> if (state.halves.run { priority + other } == 0 && state.seen.isEmpty() && state.seenRest.isEmpty()) R.string.empty_inbox else R.string.nothing_new
                                     state.groups.isNotEmpty() -> R.string.nothing_new_in_primary
-                                    state.seen.isEmpty() -> R.string.empty_inbox
+                                    state.pageSeen.isEmpty() -> R.string.empty_inbox
                                     else -> R.string.nothing_new
                                 }
                                 Text(stringResource(nothing), color = palette.faint)
@@ -154,15 +154,15 @@ fun InboxScreen(
                         }
                     }
                     if (state.groups.isNotEmpty()) item("groups") { Groups(state.groups, onGroup) }
-                    if (state.seen.isNotEmpty()) {
+                    if (state.pageSeen.isNotEmpty()) {
                         item("seen") { Section(stringResource(R.string.section_seen)) }
-                        items(state.seen, key = { "s${it.account} ${it.thread}" }) { row ->
+                        items(state.pageSeen, key = { "s${it.account} ${it.thread}" }) { row ->
                             val account = accounts[row.account] ?: return@items
                             Swipeable(state.swipes, seen = true, onSwipe = { onSwipe(row, it, true) }, Modifier.animateItem()) {
                                 SeenRow(row, account, onPeek = { onPeek(row, true) }) { onOpen(row) }
                             }
                         }
-                        item("more") { LaunchedEffect(state.seen.size) { onMore() } }
+                        item("more") { LaunchedEffect(state.pageSeen.size) { onMore() } }
                     }
                 }
             }

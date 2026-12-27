@@ -64,7 +64,7 @@ PRAGMA user_version = 1;
 ";
 
 /// Steps from each released version to the next. Never change one that has been released.
-const MIGRATIONS: [&str; 6] = ["
+const MIGRATIONS: [&str; 7] = ["
 ALTER TABLE email ADD COLUMN possible_spam INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE body ADD COLUMN envelope TEXT; -- null for messages downloaded before this version
 CREATE TABLE identity (
@@ -144,11 +144,14 @@ PRAGMA user_version = 6;
 CREATE INDEX email_unseen ON email (account, thread, received_at) WHERE seen = 0;
 CREATE INDEX email_time ON email (account, received_at DESC, id);
 PRAGMA user_version = 7;
+", "
+CREATE INDEX meaning_matters ON meaning (account, email) WHERE priority = 1;
+PRAGMA user_version = 8;
 "];
 
 /// How many choices to learn from.
 const MOST_CHOICES: u32 = 300;
-/// How much of the unread mail of each account the model reads: the newest messages, and none
+/// How much of the unread mail of each account the model reads, and of the rest: the newest messages, and none
 /// that is much older than the newest. An inbox can have thousands, and reading takes power.
 const MOST_READ: u32 = 200;
 const READ_DAYS: i64 = 30;
@@ -185,6 +188,9 @@ pub enum Section {
     Promotions,
     /// Whatever has been read, of every group.
     Seen,
+    /// The part of `Seen` that matters, and the rest of it, with everything outside Primary.
+    SeenPriority,
+    SeenOther,
 }
 
 /// One conversation in the inbox, described by its newest message.
@@ -397,7 +403,7 @@ impl Store {
         let mut q = self.0.prepare_cached(&format!(
             "SELECT coalesce({}, 0) FROM email WHERE account = ? AND thread = ? AND {IN_INBOX} AND {} = 0
                  AND (SELECT priority FROM account WHERE id = email.account) LIMIT 1",
-            thread_priority("email"), thread_category()
+            thread_priority("email"), thread_category("email")
         ))?;
         Ok(q.query_row(params![account, thread], |r| r.get(0)).optional()?)
     }
@@ -431,32 +437,34 @@ impl Store {
         Ok(tx.commit()?)
     }
 
-    /// Unread mail the model should read next, newest first: account, id and text. Of a conversation, only the newest message.
+    /// Mail the model should read next, unread mail first and the newest first: account, id and text. Of a conversation, only the newest message.
     pub fn unread_by_model(&self, limit: u32) -> Result<Vec<(i64, String, String)>> {
         let mut newest = self.0.prepare_cached(&format!(
             "SELECT email.id, thread, received_at, EXISTS (SELECT 1 FROM meaning x WHERE x.account = email.account AND x.email = email.id)
-             FROM email WHERE account = ?1 AND seen = 0 AND {IN_INBOX}
+             FROM email WHERE account = ?1 AND seen = ?2 AND {IN_INBOX}
                  AND received_at >= (SELECT max(received_at) FROM email WHERE account = ?1) - {READ_DAYS} * 86400
              ORDER BY received_at DESC, id LIMIT {MOST_READ}"
         ))?;
-        let mut waiting: Vec<(i64, i64, String)> = Vec::new();
+        let mut waiting: Vec<(bool, i64, i64, String)> = Vec::new();
         for account in self.accounts()?.into_iter().filter(|a| a.priority) {
             let mut threads = HashSet::new();
-            let rows = newest.query_map([account.id], |r| Ok((r.get(0)?, r.get::<_, String>(1)?, r.get(2)?, r.get(3)?)))?;
-            for row in rows {
-                let (id, thread, received_at, read): (String, _, i64, bool) = row?;
-                if threads.insert(thread) && !read {
-                    waiting.push((received_at, account.id, id));
+            for seen in [false, true] {
+                let rows = newest.query_map(params![account.id, seen], |r| Ok((r.get(0)?, r.get::<_, String>(1)?, r.get(2)?, r.get(3)?)))?;
+                for row in rows {
+                    let (id, thread, received_at, read): (String, _, i64, bool) = row?;
+                    if threads.insert(thread) && !read {
+                        waiting.push((!seen, received_at, account.id, id));
+                    }
                 }
             }
         }
         waiting.sort_by(|a, b| b.cmp(a));
         let mut text = self.0.prepare_cached(&format!(
             "SELECT CASE WHEN from_name = '' THEN from_address ELSE from_name END, subject, preview FROM email WHERE account = ? AND id = ? AND {} = 0",
-            thread_category()
+            thread_category("email")
         ))?;
         let mut found = Vec::new();
-        for (_, account, id) in waiting {
+        for (_, _, account, id) in waiting {
             if found.len() == limit as usize {
                 break;
             }
@@ -491,9 +499,9 @@ impl Store {
         for (id, numbers) in choices {
             tx.execute("UPDATE priority_choice SET numbers = ? WHERE id = ?", params![to_blob(numbers), id])?;
         }
-        // Read long ago, so it will hardly be new again. If it is, the model reads it again.
+        // Of what was read long ago, only the verdict is kept.
         tx.execute(
-            &format!("DELETE FROM meaning WHERE EXISTS (SELECT 1 FROM email e WHERE e.account = meaning.account AND e.id = meaning.email AND e.seen
+            &format!("UPDATE meaning SET numbers = x'' WHERE numbers <> x'' AND EXISTS (SELECT 1 FROM email e WHERE e.account = meaning.account AND e.id = meaning.email AND e.seen
                  AND e.received_at < (SELECT max(received_at) FROM email WHERE account = meaning.account) - {READ_DAYS} * 86400)"),
             [],
         )?;
@@ -506,10 +514,10 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Unread mail the model has read.
+    /// Mail the model has read, except for old mail.
     pub fn understood(&self) -> Result<Vec<Understood>> {
         let mut q = self.0.prepare_cached(&format!(
-            "SELECT m.account, m.email, m.priority, {}, m.numbers FROM meaning m JOIN email e ON e.account = m.account AND e.id = m.email WHERE e.seen = 0", known("e"),
+            "SELECT m.account, m.email, m.priority, {}, m.numbers FROM meaning m JOIN email e ON e.account = m.account AND e.id = m.email WHERE m.numbers <> x''", known("e"),
         ))?;
         let rows = q.query_map([], |r| {
             Ok(Understood { account: r.get(0)?, email: r.get(1)?, priority: r.get(2)?, known: r.get(3)?, meaning: from_blob(&r.get::<_, Vec<u8>>(4)?) })
@@ -562,7 +570,7 @@ impl Store {
                  AND (SELECT sorting FROM account WHERE id = ?1) AND EXISTS (SELECT 1 FROM shown_category WHERE shown_as > 0)
                  AND NOT EXISTS (SELECT 1 FROM identity i WHERE i.account = ?1 AND i.email = from_address COLLATE NOCASE)
              ORDER BY received_at DESC, id LIMIT 1",
-            thread_category()
+            thread_category("email")
         ))?;
         let row = |r: &Row| {
             Ok(Sorting { category: category(r.get(0)?), sender: r.get(1)?, rule: r.get::<_, Option<i64>>(2)?.map(category) })
@@ -703,7 +711,7 @@ impl Store {
             let mut q = tx.prepare_cached(&format!(
                 "SELECT account, thread, from_name, from_address, subject, preview, received_at, possible_spam, fresh,
                      {}, {} FROM email WHERE fresh > 0 AND seen = 0 AND {IN_INBOX} ORDER BY received_at DESC, id",
-                thread_category(), thread_priority("email")
+                thread_category("email"), thread_priority("email")
             ))?;
             let rows = q.query_map([], |r| {
                 Ok(Notice {
@@ -894,8 +902,14 @@ impl Store {
     /// While older mail is still loading, the unified inbox stops at the point every
     /// account has reached. Otherwise gaps would fill in above mail already on screen.
     pub fn inbox(&self, accounts: &[i64], section: Section, offset: u32, limit: u32) -> Result<Vec<InboxRow>> {
-        if section == Section::Seen {
-            return self.seen(accounts, offset as usize, limit as usize);
+        let half = match section {
+            Section::Seen => Some(None),
+            Section::SeenPriority => Some(Some(true)),
+            Section::SeenOther => Some(Some(false)),
+            _ => None,
+        };
+        if let Some(half) = half {
+            return self.seen(accounts, half, offset as usize, limit as usize);
         }
         let new = self.new_mail(accounts)?.into_iter().filter(|n| n.is_in(section));
         Ok(new.skip(offset as usize).take(limit as usize).map(|n| n.row).collect())
@@ -939,26 +953,40 @@ impl Store {
     }
 
     /// Goes from the newest message back, and stops as soon as it has enough.
-    fn seen(&self, accounts: &[i64], offset: usize, limit: usize) -> Result<Vec<InboxRow>> {
-        let mut q = self.0.prepare_cached(&format!("{SHOWN} SELECT id, cut FROM shown"))?;
-        let shown: Vec<(i64, i64)> = q.query_map(params![json(&accounts), true], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+    fn seen(&self, accounts: &[i64], half: Option<bool>, offset: usize, limit: usize) -> Result<Vec<InboxRow>> {
+        let mut q = self.0.prepare_cached(&format!("{SHOWN} SELECT id, cut, (SELECT priority FROM account a WHERE a.id = shown.id) FROM shown"))?;
+        let shown = q.query_map(params![json(&accounts), true], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        let shown: Vec<(i64, i64, bool)> = shown.collect::<rusqlite::Result<_>>()?;
         let of_thread = |what: &str| format!(
-            "(SELECT {what} FROM email t INDEXED BY email_thread WHERE t.account = e.account AND t.thread = e.thread AND t.received_at >= ?2 AND {})",
+            "(SELECT {what} FROM email t INDEXED BY email_thread WHERE t.account = h.account AND t.thread = h.thread AND t.received_at >= ?2 AND {})",
             in_inbox("t")
         );
-        let sql = format!(
-            "SELECT e.account, e.thread, e.from_name, e.from_address, e.subject, e.preview, e.received_at, {}, {}, {}, {}, e.id
-             FROM email e INDEXED BY email_time WHERE e.account = ?1 AND e.received_at >= ?2 AND e.seen = 1 AND {} AND NOT EXISTS (
-                 SELECT 1 FROM email n INDEXED BY email_thread WHERE n.account = e.account AND n.thread = e.thread AND n.received_at >= ?2
-                 AND (n.seen = 0 OR n.received_at > e.received_at OR n.received_at = e.received_at AND n.id < e.id) AND {})
-             ORDER BY e.received_at DESC, e.id LIMIT ?3",
-            of_thread("max(t.flagged)"), of_thread("max(t.has_attachment)"), of_thread("count(*)"), of_thread("max(t.possible_spam)"), in_inbox("e"), in_inbox("n")
+        let columns = format!(
+            "h.account, h.thread, h.from_name, h.from_address, h.subject, h.preview, h.received_at, {}, {}, {}, {}, h.id",
+            of_thread("max(t.flagged)"), of_thread("max(t.has_attachment)"), of_thread("count(*)"), of_thread("max(t.possible_spam)")
         );
-        let mut q = self.0.prepare_cached(&sql)?;
+        let is_head = format!(
+            "h.received_at >= ?2 AND h.seen = 1 AND {} AND NOT EXISTS (
+                 SELECT 1 FROM email n INDEXED BY email_thread WHERE n.account = h.account AND n.thread = h.thread AND n.received_at >= ?2
+                 AND (n.seen = 0 OR n.received_at > h.received_at OR n.received_at = h.received_at AND n.id < h.id) AND {})
+             AND (?4 IS NULL OR (CASE WHEN {} = 0 THEN coalesce({}, 0) ELSE 0 END) = ?4)
+             ORDER BY h.received_at DESC, h.id LIMIT ?3",
+            in_inbox("h"), in_inbox("n"), thread_category("h"), thread_priority("h")
+        );
+        let all = format!("SELECT {columns} FROM email h INDEXED BY email_time WHERE h.account = ?1 AND {is_head}");
+        // Little may matter among much, so this does not go through all of it.
+        let few = format!(
+            "WITH wanted AS MATERIALIZED (
+                 SELECT w.thread FROM meaning x INDEXED BY meaning_matters CROSS JOIN email w ON w.account = x.account AND w.id = x.email
+                 WHERE x.account = ?1 AND x.priority = 1
+                 UNION SELECT thread FROM priority_choice WHERE account = ?1 AND priority = 1)
+             SELECT {columns} FROM wanted CROSS JOIN email h INDEXED BY email_thread ON h.account = ?1 AND h.thread = wanted.thread WHERE {is_head}"
+        );
         let enough = offset.saturating_add(limit).min(i64::MAX as usize) as i64;
         let mut found: Vec<(InboxRow, String)> = Vec::new();
-        for (account, cut) in shown {
-            let rows = q.query_map(params![account, cut, enough], |r| Ok((inbox_row(r)?, r.get(11)?)))?;
+        for (account, cut, sorted) in shown {
+            let mut q = self.0.prepare_cached(if half == Some(true) && sorted { &few } else { &all })?;
+            let rows = q.query_map(params![account, cut, enough, half], |r| Ok((inbox_row(r)?, r.get(11)?)))?;
             found.extend(rows.collect::<rusqlite::Result<Vec<_>>>()?);
         }
         found.sort_by(|(a, x), (b, y)| b.received_at.cmp(&a.received_at).then(a.account.cmp(&b.account)).then_with(|| x.cmp(y)));
@@ -1121,7 +1149,7 @@ impl NewMail {
             Section::Other => self.category == Category::Primary && !self.priority,
             Section::Updates => self.category == Category::Updates,
             Section::Promotions => self.category == Category::Promotions,
-            Section::Seen => false,
+            Section::Seen | Section::SeenPriority | Section::SeenOther => false,
         }
     }
 }
@@ -1158,13 +1186,15 @@ const CATEGORY: &str = "CASE WHEN (SELECT sorting FROM account WHERE id = e.acco
         OR EXISTS (SELECT 1 FROM written_in w WHERE w.account = e.account AND w.thread = e.thread) THEN 0 END,
     e.category, 0)) ELSE 0 END";
 
-/// The group of the conversation of `email`: that of its most important message in the inbox.
-fn thread_category() -> String {
+/// The group of a conversation: that of its most important message in the inbox. `t` is a row with its
+/// account and thread. The order of the tables is fixed, because the database would otherwise go through
+/// all mail of the account each time.
+fn thread_category(t: &str) -> String {
     format!("(
-    SELECT min({CATEGORY}) FROM email e
-    JOIN email_mailbox em ON em.account = e.account AND em.email = e.id
-    JOIN mailbox m ON m.account = em.account AND m.id = em.mailbox AND m.role = 'inbox'
-    WHERE e.account = email.account AND e.thread = email.thread)")
+    SELECT min({CATEGORY}) FROM email e INDEXED BY email_thread
+    CROSS JOIN email_mailbox em ON em.account = e.account AND em.email = e.id
+    CROSS JOIN mailbox m ON m.account = em.account AND m.id = em.mailbox AND m.role = 'inbox'
+    WHERE e.account = {t}.account AND e.thread = {t}.thread)")
 }
 
 fn category(stored: i64) -> Category {

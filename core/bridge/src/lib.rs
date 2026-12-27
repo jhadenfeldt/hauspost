@@ -625,6 +625,12 @@ impl Mail {
         Ok(self.engine.inbox(accounts, section, offset, limit)?.into_iter().map(Into::into).collect())
     }
 
+    /// What has been read in Priority, or everything else that has been read.
+    pub fn seen_by(&self, accounts: Vec<i64>, priority: bool, limit: u32) -> Result<Vec<InboxRow>> {
+        let section = if priority { core::Section::SeenPriority } else { core::Section::SeenOther };
+        Ok(self.engine.inbox(accounts, section, 0, limit)?.into_iter().map(Into::into).collect())
+    }
+
     /// How much is stored, to understand how long things take.
     pub fn sizes(&self) -> Result<String> {
         Ok(self.engine.sizes()?)

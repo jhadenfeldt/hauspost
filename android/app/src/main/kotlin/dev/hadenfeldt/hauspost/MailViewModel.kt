@@ -63,7 +63,9 @@ data class UiState(
     /** The group whose list is open, and what is new in it. */
     val group: Category? = null,
     val grouped: List<InboxRow> = emptyList(),
+    /** What has been read, or only what matters in it when there are two halves. */
     val seen: List<InboxRow> = emptyList(),
+    val seenRest: List<InboxRow> = emptyList(),
     val refreshing: Boolean = false,
     val problems: Map<Long, MailException> = emptyMap(),
     val open: OpenConversation? = null,
@@ -97,6 +99,7 @@ data class UiState(
 ) {
     /** What is new on the page on screen. */
     val page get() = if (halves != null && other) rest else new
+    val pageSeen get() = if (halves != null && other) seenRest else seen
 }
 
 data class Halves(val priority: Int, val other: Int)
@@ -291,7 +294,8 @@ class MailViewModel(
                 halves = if (sorted) Halves(new.count.toInt(), new.otherCount.toInt()) else null,
                 groups = mapOf(Category.UPDATES to new.updates.toInt(), Category.PROMOTIONS to new.promotions.toInt()).filterValues { it > 0 },
                 grouped = new.group,
-                seen = Log.timed("inbox: seen") { mail.inbox(shown, true, 0u, limit.toUInt()) },
+                seen = Log.timed("inbox: seen") { if (sorted) mail.seenBy(shown, true, limit.toUInt()) else mail.inbox(shown, true, 0u, limit.toUInt()) },
+                seenRest = if (sorted) Log.timed("inbox: seen in Other") { mail.seenBy(shown, false, limit.toUInt()) } else emptyList(),
                 senders = mail.senders(),
                 drafts = Log.timed("inbox: drafts") { mail.drafts() },
                 spam = if (_state.value.spam != null) mail.spam() else null,
@@ -322,6 +326,7 @@ class MailViewModel(
                 groups = if (now.tabs == tabs) inbox.groups else now.groups,
                 grouped = if (now.tabs == tabs && now.group == group) inbox.grouped else now.grouped,
                 seen = if (now.tabs == tabs) inbox.seen else now.seen,
+                seenRest = if (now.tabs == tabs) inbox.seenRest else now.seenRest,
                 open = if (current != null && conversation != null) current.copy(messages = conversation.messages, sorting = conversation.sorting, priority = conversation.priority) else now.open,
             )
         }
@@ -569,7 +574,7 @@ class MailViewModel(
     }
 
     fun loadMoreSeen() {
-        if (_state.value.seen.size < seenLimit) return
+        if (_state.value.pageSeen.size < seenLimit) return
         seenLimit += PAGE
         viewModelScope.launch { reload() }
     }
