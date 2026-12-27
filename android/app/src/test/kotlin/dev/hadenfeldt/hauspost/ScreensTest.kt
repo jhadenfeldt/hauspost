@@ -449,6 +449,10 @@ class ScreensTest {
         compose.onNodeWithText("Continue").performClick()
         compose.waitForIdle()
         compose.onNode(isDialog()).captureRoboImage("build/screens/when-time.png")
+        compose.onNodeWithContentDescription("Type the time").performClick()
+        compose.waitForIdle()
+        compose.onNode(isDialog()).captureRoboImage("build/screens/when-time-typed.png")
+        compose.onNodeWithContentDescription("Choose on a clock").performClick()
         compose.onNodeWithText("OK").performClick()
         assertEquals(later(1), chosen.last())
     }
@@ -460,6 +464,21 @@ class ScreensTest {
         compose.onNodeWithText("Pick a day and time").performClick()
         compose.waitForIdle()
         compose.onNode(isDialog()).captureRoboImage("build/screens/when-day-light.png")
+        compose.onNodeWithText("Continue").performClick()
+        compose.waitForIdle()
+        compose.onNode(isDialog()).captureRoboImage("build/screens/when-time-light.png")
+    }
+
+    @Test
+    @Config(qualifiers = "w844dp-h390dp-land-xhdpi")
+    fun choosingATimeOnItsSide() {
+        compose.setContent { HauspostTheme(true) { WhenDialog(R.string.send_later, {}, now = monday) {} } }
+        compose.onNodeWithText("Pick a day and time").performClick()
+        compose.onNodeWithText("Continue").performClick()
+        compose.waitForIdle()
+        compose.onNode(isDialog()).captureRoboImage("build/screens/when-time-side.png")
+        compose.onNodeWithText("OK").assertExists()
+        compose.onNodeWithContentDescription("Type the time").assertDoesNotExist()
     }
 
     @Test fun timesFitTheHour() {

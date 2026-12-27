@@ -1,5 +1,10 @@
 # What's new
 
+## 0.16.1
+
+**Choose a time on a clock.** When you pick your own time for Snooze or Send later, you now get a clock face. Tap the keyboard
+to type the time instead.
+
 ## 0.16.0
 
 **Snooze.** Put a mail off until later today, tomorrow, Monday, or any day and time. It leaves the inbox and comes back on

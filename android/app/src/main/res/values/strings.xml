@@ -31,6 +31,8 @@
     <string name="monday_morning">Monday morning</string>
     <string name="pick_time">Pick a day and time</string>
     <string name="ok">OK</string>
+    <string name="time_type">Type the time</string>
+    <string name="time_clock">Choose on a clock</string>
     <string name="time_passed">This time has passed.</string>
     <string name="snooze">Snooze</string>
     <string name="snooze_until">Snooze until</string>

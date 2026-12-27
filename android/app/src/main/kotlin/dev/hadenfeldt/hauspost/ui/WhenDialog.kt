@@ -19,6 +19,10 @@ import androidx.compose.material3.SelectableDates
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TimeInput
+import androidx.compose.material3.TimeInputDefaults
+import androidx.compose.material3.TimePicker
+import androidx.compose.material3.TimePickerDefaults
+import androidx.compose.material3.TimePickerLayoutType
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
@@ -29,6 +33,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -117,6 +122,9 @@ private fun PickTime(onClose: () -> Unit, onPick: (Long) -> Unit) {
     )
     val time = rememberTimePickerState(8, 0, DateFormat.is24HourFormat(LocalContext.current))
     var choosingTime by rememberSaveable { mutableStateOf(false) }
+    var typing by rememberSaveable { mutableStateOf(false) }
+    // On its side, a phone has no room for the clock.
+    val fits = LocalConfiguration.current.screenHeightDp >= 560
     val day = days.selectedDateMillis?.let { Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate() }
     if (day == null || !choosingTime) return DatePickerDialog(
         onDismissRequest = onClose,
@@ -128,10 +136,17 @@ private fun PickTime(onClose: () -> Unit, onPick: (Long) -> Unit) {
     val passed = at <= System.currentTimeMillis()
     AlertDialog(
         onDismissRequest = onClose,
-        title = { Text(dueTime(LocalContext.current, at).replaceFirstChar { it.uppercase() }) },
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(dueTime(LocalContext.current, at).replaceFirstChar { it.uppercase() }, Modifier.weight(1f))
+                if (fits) IconButton(if (typing) Icons.Clock else Icons.Keyboard, stringResource(if (typing) R.string.time_clock else R.string.time_type)) { typing = !typing }
+            }
+        },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                TimeInput(time)
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
+                val behind = LocalPalette.current.background
+                val colors = TimePickerDefaults.colors(clockDialColor = behind, timeSelectorContainerColor = behind, periodSelectorContainerColor = behind)
+                if (typing || !fits) TimeInput(time, colors = TimeInputDefaults.colors(periodSelectorContainerColor = behind)) else TimePicker(time, colors = colors, layoutType = TimePickerLayoutType.Vertical)
                 if (passed) Text(stringResource(R.string.time_passed))
             }
         },
