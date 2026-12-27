@@ -46,6 +46,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.unit.Dp
+import dev.hadenfeldt.hauspost.OpenFolders
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
@@ -296,6 +301,8 @@ private fun Notifications(state: UiState, model: MailViewModel) {
 private fun Home(state: UiState, model: MailViewModel, places: Places) {
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    var unfolded by remember { mutableStateOf(OpenFolders.read(context)) }
     BackHandler(drawer.isOpen) { scope.launch { drawer.close() } }
     ModalNavigationDrawer(
         drawerState = drawer,
@@ -309,6 +316,8 @@ private fun Home(state: UiState, model: MailViewModel, places: Places) {
                 onFolder = { scope.launch { drawer.close() }; model.showFolder(it) },
                 onSettings = { scope.launch { drawer.close() }; model.showSettings(true) },
                 onAdd = { scope.launch { drawer.close() }; model.startAdding() },
+                unfolded = unfolded,
+                onUnfold = { unfolded = if (it in unfolded) unfolded - it else unfolded + it; OpenFolders.save(context, unfolded) },
             )
         },
     ) {
@@ -328,6 +337,8 @@ private fun Home(state: UiState, model: MailViewModel, places: Places) {
 fun Drawer(
     newCount: Int, draftCount: Int, accounts: List<Account>, folders: List<OwnFolder>,
     onInbox: () -> Unit, onDrafts: () -> Unit, onFolder: (Folder) -> Unit, onSettings: () -> Unit, onAdd: () -> Unit,
+    /** See [OpenFolders]. */
+    unfolded: Set<String> = emptySet(), onUnfold: (String) -> Unit = {},
 ) {
     val palette = LocalPalette.current
     Column(
@@ -351,15 +362,29 @@ fun Drawer(
                     Text(it.title(folders), Modifier.weight(1f))
                 }
             }
-            accounts.forEach { account ->
-                val own = folders.filter { it.account == account.id }
-                if (own.isNotEmpty()) {
-                    HorizontalDivider(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), color = palette.line)
+            val withFolders = accounts.filter { account -> folders.any { it.account == account.id } }
+            if (withFolders.isNotEmpty()) HorizontalDivider(Modifier.padding(horizontal = 10.dp, vertical = 6.dp), color = palette.line)
+            withFolders.forEach { account ->
+                val key = OpenFolders.key(account.id)
+                val open = key in unfolded
+                val state = stringResource(if (open) R.string.unfolded else R.string.folded)
+                DrawerRow(Modifier.clickable(role = Role.Button) { onUnfold(key) }.semantics { heading(); stateDescription = state }, end = 16.dp) {
                     // With one account there is nothing to tell apart.
-                    if (accounts.size > 1) Text(account.name, Modifier.padding(start = 10.dp, top = 8.dp, bottom = 4.dp).semantics { heading() }, palette.faint, fontSize = 13.sp)
+                    val title = if (accounts.size > 1) account.name else stringResource(R.string.folders)
+                    Text(title, Modifier.weight(1f), palette.faint, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Glyph(Icons.Down, null, Modifier.size(16.dp).rotate(if (open) 180f else 0f), palette.faint)
                 }
-                own.forEach {
-                    DrawerRow(Modifier.clickable { onFolder(it.folder) }) { FolderName(it) }
+                if (open) OpenFolders.visible(folders.filter { it.account == account.id }, unfolded).forEach { (folder, hasMore) ->
+                    val inside = OpenFolders.key(folder)
+                    DrawerRow(Modifier.clickable { onFolder(folder.folder) }, end = if (hasMore) 0.dp else 10.dp) {
+                        FolderName(folder)
+                        if (hasMore) {
+                            val isOpen = inside in unfolded
+                            Box(Modifier.size(48.dp).clip(RoundedCornerShape(8.dp)).clickable(role = Role.Button) { onUnfold(inside) }, Alignment.Center) {
+                                Glyph(Icons.Down, stringResource(if (isOpen) R.string.fold else R.string.unfold, folder.name), Modifier.size(16.dp).rotate(if (isOpen) 180f else 0f), palette.faint)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -375,9 +400,9 @@ fun Drawer(
 }
 
 @Composable
-private fun DrawerRow(modifier: Modifier = Modifier, content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) =
+private fun DrawerRow(modifier: Modifier = Modifier, end: Dp = 10.dp, content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) =
     Row(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).then(modifier).heightIn(min = 48.dp).padding(horizontal = 10.dp),
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).then(modifier).heightIn(min = 48.dp).padding(start = 10.dp, end = end),
         horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically, content = content,
     )
 

@@ -124,6 +124,11 @@
     <string name="sent">Sent</string>
     <string name="trash">Trash</string>
     <string name="to_whom">To %1$s</string>
+    <string name="folders">Folders</string>
+    <string name="folded">Collapsed</string>
+    <string name="unfolded">Expanded</string>
+    <string name="unfold">Show folders in %1$s</string>
+    <string name="fold">Hide folders in %1$s</string>
     <string name="folder_empty">Nothing in this folder</string>
     <string name="folder_failed">Not all mail could be loaded.</string>
     <string name="move_to">Move to…</string>

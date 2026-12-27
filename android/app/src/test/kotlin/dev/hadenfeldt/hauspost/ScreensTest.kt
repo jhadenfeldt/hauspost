@@ -414,6 +414,30 @@ class ScreensTest {
 
     @Test fun drawer() = show("drawer") { Drawer(3, 2, inbox.accounts, folders, {}, {}, {}, {}, {}) }
 
+    @Test fun drawerUnfolded() = show("drawer-unfolded") { Drawer(3, 2, inbox.accounts, folders, {}, {}, {}, {}, {}, setOf("1", "1/b")) }
+
+    @Test fun drawerUnfolds() {
+        var open by mutableStateOf(emptySet<String>())
+        val shown = mutableListOf<Folder>()
+        compose.setContent { HauspostTheme { Drawer(3, 2, listOf(home), folders, {}, {}, { shown += it }, {}, {}, open, { open = if (it in open) open - it else open + it }) } }
+        compose.onNodeWithText("Travel").assertDoesNotExist()
+        compose.onNodeWithText("Folders").performClick()
+        compose.onNodeWithText("Norway").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Show folders in Travel").performClick()
+        compose.onNodeWithText("Cabin").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Show folders in Norway").performClick()
+        compose.onNodeWithText("Cabin").assertExists()
+        compose.onNodeWithContentDescription("Hide folders in Travel").performClick()
+        compose.onNodeWithText("Cabin").assertDoesNotExist()
+        compose.onNodeWithText("Travel").performClick()
+        assertEquals(listOf<Folder>(Folder.Own(1, "b")), shown)
+
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        assertEquals(emptySet<String>(), OpenFolders.read(context))
+        OpenFolders.save(context, open)
+        assertEquals(setOf("1", "1/c"), OpenFolders.read(context))
+    }
+
     @Test fun add1() = show("add-1") {
         AddAccountScreen(AddAccount(address = "sam@garden.example", server = "", error = MailException.ServerNotFound()), true, {}, {}, {}, {})
     }
