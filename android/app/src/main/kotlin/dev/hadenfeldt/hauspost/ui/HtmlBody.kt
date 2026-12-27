@@ -34,6 +34,13 @@ import kotlinx.coroutines.delay
 
 private val REMOTE = Regex("(src|background)\\s*=\\s*[\"']?https?:|url\\(\\s*[\"']?https?:", RegexOption.IGNORE_CASE)
 
+/** The sender's idea of the screen, which would keep a wide mail from being fitted to this one. */
+private val VIEWPORT = Regex("<meta[^>]*viewport[^>]*>", RegexOption.IGNORE_CASE)
+
+/** Much mail is made 600 pixels wide. This lets it wrap at a readable size. What cannot wrap makes the page zoom out, see [mailView]. */
+private const val FIT = "img{max-width:100%;height:auto}table,div,section,p,h1,h2,h3{max-width:100%;min-width:0!important}" +
+    "td,th{min-width:0!important}div{box-sizing:border-box}pre{white-space:pre-wrap}"
+
 /**
  * The page shown for a message. The policy comes first, so it covers everything the sender wrote:
  * no scripts, forms, frames or fonts, and pictures only when the user asked for them.
@@ -43,8 +50,8 @@ fun htmlPage(html: String, images: Boolean, dark: Boolean): String {
     // Turns the page dark, then turns pictures back.
     val style = if (dark) "html{filter:invert(.89) hue-rotate(180deg);background:#fff}img{filter:invert(1) hue-rotate(180deg)}" else ""
     return """<!DOCTYPE html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src $sources; form-action 'none'">""" +
-        """<meta name="viewport" content="width=device-width"><style>body{margin:12px;font:16px/1.5 sans-serif;overflow-wrap:anywhere}img{max-width:100%;height:auto}$style</style>""" +
-        html
+        """<meta name="viewport" content="width=device-width"><style>body{margin:12px;font:16px/1.5 sans-serif;overflow-wrap:anywhere}$FIT$style</style>""" +
+        html.replace(VIEWPORT, "")
 }
 
 /** Designed mail keeps its own colors on a white panel. A button darkens it. */
@@ -83,6 +90,9 @@ private fun mailView(context: android.content.Context, onDrawn: () -> Unit) = We
     layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
     setBackgroundColor(Color.WHITE)
     settings.javaScriptEnabled = false
+    // Zooms out until all of the page fits.
+    settings.useWideViewPort = true
+    settings.loadWithOverviewMode = true
     settings.blockNetworkLoads = true
     settings.allowFileAccess = false
     settings.allowContentAccess = false

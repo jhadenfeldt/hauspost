@@ -670,6 +670,13 @@ class ScreensTest {
         assertEquals(listOf("Archive Nora Lindqvist false", "Read Petra Vance false", "Read Dad true", "open Ines Okafor"), did)
     }
 
+    /** Otherwise the sender could stop a wide mail from being fitted to the screen. */
+    @Test fun onlyOurViewportCounts() {
+        val page = dev.hadenfeldt.hauspost.ui.htmlPage("<META content='width=600, initial-scale=1' name='viewport'><table width=600>", images = false, dark = false)
+        assertEquals(1, Regex("viewport").findAll(page).count())
+        assertTrue(page.contains("content=\"width=device-width\"") && page.endsWith("<table width=600>"))
+    }
+
     @Test fun designedMailIsLockedDown() {
         val page = dev.hadenfeldt.hauspost.ui.htmlPage("<img src='https://t.example/x.gif'>", images = false, dark = false)
         assertTrue(page.indexOf("img-src data:;") in 0..<page.indexOf("t.example"))
