@@ -32,6 +32,8 @@ fn jmap_using(user: &str, using: &[&str], calls: Value) -> Value {
     answer["methodResponses"].clone()
 }
 
+const RETURNED: &str = "Failed to deliver message";
+
 struct Person { user: &'static str, remote: String, inbox: String }
 
 impl Person {
@@ -86,8 +88,13 @@ fn sync_all(engine: &Engine, account: i64, server: &JmapBackend) {
     while engine.sync(account, server).unwrap() {}
 }
 
+/// What arrived, except returned mail. What another test sent to nowhere can come back during this one.
+fn inbox(engine: &Engine, account: Option<i64>, section: Section) -> Vec<InboxRow> {
+    engine.inbox(account, section, 0, 1000).unwrap().into_iter().filter(|r| r.subject != RETURNED).collect()
+}
+
 fn subjects(engine: &Engine, account: Option<i64>, section: Section) -> Vec<String> {
-    engine.inbox(account, section, 0, 1000).unwrap().into_iter().map(|r| r.subject).collect()
+    inbox(engine, account, section).into_iter().map(|r| r.subject).collect()
 }
 
 #[test]
@@ -116,7 +123,7 @@ fn unified_inbox_across_two_logins_and_a_shared_mailbox() {
         sync_all(&engine, id, server);
     }
     assert_eq!(subjects(&engine, None, Section::New), ["three", "two", "one"]);
-    let row = &engine.inbox(Some(a), Section::New, 0, 1).unwrap()[0];
+    let row = &inbox(&engine, Some(a), Section::New)[0];
     assert_eq!((row.from_name.as_str(), row.preview.as_str()), ("Nora", "The spare set is in the blue tin."));
     assert_eq!(row.received_at, 1767261660);
     engine.load_conversation(a, &row.thread, &alice).unwrap();
@@ -128,7 +135,7 @@ fn unified_inbox_across_two_logins_and_a_shared_mailbox() {
     sync_all(&engine, a, &alice);
     assert_eq!(subjects(&engine, None, Section::New), ["four", "three", "two", "one"]);
     let thread = |s: &str| {
-        engine.inbox(Some(a), Section::New, 0, 9).unwrap().into_iter().find(|r| r.subject == s).unwrap().thread
+        inbox(&engine, Some(a), Section::New).into_iter().find(|r| r.subject == s).unwrap().thread
     };
     let (one, four) = (thread("one"), thread("four"));
     engine.mark_seen(a, &one, true).unwrap();
@@ -148,7 +155,7 @@ fn unified_inbox_across_two_logins_and_a_shared_mailbox() {
     assert_eq!(subjects(&phone, None, Section::New), ["four"]);
 
     // The same in the shared mailbox.
-    let three = engine.inbox(Some(t), Section::New, 0, 1).unwrap()[0].thread.clone();
+    let three = inbox(&engine, Some(t), Section::New)[0].thread.clone();
     engine.delete(t, &three).unwrap();
     sync_all(&engine, t, &alice);
     assert_eq!(subjects(&engine, None, Section::New), ["four", "two"]);
@@ -197,7 +204,7 @@ fn wait_for_mail(engine: &Engine, account: i64, server: &JmapBackend, count: usi
     let start = Instant::now();
     loop {
         sync_all(engine, account, server);
-        let rows = engine.inbox(Some(account), Section::New, 0, 9).unwrap();
+        let rows = inbox(engine, Some(account), Section::New);
         if rows.len() >= count || start.elapsed() > Duration::from_secs(20) {
             assert_eq!(rows.len(), count);
             return rows;
@@ -332,16 +339,16 @@ fn spam_is_recognized_and_reported() {
     let b = engine.add_account(&SERVER, "bob@example.org", &account).unwrap();
     sync_all(&engine, b, &bob);
     engine.load_spam(b, &bob).unwrap();
-    let inbox = || {
-        let mut rows: Vec<_> = engine.inbox(None, Section::New, 0, 9).unwrap().into_iter().map(|r| (r.subject, r.possible_spam)).collect();
+    let listed = || {
+        let mut rows: Vec<_> = inbox(&engine, None, Section::New).into_iter().map(|r| (r.subject, r.possible_spam)).collect();
         rows.sort();
         rows
     };
-    assert_eq!(inbox(), [("doubtful".into(), true), ("fine".into(), false), ("forged".into(), true)]);
+    assert_eq!(listed(), [("doubtful".into(), true), ("fine".into(), false), ("forged".into(), true)]);
     assert_eq!(engine.spam(None).unwrap()[0].subject, "caught");
 
     let thread = |s: &str| {
-        let rows = engine.inbox(None, Section::New, 0, 9).unwrap().into_iter().chain(engine.spam(None).unwrap());
+        let rows = inbox(&engine, None, Section::New).into_iter().chain(engine.spam(None).unwrap());
         rows.into_iter().find(|r| r.subject == s).unwrap().thread
     };
     engine.mark_spam(b, &thread("forged")).unwrap();
@@ -355,7 +362,7 @@ fn spam_is_recognized_and_reported() {
     let p = phone.add_account(&SERVER, "bob@example.org", &account).unwrap();
     sync_all(&phone, p, &bob);
     phone.load_spam(p, &bob).unwrap();
-    let mut rows: Vec<_> = phone.inbox(None, Section::New, 0, 9).unwrap().into_iter().map(|r| (r.subject, r.possible_spam)).collect();
+    let mut rows: Vec<_> = inbox(&phone, None, Section::New).into_iter().map(|r| (r.subject, r.possible_spam)).collect();
     rows.sort();
     assert_eq!(rows, [("caught".into(), false), ("doubtful".into(), false), ("fine".into(), false)]);
     assert_eq!(phone.spam(None).unwrap().into_iter().map(|r| r.subject).collect::<Vec<_>>(), ["forged"]);
@@ -395,7 +402,7 @@ fn mail_is_sorted_by_its_headers_and_by_sent_mail() {
 
     // How to get no more of it comes with the text.
     let way = |section, subject: &str| {
-        let row = engine.inbox(None, section, 0, 99).unwrap().into_iter().find(|r| r.subject == subject).unwrap();
+        let row = inbox(&engine, None, section).into_iter().find(|r| r.subject == subject).unwrap();
         engine.load_conversation(b, &row.thread, &bob).unwrap();
         engine.conversation(b, &row.thread).unwrap()[0].body.clone().unwrap().envelope.unsubscribe
     };
@@ -467,8 +474,7 @@ fn searches_mail_that_is_not_on_the_phone() {
         let ids = engine.search_server(b, words, attached, 50, &bob).unwrap();
         println!("server: {:?}", start.elapsed());
         let found = engine.search(words, attached, &std::collections::HashMap::from([(b, ids)]), &Default::default(), 50).unwrap();
-        // What another test sent to nowhere can come back during this one.
-        found.into_iter().map(|f| f.row.subject).filter(|s| s != "Failed to deliver message").collect::<Vec<_>>()
+        found.into_iter().map(|f| f.row.subject).filter(|s| s != RETURNED).collect::<Vec<_>>()
     };
     let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while find("schlüssel köln", false) != ["two"] || find("spare tin", false) != ["one"] {
