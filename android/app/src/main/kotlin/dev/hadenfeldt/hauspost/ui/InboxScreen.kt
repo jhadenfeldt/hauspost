@@ -122,7 +122,7 @@ fun InboxScreen(
                     if (state.halves != null && state.priority.sorting) item("sorting") {
                         Text(stringResource(R.string.sorting_mail), Modifier.padding(horizontal = 16.dp, vertical = 8.dp), palette.faint, fontSize = 13.sp)
                     }
-                    if (state.new.isEmpty()) {
+                    if (state.page.isEmpty()) {
                         // The switch above already says that a page has nothing new. Only an empty screen needs words.
                         if (state.halves == null || state.seen.isEmpty() && state.groups.isEmpty()) item("nothing") {
                             Row(Modifier.heightIn(min = 52.dp).padding(horizontal = 16.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
@@ -140,7 +140,7 @@ fun InboxScreen(
                         item("new") {
                             Section(stringResource(R.string.section_new)) { SmallButton(R.string.mark_all_read, onAllSeen) }
                         }
-                        items(state.new, key = { "n${it.account} ${it.thread}" }) { row ->
+                        items(state.page, key = { "n${it.account} ${it.thread}" }) { row ->
                             val account = accounts[row.account] ?: return@items
                             Swipeable(state.swipes, seen = false, onSwipe = { onSwipe(row, it, false) }, Modifier.animateItem()) {
                                 NewRow(row, account, showAccount = state.tabs.size != 1 && accounts.size > 1, { onPeek(row, false) }) { onOpen(row) }

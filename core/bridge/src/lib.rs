@@ -455,6 +455,20 @@ fn connect(server: &url::Url, username: &str, password: &str) -> Result<Arc<dyn 
     Ok(Arc::new(core::JmapBackend::connect(server, &login)?))
 }
 
+/// What is new, in the lists it belongs to.
+#[derive(Default, uniffi::Record)]
+pub struct NewMail {
+    /// Primary, or only what matters in it.
+    pub rows: Vec<InboxRow>,
+    pub count: u32,
+    /// The rest of Primary.
+    pub other: Vec<InboxRow>,
+    pub other_count: u32,
+    pub updates: u32,
+    pub promotions: u32,
+    pub group: Vec<InboxRow>,
+}
+
 fn half(priority: bool) -> core::Section {
     if priority { core::Section::Priority } else { core::Section::Other }
 }
@@ -586,17 +600,41 @@ impl Mail {
     }
 
     /// Conversations of these accounts, or of the unified inbox when there are none. New ones are
-    /// those in Primary; for the other groups there is `new_in`.
+    /// those in Primary; for the other groups there is `new_mail`.
     pub fn inbox(&self, accounts: Vec<i64>, seen: bool, offset: u32, limit: u32) -> Result<Vec<InboxRow>> {
         let section = if seen { core::Section::Seen } else { core::Section::New };
         Ok(self.engine.inbox(accounts, section, offset, limit)?.into_iter().map(Into::into).collect())
     }
 
-    /// What is new in Priority, or in Other. Together they are what is new in Primary.
-    pub fn new_by(&self, accounts: Vec<i64>, priority: bool, limit: u32) -> Result<Vec<InboxRow>> {
-        Ok(self.engine.inbox(accounts, half(priority), 0, limit)?.into_iter().map(Into::into).collect())
+    /// Everything new at once, at most `limit` conversations in each list. With `halves`, Primary is
+    /// split into Priority and Other. `group` is the group the user has open.
+    pub fn new_mail(&self, accounts: Vec<i64>, halves: bool, group: Option<Category>, limit: u32) -> Result<NewMail> {
+        let group = group.map(core::Category::from);
+        let mut new = NewMail::default();
+        for n in self.engine.new_mail(&accounts)? {
+            if group == Some(n.category) {
+                new.group.push(n.row.clone().into());
+            }
+            let (count, rows) = match n.category {
+                core::Category::Updates => (&mut new.updates, None),
+                core::Category::Promotions => (&mut new.promotions, None),
+                core::Category::Primary if halves && !n.priority => (&mut new.other_count, Some(&mut new.other)),
+                core::Category::Primary => (&mut new.count, Some(&mut new.rows)),
+            };
+            *count += 1;
+            if let Some(rows) = rows.filter(|r| r.len() < limit as usize) {
+                rows.push(n.row.into());
+            }
+        }
+        Ok(new)
     }
 
+    /// How much is new in Primary, or in Priority, for each account that has any.
+    pub fn new_counts(&self, priority: bool) -> Result<HashMap<i64, u32>> {
+        Ok(self.engine.new_counts(priority.then_some(true))?)
+    }
+
+    /// How much is new in Priority, or in Other.
     pub fn new_count_by(&self, accounts: Vec<i64>, priority: bool) -> Result<u32> {
         Ok(self.engine.new_count_by(accounts, priority)?)
     }
@@ -620,16 +658,6 @@ impl Mail {
     /// Asks the sender of a message to send no more. A sync should follow, in case that takes a message. Uses the network.
     pub fn unsubscribe(&self, account: i64, thread: String, message: String) -> Result<()> {
         Ok(self.engine.unsubscribe(account, &thread, &message)?)
-    }
-
-    /// Everything new in one group.
-    pub fn new_in(&self, accounts: Vec<i64>, category: Category) -> Result<Vec<InboxRow>> {
-        let section = match category {
-            Category::Primary => core::Section::New,
-            Category::Updates => core::Section::Updates,
-            Category::Promotions => core::Section::Promotions,
-        };
-        Ok(self.engine.inbox(accounts, section, 0, u32::MAX)?.into_iter().map(Into::into).collect())
     }
 
     /// How many conversations are new in Primary.

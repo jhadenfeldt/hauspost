@@ -291,19 +291,20 @@ class StalwartTest {
         val news = "Newsletter: Angebote im Januar"
 
         val model = MailViewModel(context, Dispatchers.IO) { mail }
-        fun shows(state: UiState, vararg subjects: String) = state.new.map { it.subject }.toSet() == subjects.toSet()
+        fun shows(state: UiState, vararg subjects: String) = state.page.map { it.subject }.toSet() == subjects.toSet()
         model.until("sorted") { shows(it, asked) && it.halves == Halves(1, 1) && it.counts[bob] == 1 && !it.priority.sorting }
         model.showOther(true)
-        val row = model.until("the rest") { it.other && shows(it, news) }.new.single()
+        assertTrue(shows(model.state.value, news)) // at once, without reading anything
+        val row = model.state.value.page.single()
 
         // A look at it leaves it unread, and offers to move it.
         model.peek(row, seen = false)
         val peek = model.until("preview") { it.peek?.run { !loading && message?.loaded == true } == true }.peek!!
         assertEquals("Text of $news" to false, peek.message!!.text to peek.priority)
-        assertEquals(1, model.state.value.new.size)
+        assertEquals(1, model.state.value.page.size)
         model.closePeek()
         model.choosePriority(row.account, row.thread, true)
-        val toast = model.until("moved") { it.new.isEmpty() && it.halves == Halves(2, 0) && it.toast != null }.toast!!
+        val toast = model.until("moved") { it.page.isEmpty() && it.halves == Halves(2, 0) && it.toast != null }.toast!!
         model.undo(toast)
         model.until("moved back") { shows(it, news) && it.toast == null }
 

@@ -277,7 +277,7 @@ class ScreensTest {
 
     @Test fun priorityLight() = show("priority-light", dark = false) { WithContacts { Inbox(halves) } }
 
-    @Test fun otherDark() = show("other-dark") { Inbox(halves.copy(new = updates, other = true, priority = PriorityState(1, 1, sorting = true))) }
+    @Test fun otherDark() = show("other-dark") { Inbox(halves.copy(rest = updates, other = true, priority = PriorityState(1, 1, sorting = true))) }
 
     @Test fun nothingInPriority() = show("priority-nothing") { Inbox(halves.copy(new = emptyList(), halves = Halves(0, 6), counts = emptyMap())) }
 

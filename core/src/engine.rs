@@ -1,6 +1,6 @@
 use crate::backend::*;
 use crate::log::{note, went};
-use crate::store::{Account, Draft, DraftState, InboxRow, Message, NEW_ARCHIVE, Notice, Section, Sender, Sorting, Source, Store};
+use crate::store::{Account, Draft, DraftState, InboxRow, Message, NEW_ARCHIVE, NewMail, Notice, Section, Sender, Sorting, Source, Store};
 use crate::text::{Address, html_to_text, join, parse_addresses, reply_subject, with_quote};
 use crate::unsubscribe::{self, Unsubscribe};
 use crate::{Error, Result};
@@ -120,7 +120,32 @@ impl Engine {
 
     /// Conversations in the inboxes of these accounts, or in the unified inbox when there are none.
     pub fn inbox(&self, accounts: impl IntoIterator<Item = i64>, section: Section, offset: u32, limit: u32) -> Result<Vec<InboxRow>> {
-        self.reader().inbox(accounts, section, offset, limit)
+        self.reader().inbox(&accounts.into_iter().collect::<Vec<_>>(), section, offset, limit)
+    }
+
+    /// Every conversation with new mail in these accounts, or in the unified inbox, and where it belongs.
+    pub fn new_mail(&self, accounts: &[i64]) -> Result<Vec<NewMail>> {
+        self.reader().new_mail(accounts)
+    }
+
+    /// The same as `new_count` or `new_count_by`, for each account that has any.
+    pub fn new_counts(&self, priority: Option<bool>) -> Result<HashMap<i64, u32>> {
+        let store = self.reader();
+        let accounts: Vec<i64> = store.accounts()?.into_iter().map(|a| a.id).collect();
+        let mut counts = HashMap::new();
+        if !accounts.is_empty() {
+            for n in store.new_counts(&accounts, false)? {
+                if n.category == Category::Primary && priority.is_none_or(|p| p == n.priority) {
+                    *counts.entry(n.account).or_default() += n.count;
+                }
+            }
+        }
+        Ok(counts)
+    }
+
+    fn count(&self, accounts: impl IntoIterator<Item = i64>, category: Category, priority: Option<bool>) -> Result<u32> {
+        let counts = self.reader().new_counts(&accounts.into_iter().collect::<Vec<_>>(), true)?;
+        Ok(counts.iter().filter(|n| n.category == category && priority.is_none_or(|p| p == n.priority)).map(|n| n.count).sum())
     }
 
     /// How much is new in these accounts, or in the unified inbox. Counts Primary mail only.
@@ -129,12 +154,12 @@ impl Engine {
     }
 
     pub fn new_count_in(&self, accounts: impl IntoIterator<Item = i64>, category: Category) -> Result<u32> {
-        self.reader().new_count(accounts, category, None)
+        self.count(accounts, category, None)
     }
 
     /// How much is new in Priority, or in Other.
     pub fn new_count_by(&self, accounts: impl IntoIterator<Item = i64>, priority: bool) -> Result<u32> {
-        self.reader().new_count(accounts, Category::Primary, Some(priority))
+        self.count(accounts, Category::Primary, Some(priority))
     }
 
     // ---- Priority and Other ----

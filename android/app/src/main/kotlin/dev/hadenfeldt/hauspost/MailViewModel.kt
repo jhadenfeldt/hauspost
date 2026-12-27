@@ -48,8 +48,10 @@ data class UiState(
     val tabs: Set<Long> = emptySet(),
     /** How much is new in Primary, for each account, and under null in the unified inbox. With Priority, only what matters. */
     val counts: Map<Long?, Int> = emptyMap(),
-    /** What is new in Primary, or on the chosen page of it. */
+    /** What is new in Primary, or only what matters in it when there are two halves. */
     val new: List<InboxRow> = emptyList(),
+    /** The other half. */
+    val rest: List<InboxRow> = emptyList(),
     /** How much is new in Priority and in Other. Null when the mail shown is not sorted that way. */
     val halves: Halves? = null,
     /** Which of the two is on screen. */
@@ -90,7 +92,10 @@ data class UiState(
     val editing: Long? = null,
     val adding: AddAccount? = null,
     val toast: Toast? = null,
-)
+) {
+    /** What is new on the page on screen. */
+    val page get() = if (halves != null && other) rest else new
+}
 
 data class Halves(val priority: Int, val other: Int)
 
@@ -251,24 +256,28 @@ class MailViewModel(
         val limit = seenLimit
         val open = _state.value.open
         val group = _state.value.group
-        val other = _state.value.other
         val ready = _state.value.priority.ready
         val read = withContext(io) {
             val accounts = mail.accounts()
             val shown = accounts.map { it.id }.filter { it in tabs }
             val sorted = ready && accounts.any { it.priority && if (shown.isEmpty()) it.inUnified else it.id in shown }
+            val new = mail.newMail(shown, sorted, group, 1000u)
+            val counts = mail.newCounts(ready)
+            val unified = when {
+                shown.isEmpty() -> new.count
+                ready -> mail.newCountBy(emptyList(), true)
+                else -> mail.newCount(emptyList())
+            }
             _state.value.copy(
                 accounts = accounts,
                 categories = mail.categories(),
                 tabs = shown.toSet(),
-                counts = (accounts.map { it.id } + null).associateWith {
-                    val one = listOfNotNull(it)
-                    (if (ready) mail.newCountBy(one, true) else mail.newCount(one)).toInt()
-                },
-                new = if (sorted) mail.newBy(shown, !other, 1000u) else mail.inbox(shown, false, 0u, 1000u),
-                halves = if (sorted) Halves(mail.newCountBy(shown, true).toInt(), mail.newCountBy(shown, false).toInt()) else null,
-                groups = listOf(Category.UPDATES, Category.PROMOTIONS).associateWith { mail.newCountIn(shown, it).toInt() }.filterValues { it > 0 },
-                grouped = group?.let { mail.newIn(shown, it) }.orEmpty(),
+                counts = accounts.associate { it.id to (counts[it.id] ?: 0u).toInt() } + (null to unified.toInt()),
+                new = new.rows,
+                rest = new.other,
+                halves = if (sorted) Halves(new.count.toInt(), new.otherCount.toInt()) else null,
+                groups = mapOf(Category.UPDATES to new.updates.toInt(), Category.PROMOTIONS to new.promotions.toInt()).filterValues { it > 0 },
+                grouped = new.group,
                 seen = mail.inbox(shown, true, 0u, limit.toUInt()),
                 senders = mail.senders(),
                 drafts = mail.drafts(),
@@ -294,7 +303,8 @@ class MailViewModel(
                 drafts = inbox.drafts,
                 spam = if (now.spam != null) inbox.spam ?: now.spam else null,
                 tabs = if (now.tabs == tabs) inbox.tabs else now.tabs,
-                new = if (now.tabs == tabs && now.other == other) inbox.new else now.new,
+                new = if (now.tabs == tabs) inbox.new else now.new,
+                rest = if (now.tabs == tabs) inbox.rest else now.rest,
                 halves = if (now.tabs == tabs) inbox.halves else now.halves,
                 groups = if (now.tabs == tabs) inbox.groups else now.groups,
                 grouped = if (now.tabs == tabs && now.group == group) inbox.grouped else now.grouped,
@@ -343,10 +353,8 @@ class MailViewModel(
         }
     }
 
-    fun showOther(other: Boolean) {
-        _state.update { it.copy(other = other) }
-        viewModelScope.launch { reload() }
-    }
+    /** Both pages are there already, so this never waits. */
+    fun showOther(other: Boolean) = _state.update { it.copy(other = other) }
 
     fun downloadModel() {
         if (downloading?.isActive == true) return

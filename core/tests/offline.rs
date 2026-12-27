@@ -978,3 +978,25 @@ fn a_large_inbox_is_sorted_quickly() {
     // Takes under a second. The first version took minutes.
     assert!(start.elapsed() < Duration::from_secs(20), "{:?}", start.elapsed());
 }
+
+#[test]
+fn lists_and_counts_agree() {
+    let engine = Engine::in_memory().unwrap();
+    let (a, b) = (add(&engine, "a"), add(&engine, "b"));
+    // Conversations of three messages. In every fourth, an old message is still unread.
+    let talk = |n: i64| Email { thread: format!("t{}", n % 20), seen: n != n % 20 || n % 4 != 0, flagged: n == 3, ..mail(n, true) };
+    sync_all(&engine, a, &Fake::with((0..60).map(talk).collect()));
+    sync_all(&engine, b, &Fake::with(vec![mail(58, true), mail(100, false), in_group(101, "bot@x.org", Category::Updates)]));
+    assert_eq!(threads(&engine, None, Section::New), ["t100", "t16", "t12", "t8", "t4", "t0"]);
+    assert_eq!(engine.new_counts(None).unwrap(), [(a, 5), (b, 1)].into());
+    assert_eq!(engine.new_counts(Some(true)).unwrap(), [].into()); // nothing has been read by a model
+    let new = engine.new_mail(&[]).unwrap();
+    assert_eq!((new.len(), new[0].category, new[2].row.messages), (7, Category::Updates, 3));
+
+    let seen = |offset, limit| engine.inbox(None, Section::Seen, offset, limit).unwrap();
+    let all = seen(0, 99);
+    assert_eq!(all.len(), 16);
+    assert_eq!(all.iter().map(|r| r.received_at).take(4).collect::<Vec<_>>(), [59, 58, 58, 57]);
+    assert_eq!((all[0].messages, all.iter().filter(|r| r.flagged).count()), (3, 1));
+    assert_eq!(seen(3, 5), all[3..8]);
+}

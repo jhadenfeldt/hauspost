@@ -64,7 +64,7 @@ PRAGMA user_version = 1;
 ";
 
 /// Steps from each released version to the next. Never change one that has been released.
-const MIGRATIONS: [&str; 5] = ["
+const MIGRATIONS: [&str; 6] = ["
 ALTER TABLE email ADD COLUMN possible_spam INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE body ADD COLUMN envelope TEXT; -- null for messages downloaded before this version
 CREATE TABLE identity (
@@ -139,6 +139,11 @@ CREATE TABLE priority_choice ( -- what the user chose, to learn from
 );
 ALTER TABLE account ADD COLUMN priority INTEGER NOT NULL DEFAULT 1;
 PRAGMA user_version = 6;
+", "
+-- The lists on screen, without going through all mail.
+CREATE INDEX email_unseen ON email (account, thread, received_at) WHERE seen = 0;
+CREATE INDEX email_time ON email (account, received_at DESC, id);
+PRAGMA user_version = 7;
 "];
 
 /// How many choices to learn from.
@@ -888,18 +893,67 @@ impl Store {
     ///
     /// While older mail is still loading, the unified inbox stops at the point every
     /// account has reached. Otherwise gaps would fill in above mail already on screen.
-    pub fn inbox(&self, accounts: impl IntoIterator<Item = i64>, section: Section, offset: u32, limit: u32) -> Result<Vec<InboxRow>> {
-        let group = match section {
-            Section::New | Section::Priority | Section::Other => Some(Category::Primary),
-            Section::Updates => Some(Category::Updates),
-            Section::Promotions => Some(Category::Promotions),
-            Section::Seen => None,
-        };
-        self.rows(
-            &format!("{} SELECT {ROW} FROM threads WHERE position = 1 AND all_seen = ?2 AND (?2 OR thread_category = ?3)
-             AND (?6 IS NULL OR coalesce({}, 0) = ?6) ORDER BY received_at DESC, account, id LIMIT ?4 OFFSET ?5", threads(), thread_priority("threads")),
-            params![json(&accounts.into_iter().collect::<Vec<_>>()), group.is_none(), group.map(|g| g as i64), limit, offset, section.priority()],
-        )
+    pub fn inbox(&self, accounts: &[i64], section: Section, offset: u32, limit: u32) -> Result<Vec<InboxRow>> {
+        if section == Section::Seen {
+            return self.seen(accounts, offset as usize, limit as usize);
+        }
+        let new = self.new_mail(accounts)?.into_iter().filter(|n| n.is_in(section));
+        Ok(new.skip(offset as usize).take(limit as usize).map(|n| n.row).collect())
+    }
+
+    /// Every conversation with new mail, newest first.
+    pub fn new_mail(&self, accounts: &[i64]) -> Result<Vec<NewMail>> {
+        let sql = format!(
+            "{}, heads AS (SELECT * FROM threads WHERE position = 1)
+             SELECT h.account, h.thread, from_name, from_address, subject, preview, h.received_at,
+                 h.any_flagged, h.any_attachment, h.messages, h.any_possible_spam, h.thread_category, coalesce({}, 0)
+             FROM heads h CROSS JOIN email e ON e.account = h.account AND e.id = h.id ORDER BY h.received_at DESC, h.account, h.id",
+            new_threads(), thread_priority("h")
+        );
+        let mut q = self.0.prepare_cached(&sql)?;
+        let rows = q.query_map(params![json(&accounts), true], |r| Ok(NewMail { row: inbox_row(r)?, category: category(r.get(11)?), priority: r.get(12)? }))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// How many conversations with new mail each of these accounts has, by group and by priority.
+    /// With `together`, they are counted as they appear in one list.
+    pub fn new_counts(&self, accounts: &[i64], together: bool) -> Result<Vec<NewCount>> {
+        let sql = format!(
+            "{} SELECT account, thread_category, coalesce({}, 0) AS matters, count(*) FROM threads WHERE position = 1 GROUP BY 1, 2, 3",
+            new_threads(), thread_priority("threads")
+        );
+        let mut q = self.0.prepare_cached(&sql)?;
+        let rows = q.query_map(params![json(&accounts), together], |r| {
+            Ok(NewCount { account: r.get(0)?, category: category(r.get(1)?), priority: r.get(2)?, count: r.get(3)? })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Goes from the newest message back, and stops as soon as it has enough.
+    fn seen(&self, accounts: &[i64], offset: usize, limit: usize) -> Result<Vec<InboxRow>> {
+        let mut q = self.0.prepare_cached(&format!("{SHOWN} SELECT id, cut FROM shown"))?;
+        let shown: Vec<(i64, i64)> = q.query_map(params![json(&accounts), true], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?;
+        let of_thread = |what: &str| format!(
+            "(SELECT {what} FROM email t INDEXED BY email_thread WHERE t.account = e.account AND t.thread = e.thread AND t.received_at >= ?2 AND {})",
+            in_inbox("t")
+        );
+        let sql = format!(
+            "SELECT e.account, e.thread, e.from_name, e.from_address, e.subject, e.preview, e.received_at, {}, {}, {}, {}, e.id
+             FROM email e INDEXED BY email_time WHERE e.account = ?1 AND e.received_at >= ?2 AND e.seen = 1 AND {} AND NOT EXISTS (
+                 SELECT 1 FROM email n INDEXED BY email_thread WHERE n.account = e.account AND n.thread = e.thread AND n.received_at >= ?2
+                 AND (n.seen = 0 OR n.received_at > e.received_at OR n.received_at = e.received_at AND n.id < e.id) AND {})
+             ORDER BY e.received_at DESC, e.id LIMIT ?3",
+            of_thread("max(t.flagged)"), of_thread("max(t.has_attachment)"), of_thread("count(*)"), of_thread("max(t.possible_spam)"), in_inbox("e"), in_inbox("n")
+        );
+        let mut q = self.0.prepare_cached(&sql)?;
+        let enough = offset.saturating_add(limit).min(i64::MAX as usize) as i64;
+        let mut found: Vec<(InboxRow, String)> = Vec::new();
+        for (account, cut) in shown {
+            let rows = q.query_map(params![account, cut, enough], |r| Ok((inbox_row(r)?, r.get(11)?)))?;
+            found.extend(rows.collect::<rusqlite::Result<Vec<_>>>()?);
+        }
+        found.sort_by(|(a, x), (b, y)| b.received_at.cmp(&a.received_at).then(a.account.cmp(&b.account)).then_with(|| x.cmp(y)));
+        Ok(found.into_iter().skip(offset).take(limit).map(|(row, _)| row).collect())
     }
 
     /// Conversations in Junk, of one account or of all of them.
@@ -912,22 +966,7 @@ impl Store {
 
     fn rows(&self, sql: &str, params: impl rusqlite::Params) -> Result<Vec<InboxRow>> {
         let mut q = self.0.prepare_cached(sql)?;
-        let row = |r: &Row| {
-            Ok(InboxRow {
-                account: r.get(0)?,
-                thread: r.get(1)?,
-                from_name: r.get(2)?,
-                from_address: r.get(3)?,
-                subject: r.get(4)?,
-                preview: r.get(5)?,
-                received_at: r.get(6)?,
-                flagged: r.get(7)?,
-                has_attachment: r.get(8)?,
-                messages: r.get(9)?,
-                possible_spam: r.get(10)?,
-            })
-        };
-        let rows = q.query_map(params, row)?;
+        let rows = q.query_map(params, inbox_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -1033,21 +1072,47 @@ impl Store {
         let rows = q.query_map(params![start, limit], |r| Ok(Address { name: r.get(0)?, email: r.get(1)? }))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
-
-    /// How many conversations with new mail are in a group, or in one half of Primary.
-    pub fn new_count(&self, accounts: impl IntoIterator<Item = i64>, category: Category, priority: Option<bool>) -> Result<u32> {
-        let sql = format!("{} SELECT count(*) FROM threads WHERE position = 1 AND all_seen = 0 AND thread_category = ?2
-            AND (?3 IS NULL OR coalesce({}, 0) = ?3)", threads(), thread_priority("threads"));
-        Ok(self.0.prepare_cached(&sql)?.query_row(params![json(&accounts.into_iter().collect::<Vec<_>>()), category as i64, priority], |r| r.get(0))?)
-    }
 }
 
-impl Section {
-    fn priority(self) -> Option<bool> {
-        match self {
-            Section::Priority => Some(true),
-            Section::Other => Some(false),
-            _ => None,
+fn inbox_row(r: &Row) -> rusqlite::Result<InboxRow> {
+    Ok(InboxRow {
+        account: r.get(0)?,
+        thread: r.get(1)?,
+        from_name: r.get(2)?,
+        from_address: r.get(3)?,
+        subject: r.get(4)?,
+        preview: r.get(5)?,
+        received_at: r.get(6)?,
+        flagged: r.get(7)?,
+        has_attachment: r.get(8)?,
+        messages: r.get(9)?,
+        possible_spam: r.get(10)?,
+    })
+}
+
+/// A conversation with new mail, and where it belongs.
+pub struct NewMail {
+    pub row: InboxRow,
+    pub category: Category,
+    pub priority: bool,
+}
+
+pub struct NewCount {
+    pub account: i64,
+    pub category: Category,
+    pub priority: bool,
+    pub count: u32,
+}
+
+impl NewMail {
+    pub fn is_in(&self, section: Section) -> bool {
+        match section {
+            Section::New => self.category == Category::Primary,
+            Section::Priority => self.category == Category::Primary && self.priority,
+            Section::Other => self.category == Category::Primary && !self.priority,
+            Section::Updates => self.category == Category::Updates,
+            Section::Promotions => self.category == Category::Promotions,
+            Section::Seen => false,
         }
     }
 }
@@ -1101,26 +1166,32 @@ fn category(stored: i64) -> Category {
     }
 }
 
-fn threads() -> String {
-    format!("
-WITH shown AS (
-    SELECT id, oldest, complete FROM account WHERE CASE WHEN ?1 = '[]' THEN in_unified ELSE id IN (SELECT value FROM json_each(?1)) END
+/// The accounts ?1, or those in the unified inbox when it is empty, and how far back to look: with ?2, as far as
+/// all of them have loaded.
+const SHOWN: &str = "WITH chosen AS (
+    SELECT id, CASE WHEN complete THEN NULL ELSE oldest END AS oldest FROM account
+    WHERE CASE WHEN ?1 = '[]' THEN in_unified ELSE id IN (SELECT value FROM json_each(?1)) END
+), shown AS MATERIALIZED (
+    SELECT id, coalesce(CASE WHEN ?2 THEN (SELECT max(oldest) FROM chosen) ELSE oldest END, -9223372036854775808) AS cut FROM chosen
+)";
+
+/// The messages in the inbox of every conversation with new mail. The newest of each has position 1.
+fn new_threads() -> String {
+    format!("{SHOWN}, unseen AS MATERIALIZED (
+    SELECT DISTINCT e.account, e.thread, s.cut FROM shown s CROSS JOIN email e INDEXED BY email_unseen ON e.account = s.id
+    WHERE e.seen = 0 AND e.received_at >= s.cut AND {}
 ), threads AS (
-    SELECT e.*,
+    SELECT e.account, e.id, e.thread, e.received_at,
         row_number() OVER (PARTITION BY e.account, e.thread ORDER BY e.received_at DESC, e.id) AS position,
-        min(e.seen) OVER t AS all_seen,
         max(e.flagged) OVER t AS any_flagged,
         max(e.has_attachment) OVER t AS any_attachment,
         max(e.possible_spam) OVER t AS any_possible_spam,
         min({CATEGORY}) OVER t AS thread_category,
         count(*) OVER t AS messages
-    FROM shown s
-    JOIN mailbox m ON m.account = s.id AND m.role = 'inbox'
-    JOIN email_mailbox em ON em.account = m.account AND em.mailbox = m.id
-    JOIN email e ON e.account = em.account AND e.id = em.email
-    WHERE e.received_at >= coalesce((SELECT max(oldest) FROM shown WHERE NOT complete), e.received_at)
+    FROM unseen u CROSS JOIN email e INDEXED BY email_thread ON e.account = u.account AND e.thread = u.thread
+    WHERE e.received_at >= u.cut AND {}
     WINDOW t AS (PARTITION BY e.account, e.thread)
-)")
+)", in_inbox("e"), in_inbox("e"))
 }
 
 const ROW: &str = "account, thread, from_name, from_address, subject, preview, received_at,
@@ -1172,6 +1243,11 @@ fn pending(db: &Connection, account: i64) -> Result<Vec<Pending>> {
 const IN_INBOX: &str = "EXISTS (
     SELECT 1 FROM email_mailbox em JOIN mailbox m ON m.account = em.account AND m.id = em.mailbox
     WHERE em.account = email.account AND em.email = email.id AND m.role = 'inbox')";
+
+/// The same for a table with another name in the query.
+fn in_inbox(email: &str) -> String {
+    IN_INBOX.replace("= email.", &format!("= {email}."))
+}
 
 fn newest(db: &Connection, account: i64) -> Result<Option<i64>> {
     Ok(db.query_row("SELECT max(received_at) FROM email WHERE account = ?", [account], |r| r.get(0))?)
