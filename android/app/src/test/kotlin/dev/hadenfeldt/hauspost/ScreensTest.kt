@@ -1089,4 +1089,60 @@ class ScreensTest {
         }
         assertEquals("", poor.joinToString("\n"))
     }
+
+    /** What Android reads to show the start. */
+    private fun startOf(look: Look): Pair<Int, android.graphics.drawable.AnimatedVectorDrawable> {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val themed = android.view.ContextThemeWrapper(context, Start.style(look))
+        val read = themed.obtainStyledAttributes(intArrayOf(android.R.attr.windowSplashScreenBackground, android.R.attr.windowSplashScreenAnimatedIcon))
+        return read.getColor(0, 0) to (read.getDrawable(1) as android.graphics.drawable.AnimatedVectorDrawable)
+    }
+
+    private fun startsInTheColorsOfTheApp() {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val night = context.resources.configuration.isNightModeActive
+        for (theme in Theme.entries) for (brightness in Brightness.entries) for (black in listOf(false, true)) {
+            val dark = if (brightness == Brightness.System) night else brightness == Brightness.Dark
+            val themed = android.view.ContextThemeWrapper(context, Start.style(Look(theme, brightness, black)))
+            val read = themed.obtainStyledAttributes(intArrayOf(R.attr.startBackground, R.attr.startMark))
+            val palette = paletteOf(theme, dark, context)
+            val back = if (dark && black) android.graphics.Color.BLACK else palette.background.toArgb()
+            assertEquals("$theme $brightness $black", listOf(back, palette.accent.toArgb()).map(Integer::toHexString), listOf(read.getColor(0, 0), read.getColor(1, 0)).map(Integer::toHexString))
+        }
+    }
+
+    @Test fun startLight() = startsInTheColorsOfTheApp()
+
+    @Test @Config(qualifiers = "+night") fun startDark() = startsInTheColorsOfTheApp()
+
+    @Test fun startMoves() {
+        val (back, logo) = startOf(Look(Theme.Fjord, Brightness.Dark))
+        assertEquals(paletteOf(Theme.Fjord, true, androidx.test.core.app.ApplicationProvider.getApplicationContext()).background.toArgb(), back)
+        val type = logo.javaClass
+        // Android would move it on another thread, which a test does not have.
+        type.getDeclaredMethod("forceAnimationOnUI").apply { isAccessible = true }.invoke(logo)
+        val size = 288
+        logo.setBounds(0, 0, size, size)
+        val all = android.graphics.Bitmap.createBitmap(size * 5, size, android.graphics.Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(all).apply { drawColor(back) }
+        fun filled() = (0 until size).sumOf { y -> (0 until size).count { x -> all.getPixel(size * 4 + x, y) != back } }
+        org.robolectric.shadows.ShadowChoreographer.setPaused(true)
+        org.robolectric.shadows.ShadowChoreographer.setFrameDelay(java.time.Duration.ofMillis(10))
+        logo.start()
+        assertEquals(320L, type.getMethod("getTotalDuration").invoke(logo))
+        for ((i, wait) in listOf(0L, 60L, 80L, 110L, 200L).withIndex()) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(wait))
+            canvas.save()
+            canvas.translate(size * i.toFloat(), 0f)
+            logo.draw(canvas)
+            canvas.restore()
+        }
+        java.io.File("build/screens").mkdirs()
+        java.io.File("build/screens/start.png").outputStream().use { all.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+        assertTrue("${filled()}", filled() > size * size / 20)
+        assertEquals(listOf(200L, 0L, 320L, 0L), java.time.Instant.EPOCH.let { t ->
+            val takes = java.time.Duration.ofMillis(320)
+            listOf(Start.left(t, takes, t.plusMillis(120)), Start.left(t, takes, t.plusMillis(900)), Start.left(t, takes, t.minusMillis(50)), Start.left(null, null, t))
+        })
+    }
 }

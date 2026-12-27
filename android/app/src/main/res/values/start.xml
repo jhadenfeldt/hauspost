@@ -1,0 +1,91 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The colors in which the app starts. They are the ones in Theme.kt, which a test makes sure of. -->
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <color name="start_graphite_light">#FFFFFF</color>
+    <color name="start_graphite_light_mark">#1F5FBF</color>
+    <color name="start_graphite_dark">#1C1E22</color>
+    <color name="start_graphite_dark_mark">#8AB4F8</color>
+    <color name="start_paper_light">#FBF6EA</color>
+    <color name="start_paper_light_mark">#8A4B14</color>
+    <color name="start_paper_dark">#221D17</color>
+    <color name="start_paper_dark_mark">#E5B071</color>
+    <color name="start_fjord_light">#F4F7FA</color>
+    <color name="start_fjord_light_mark">#1B6484</color>
+    <color name="start_fjord_dark">#222B36</color>
+    <color name="start_fjord_dark_mark">#88C8DE</color>
+    <color name="start_moss_light">#F7FAF4</color>
+    <color name="start_moss_light_mark">#35692B</color>
+    <color name="start_moss_dark">#1A211A</color>
+    <color name="start_moss_dark_mark">#9BD188</color>
+    <color name="start_plum_light">#FCF7FB</color>
+    <color name="start_plum_light_mark">#8C3179</color>
+    <color name="start_plum_dark">#231B24</color>
+    <color name="start_plum_dark_mark">#EBA6DA</color>
+    <color name="start_postgelb_light">#FFFFFF</color>
+    <color name="start_postgelb_light_mark">#705600</color>
+    <color name="start_postgelb_dark">#1D1B15</color>
+    <color name="start_postgelb_dark_mark">#FFCC00</color>
+    <color name="start_high_contrast_light">#FFFFFF</color>
+    <color name="start_high_contrast_light_mark">#003A9E</color>
+    <color name="start_high_contrast_dark">#000000</color>
+    <color name="start_high_contrast_dark_mark">#A9CCFF</color>
+    <!-- From the wallpaper, where Android has that. -->
+    <color name="start_material_you_light">#FFFFFF</color>
+    <color name="start_material_you_light_mark">#1F5FBF</color>
+    <color name="start_material_you_dark">#1C1E22</color>
+    <color name="start_material_you_dark_mark">#8AB4F8</color>
+
+    <attr name="startBackground" format="color" />
+    <attr name="startMark" format="color" />
+
+    <!-- How the app starts: Android shows the logo and lets its roof settle. See Start.kt. -->
+    <style name="Theme.Hauspost.Start">
+        <item name="startBackground">@color/start_graphite_light</item>
+        <item name="startMark">@color/start_graphite_light_mark</item>
+        <item name="android:windowSplashScreenBackground" tools:targetApi="31">?attr/startBackground</item>
+        <item name="android:windowSplashScreenAnimatedIcon" tools:targetApi="31">@drawable/start</item>
+        <item name="android:windowSplashScreenAnimationDuration" tools:targetApi="31">320</item>
+    </style>
+    <style name="Theme.Hauspost.Start.MaterialYouLight"><item name="startBackground">@color/start_material_you_light</item><item name="startMark">@color/start_material_you_light_mark</item></style>
+    <style name="Theme.Hauspost.Start.MaterialYouDark"><item name="startBackground">@color/start_material_you_dark</item><item name="startMark">@color/start_material_you_dark_mark</item></style>
+    <style name="Theme.Hauspost.Start.MaterialYouBlack"><item name="startBackground">@android:color/black</item><item name="startMark">@color/start_material_you_dark_mark</item></style>
+    <style name="Theme.Hauspost.Start.GraphiteLight"><item name="startBackground">@color/start_graphite_light</item><item name="startMark">@color/start_graphite_light_mark</item></style>
+    <style name="Theme.Hauspost.Start.GraphiteDark"><item name="startBackground">@color/start_graphite_dark</item><item name="startMark">@color/start_graphite_dark_mark</item></style>
+    <style name="Theme.Hauspost.Start.GraphiteBlack"><item name="startBackground">@android:color/black</item><item name="startMark">@color/start_graphite_dark_mark</item></style>
+    <style name="Theme.Hauspost.Start.PaperLight"><item name="startBackground">@color/start_paper_light</item><item name="startMark">@color/start_paper_light_mark</item></style>
+    <style name="Theme.Hauspost.Start.PaperDark"><item name="startBackground">@color/start_paper_dark</item><item name="startMark">@color/start_paper_dark_mark</item></style>
+    <style name="Theme.Hauspost.Start.PaperBlack"><item name="startBackground">@android:color/black</item><item name="startMark">@color/start_paper_dark_mark</item></style>
+    <style name="Theme.Hauspost.Start.FjordLight"><item name="startBackground">@color/start_fjord_light</item><item name="startMark">@color/start_fjord_light_mark</item></style>
+    <style name="Theme.Hauspost.Start.FjordDark"><item name="startBackground">@color/start_fjord_dark</item><item name="startMark">@color/start_fjord_dark_mark</item></style>
+    <style name="Theme.Hauspost.Start.FjordBlack"><item name="startBackground">@android:color/black</item><item name="startMark">@color/start_fjord_dark_mark</item></style>
+    <style name="Theme.Hauspost.Start.MossLight"><item name="startBackground">@color/start_moss_light</item><item name="startMark">@color/start_moss_light_mark</item></style>
+    <style name="Theme.Hauspost.Start.MossDark"><item name="startBackground">@color/start_moss_dark</item><item name="startMark">@color/start_moss_dark_mark</item></style>
+    <style name="Theme.Hauspost.Start.MossBlack"><item name="startBackground">@android:color/black</item><item name="startMark">@color/start_moss_dark_mark</item></style>
+    <style name="Theme.Hauspost.Start.PlumLight"><item name="startBackground">@color/start_plum_light</item><item name="startMark">@color/start_plum_light_mark</item></style>
+    <style name="Theme.Hauspost.Start.PlumDark"><item name="startBackground">@color/start_plum_dark</item><item name="startMark">@color/start_plum_dark_mark</item></style>
+    <style name="Theme.Hauspost.Start.PlumBlack"><item name="startBackground">@android:color/black</item><item name="startMark">@color/start_plum_dark_mark</item></style>
+    <style name="Theme.Hauspost.Start.PostgelbLight"><item name="startBackground">@color/start_postgelb_light</item><item name="startMark">@color/start_postgelb_light_mark</item></style>
+    <style name="Theme.Hauspost.Start.PostgelbDark"><item name="startBackground">@color/start_postgelb_dark</item><item name="startMark">@color/start_postgelb_dark_mark</item></style>
+    <style name="Theme.Hauspost.Start.PostgelbBlack"><item name="startBackground">@android:color/black</item><item name="startMark">@color/start_postgelb_dark_mark</item></style>
+    <style name="Theme.Hauspost.Start.HighContrastLight"><item name="startBackground">@color/start_high_contrast_light</item><item name="startMark">@color/start_high_contrast_light_mark</item></style>
+    <style name="Theme.Hauspost.Start.HighContrastDark"><item name="startBackground">@color/start_high_contrast_dark</item><item name="startMark">@color/start_high_contrast_dark_mark</item></style>
+    <style name="Theme.Hauspost.Start.HighContrastBlack"><item name="startBackground">@android:color/black</item><item name="startMark">@color/start_high_contrast_dark_mark</item></style>
+
+    <!-- As light or dark as the phone. -->
+    <style name="Theme.Hauspost.Start.MaterialYouAuto" parent="Theme.Hauspost.Start.MaterialYouLight" />
+    <style name="Theme.Hauspost.Start.MaterialYouAutoBlack" parent="Theme.Hauspost.Start.MaterialYouLight" />
+    <style name="Theme.Hauspost.Start.GraphiteAuto" parent="Theme.Hauspost.Start.GraphiteLight" />
+    <style name="Theme.Hauspost.Start.GraphiteAutoBlack" parent="Theme.Hauspost.Start.GraphiteLight" />
+    <style name="Theme.Hauspost.Start.PaperAuto" parent="Theme.Hauspost.Start.PaperLight" />
+    <style name="Theme.Hauspost.Start.PaperAutoBlack" parent="Theme.Hauspost.Start.PaperLight" />
+    <style name="Theme.Hauspost.Start.FjordAuto" parent="Theme.Hauspost.Start.FjordLight" />
+    <style name="Theme.Hauspost.Start.FjordAutoBlack" parent="Theme.Hauspost.Start.FjordLight" />
+    <style name="Theme.Hauspost.Start.MossAuto" parent="Theme.Hauspost.Start.MossLight" />
+    <style name="Theme.Hauspost.Start.MossAutoBlack" parent="Theme.Hauspost.Start.MossLight" />
+    <style name="Theme.Hauspost.Start.PlumAuto" parent="Theme.Hauspost.Start.PlumLight" />
+    <style name="Theme.Hauspost.Start.PlumAutoBlack" parent="Theme.Hauspost.Start.PlumLight" />
+    <style name="Theme.Hauspost.Start.PostgelbAuto" parent="Theme.Hauspost.Start.PostgelbLight" />
+    <style name="Theme.Hauspost.Start.PostgelbAutoBlack" parent="Theme.Hauspost.Start.PostgelbLight" />
+    <style name="Theme.Hauspost.Start.HighContrastAuto" parent="Theme.Hauspost.Start.HighContrastLight" />
+    <style name="Theme.Hauspost.Start.HighContrastAutoBlack" parent="Theme.Hauspost.Start.HighContrastLight" />
+</resources>

@@ -1,5 +1,9 @@
 package dev.hadenfeldt.hauspost
 
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.flow.first
+import android.os.Build
+import android.animation.ValueAnimator
 import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
@@ -34,7 +38,17 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Start.whenDrawn(this) { shown ->
+            lifecycleScope.launch {
+                withTimeoutOrNull(Start.WAIT) { model.state.first { it.ready } }
+                // Mail that was tapped on, and what is shared, come without a show.
+                if (intent.action != Intent.ACTION_MAIN) return@launch shown.remove()
+                if (ValueAnimator.areAnimatorsEnabled()) delay(Start.left(shown.iconAnimationStart, shown.iconAnimationDuration))
+                Start.leave(shown)
+            }
+        }
         setContent { HauspostApp(model) }
+        lifecycleScope.launch { model.state.map { it.look }.distinctUntilChanged().collect { Start.follow(this@MainActivity, it) } }
         // Not again when the screen was turned, or when the app is opened from the list of recent ones.
         if (savedInstanceState == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) handle(intent)
         lifecycleScope.launch {
