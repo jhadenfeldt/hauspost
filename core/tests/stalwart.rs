@@ -458,7 +458,8 @@ fn searches_mail_that_is_not_on_the_phone() {
         let ids = engine.search_server(b, words, attached, 50, &bob).unwrap();
         println!("server: {:?}", start.elapsed());
         let found = engine.search(words, attached, &std::collections::HashMap::from([(b, ids)]), &Default::default(), 50).unwrap();
-        found.into_iter().map(|f| f.row.subject).collect::<Vec<_>>()
+        // What another test sent to nowhere can come back during this one.
+        found.into_iter().map(|f| f.row.subject).filter(|s| s != "Failed to deliver message").collect::<Vec<_>>()
     };
     let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
     while find("schlüssel köln", false) != ["two"] || find("spare tin", false) != ["one"] {
