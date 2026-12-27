@@ -24,18 +24,23 @@ import uniffi.hauspost.InboxRow
 
 /** Mail that is not in the inbox for now, with the time it comes back. */
 @Composable
-fun SnoozedScreen(state: UiState, onBack: () -> Unit, onOpen: (InboxRow) -> Unit, onPeek: (InboxRow, Boolean) -> Unit) {
+fun SnoozedScreen(
+    state: UiState, onBack: () -> Unit, onOpen: (InboxRow) -> Unit, onPeek: (InboxRow, Boolean) -> Unit,
+    onTab: (Long?) -> Unit = {}, onToggle: (Long) -> Unit = {},
+) {
     val accounts = state.accounts.associateBy { it.id }
     Column(Modifier.fillMaxSize().systemBarsPadding()) {
         Row(Modifier.padding(start = 6.dp, top = 8.dp, end = 6.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(Icons.Back, stringResource(R.string.back), onBack)
             Text(stringResource(R.string.snoozed), Modifier.semantics { heading() }, fontSize = 20.sp, fontWeight = Strong)
         }
-        Text(stringResource(if (state.snoozed.isEmpty()) R.string.nothing_snoozed else R.string.snoozed_text), Modifier.padding(horizontal = 16.dp, vertical = 8.dp), LocalPalette.current.faint, fontSize = 13.sp)
+        ListTabs(state, state.snoozed.map { it.row.account }, onTab, onToggle)
+        val snoozed = state.snoozed.filter { state.lists(it.row.account) }
+        Text(stringResource(if (snoozed.isEmpty()) R.string.nothing_snoozed else R.string.snoozed_text), Modifier.padding(horizontal = 16.dp, vertical = 8.dp), LocalPalette.current.faint, fontSize = 13.sp)
         LazyColumn(contentPadding = PaddingValues(bottom = 72.dp)) { // room for the message about what was done
-            items(state.snoozed, key = { "${it.row.account} ${it.row.thread}" }) { (row, seen, until) ->
+            items(snoozed, key = { "${it.row.account} ${it.row.thread}" }) { (row, seen, until) ->
                 val account = accounts[row.account] ?: return@items
-                NewRow(row, account, showAccount = accounts.size > 1, { onPeek(row, seen) }, seen, due = dueTime(LocalContext.current, until)) { onOpen(row) }
+                NewRow(row, account, showAccount = accounts.size > 1 && state.listTabs.size != 1, { onPeek(row, seen) }, seen, due = dueTime(LocalContext.current, until)) { onOpen(row) }
             }
         }
     }

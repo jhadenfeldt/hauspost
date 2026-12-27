@@ -112,5 +112,8 @@ class Contacts(val all: List<Contact> = emptyList(), private val readPhoto: (Str
     }
 }
 
+/** "Nora <nora@example.org>, bob@example.org" as "Nora, bob@example.org". */
+fun namesOnly(people: String) = people.replace(Regex("""(?<=[^\s,;])\s*<[^<>]*>"""), "").replace(Regex("[<>\"]"), "").trim()
+
 /** The address in `Nora <nora@example.org>`. */
 fun bareAddress(person: String) = if (person.endsWith('>')) person.substringAfterLast('<').dropLast(1) else person

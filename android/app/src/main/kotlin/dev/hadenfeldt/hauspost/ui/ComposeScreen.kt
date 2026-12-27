@@ -65,6 +65,7 @@ import androidx.compose.ui.unit.sp
 import dev.hadenfeldt.hauspost.Composing
 import dev.hadenfeldt.hauspost.MailViewModel
 import dev.hadenfeldt.hauspost.R
+import dev.hadenfeldt.hauspost.namesOnly
 import dev.hadenfeldt.hauspost.UiState
 import dev.hadenfeldt.hauspost.bareAddress
 import uniffi.hauspost.Account
@@ -330,6 +331,7 @@ fun DraftsScreen(
     state: UiState, onBack: () -> Unit, onOpen: (Long) -> Unit,
     /** Changes when a message goes out that waits for its time. Null sends it now. */
     onReschedule: (Draft, at: Long?) -> Unit = { _, _ -> },
+    onTab: (Long?) -> Unit = {}, onToggle: (Long) -> Unit = {},
 ) {
     var scheduled by remember { mutableStateOf<Draft?>(null) }
     scheduled?.let { draft ->
@@ -343,9 +345,11 @@ fun DraftsScreen(
             IconButton(Icons.Back, stringResource(R.string.back), onBack)
             Text(stringResource(R.string.drafts), Modifier.semantics { heading() }, fontSize = 20.sp, fontWeight = Strong)
         }
-        if (state.drafts.isEmpty()) Text(stringResource(R.string.no_drafts), Modifier.padding(16.dp), palette.faint)
+        ListTabs(state, state.drafts.map { it.account }, onTab, onToggle)
+        val drafts = state.drafts.filter { state.lists(it.account) }
+        if (drafts.isEmpty()) Text(stringResource(R.string.no_drafts), Modifier.padding(16.dp), palette.faint)
         LazyColumn {
-            items(state.drafts, key = { it.id }) { draft ->
+            items(drafts, key = { it.id }) { draft ->
                 Row(
                     Modifier.fillMaxWidth().clickable { if (draft.scheduled != null) scheduled = draft else onOpen(draft.id) }.padding(horizontal = 16.dp, vertical = 9.dp),
                     Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
@@ -354,7 +358,9 @@ fun DraftsScreen(
                     Column(Modifier.weight(1f)) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                             val to = listOf(draft.to, draft.cc, draft.bcc).firstOrNull { it.isNotBlank() }
-                            OneLine(to ?: stringResource(R.string.no_recipient), Modifier.weight(1f), strong = true)
+                            OneLine(to?.let(::namesOnly) ?: stringResource(R.string.no_recipient), Modifier.weight(1f), strong = true)
+                            val account = accounts[draft.account]?.name
+                            if (accounts.size > 1 && state.listTabs.size != 1 && account != null) Text(account, Modifier.widthIn(max = 140.dp), palette.faint, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(shortTime(LocalContext.current, draft.updatedAt), color = palette.faint, fontSize = 12.sp, maxLines = 1)
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {

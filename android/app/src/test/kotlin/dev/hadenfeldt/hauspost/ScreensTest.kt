@@ -13,6 +13,7 @@ import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasStateDescription
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.runtime.saveable.SaverScope
 import androidx.compose.foundation.background
@@ -756,6 +757,25 @@ class ScreensTest {
             reply.copy(files = attached), reply.copy(id = 2, account = 3, to = "petra@vance.example", subject = "Invoice 2041", waiting = true),
             reply.copy(id = 3, account = 2, to = "", subject = "", error = "message too large"),
         )), {}, {})
+    }
+
+    @Test fun namesOfRecipients() =
+        assertEquals("Nora, bob@example.org, Doe, Jane, x@y.org", namesOnly("Nora <nora@example.org>, bob@example.org, \"Doe, Jane\" <jane@example.org>, <x@y.org>"))
+
+    @Test fun draftsOfOneAccount() {
+        val state = mutableStateOf(inbox.copy(drafts = listOf(reply, reply.copy(id = 2, account = 3, subject = "Invoice 2041"))))
+        compose.setContent { HauspostTheme(true) { Box(Modifier.background(LocalPalette.current.background)) { DraftsScreen(state.value, {}, {}, onTab = { state.value = state.value.copy(listTabs = setOfNotNull(it)) }) } } }
+        val (mine, other) = listOf(reply.account, 3L).map { id -> inbox.accounts.first { it.id == id }.name }
+        compose.onAllNodesWithText(other).assertCountEquals(2) // its tab, and the draft
+        compose.onAllNodesWithText(other)[0].performClick()
+        compose.onNodeWithText("Invoice 2041").assertExists()
+        compose.onNodeWithText(reply.subject).assertDoesNotExist()
+        compose.onAllNodesWithText(other).assertCountEquals(1) // no need to say it on each
+        compose.onRoot().captureRoboImage("build/screens/drafts-one.png")
+        compose.onNodeWithText(mine).performClick()
+        compose.onNodeWithText(reply.subject).assertExists()
+        state.value = state.value.copy(accounts = inbox.accounts.filter { it.id == 3L }, drafts = state.value.drafts.drop(1), listTabs = emptySet())
+        compose.onNodeWithText(other).assertDoesNotExist() // no tabs for one account
     }
 
     @Test fun messageNotSent() = show("inbox-not-sent") { Inbox(inbox.copy(drafts = listOf(reply.copy(error = "message too large")))) }

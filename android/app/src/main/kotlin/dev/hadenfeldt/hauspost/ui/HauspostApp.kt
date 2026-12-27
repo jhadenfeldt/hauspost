@@ -200,11 +200,11 @@ fun HauspostApp(model: MailViewModel) {
                 }
                 state.showDrafts -> {
                     BackHandler { model.showDrafts(false) }
-                    DraftsScreen(state, onBack = { model.showDrafts(false) }, model::openDraft, model::reschedule)
+                    DraftsScreen(state, onBack = { model.showDrafts(false) }, model::openDraft, model::reschedule, model::showListTab, model::toggleListTab)
                 }
                 state.showSnoozed -> {
                     BackHandler { model.showSnoozed(false) }
-                    SnoozedScreen(state, onBack = { model.showSnoozed(false) }, model::open, model::peek)
+                    SnoozedScreen(state, onBack = { model.showSnoozed(false) }, model::open, model::peek, model::showListTab, model::toggleListTab)
                 }
                 group != null -> {
                     BackHandler { model.showGroup(null) }

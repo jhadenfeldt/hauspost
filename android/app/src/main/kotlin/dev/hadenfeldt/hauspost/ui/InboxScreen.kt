@@ -281,6 +281,16 @@ internal fun Tabs(state: UiState, onTab: (Long?) -> Unit, onToggle: ((Long) -> U
     }
 }
 
+/** The same for a list that has mail of every account, here one [of] each. The numbers count what is in the list. */
+@Composable
+internal fun ListTabs(state: UiState, of: List<Long>, onTab: (Long?) -> Unit, onToggle: (Long) -> Unit) {
+    if (state.accounts.size < 2 || of.isEmpty()) return
+    Tabs(state.copy(tabs = state.listTabs, counts = of.groupingBy<Long, Long?> { it }.eachCount() + (null to of.size)), onTab, onToggle)
+}
+
+/** Whether mail of this account is shown there. */
+internal fun UiState.lists(account: Long) = listTabs.isEmpty() || account in listTabs
+
 /** Priority and Other are two pages. The number of the other one is always in sight, so that it is not forgotten. */
 @Composable
 private fun HalfSwitch(halves: Halves, other: Boolean, onOther: (Boolean) -> Unit) {

@@ -1,5 +1,13 @@
 # What's new
 
+## 0.16.2
+
+**Drafts by account.** If you have more than one account, each draft now shows the account it belongs to. The account tabs from
+the inbox are at the top of **Drafts** and **Snoozed** too, and as in the inbox, press and hold to combine accounts.
+
+### Also new
+- The list of drafts shows recipients by name, without the address behind it.
+
 ## 0.16.1
 
 **Choose a time on a clock.** When you pick your own time for Snooze or Send later, you now get a clock face. Tap the keyboard

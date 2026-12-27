@@ -89,6 +89,8 @@ data class UiState(
     /** Mail that is not in the inbox for now. */
     val snoozed: List<Snoozed> = emptyList(),
     val showSnoozed: Boolean = false,
+    /** The accounts shown in the drafts or the snoozed mail, or none for all. Apart from [tabs], so that the inbox hides nothing here. */
+    val listTabs: Set<Long> = emptySet(),
     /** The conversation for which the user is choosing a time. */
     val snoozing: Snoozing? = null,
     /** What was searched for, while that screen is open. */
@@ -734,7 +736,7 @@ class MailViewModel(
         Swipe.None -> Unit
     }
 
-    fun showSnoozed(show: Boolean) = _state.update { it.copy(showSnoozed = show) }
+    fun showSnoozed(show: Boolean) = _state.update { it.copy(showSnoozed = show, listTabs = emptySet()) }
 
     /** Asks until when. */
     fun chooseSnooze(account: Long, thread: String) = _state.update { now ->
@@ -1206,7 +1208,12 @@ class MailViewModel(
 
     // ---- Writing ----
 
-    fun showDrafts(show: Boolean) = _state.update { it.copy(showDrafts = show) }
+    fun showDrafts(show: Boolean) = _state.update { it.copy(showDrafts = show, listTabs = emptySet()) }
+
+    /** Chooses the account to show in the drafts or the snoozed mail. */
+    fun showListTab(account: Long?) = _state.update { it.copy(listTabs = setOfNotNull(account)) }
+
+    fun toggleListTab(account: Long) = _state.update { it.copy(listTabs = if (account in it.listTabs) it.listTabs - account else it.listTabs + account) }
 
     fun compose() {
         val from = _state.value.run { accounts.firstOrNull { it.id in tabs }?.id }
