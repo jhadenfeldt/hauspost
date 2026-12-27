@@ -935,10 +935,11 @@ impl Engine {
         self.store().reschedule_draft(id, at)
     }
 
-    /// When there is something to do next for [`Engine::wake`] or [`Engine::send_waiting`], in milliseconds.
+    /// When there is something to do next for [`Engine::wake`] or [`Engine::send_waiting`], in milliseconds. Leaves out
+    /// messages that are due already, which may have to wait for a connection.
     pub fn next_due(&self) -> Result<Option<i64>> {
         let store = self.reader();
-        Ok(store.drafts()?.into_iter().filter_map(|(_, send_at)| send_at).chain(store.first_awake()?).min())
+        Ok(store.drafts()?.into_iter().filter_map(|(_, send_at)| send_at.filter(|at| *at > now())).chain(store.first_awake()?).min())
     }
 
     /// Turns a waiting message back into a draft. Returns `None` when it is already gone.

@@ -63,6 +63,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.hadenfeldt.hauspost.Composing
+import dev.hadenfeldt.hauspost.MailViewModel
 import dev.hadenfeldt.hauspost.R
 import dev.hadenfeldt.hauspost.UiState
 import dev.hadenfeldt.hauspost.bareAddress
@@ -91,10 +92,13 @@ fun ComposeScreen(
     attaching: Boolean = false,
     onAttach: (List<Uri>) -> Unit = {},
     onDetach: (Long) -> Unit = {},
+    /** Sends it at a time, in milliseconds since 1970. */
+    onSendAt: (Long) -> Unit = {},
 ) {
     val palette = LocalPalette.current
     val draft = composing.draft
     var asking by remember { mutableStateOf(false) }
+    var choosingTime by rememberSaveable { mutableStateOf(false) }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents(), onAttach)
     val busy = composing.sending || attaching
     Column(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
@@ -103,6 +107,7 @@ fun ComposeScreen(
             Text(if (composing.saved) stringResource(R.string.draft_saved) else "", Modifier.weight(1f), palette.faint, maxLines = 1)
             IconButton(Icons.Clip, stringResource(R.string.attach)) { runCatching { pick.launch("*/*") } }
             IconButton(Icons.Delete, stringResource(R.string.discard_draft)) { if (composing.untouched) onDiscard() else asking = true }
+            IconButton(Icons.Clock, stringResource(R.string.send_later)) { if (!busy) choosingTime = true }
             Box(
                 Modifier.clip(RoundedCornerShape(8.dp)).background(if (busy) palette.button else palette.accent)
                     .clickable(!busy, role = Role.Button, onClick = onSend).heightIn(min = 48.dp).padding(horizontal = 18.dp),
@@ -160,6 +165,10 @@ fun ComposeScreen(
             )
             if (draft.quote.isNotEmpty() || draft.quoteIntro.isNotEmpty()) Quote(draft) { write { it.copy(quoteIntro = "", quote = "") } }
         }
+    }
+    if (choosingTime) WhenDialog(R.string.send_later, { choosingTime = false }) {
+        choosingTime = false
+        onSendAt(it)
     }
     if (asking) {
         AlertDialog(
@@ -317,7 +326,16 @@ private fun Quote(draft: Draft, onRemove: () -> Unit) {
 }
 
 @Composable
-fun DraftsScreen(state: UiState, onBack: () -> Unit, onOpen: (Long) -> Unit) {
+fun DraftsScreen(
+    state: UiState, onBack: () -> Unit, onOpen: (Long) -> Unit,
+    /** Changes when a message goes out that waits for its time. Null sends it now. */
+    onReschedule: (Draft, at: Long?) -> Unit = { _, _ -> },
+) {
+    var scheduled by remember { mutableStateOf<Draft?>(null) }
+    scheduled?.let { draft ->
+        val close = { scheduled = null }
+        ScheduledDialog(draft, draft.scheduled ?: return@let close(), close, onEdit = { close(); onOpen(draft.id) }) { close(); onReschedule(draft, it) }
+    }
     val palette = LocalPalette.current
     val accounts = state.accounts.associateBy { it.id }
     Column(Modifier.fillMaxSize().systemBarsPadding()) {
@@ -329,7 +347,7 @@ fun DraftsScreen(state: UiState, onBack: () -> Unit, onOpen: (Long) -> Unit) {
         LazyColumn {
             items(state.drafts, key = { it.id }) { draft ->
                 Row(
-                    Modifier.fillMaxWidth().clickable { onOpen(draft.id) }.padding(horizontal = 16.dp, vertical = 9.dp),
+                    Modifier.fillMaxWidth().clickable { if (draft.scheduled != null) scheduled = draft else onOpen(draft.id) }.padding(horizontal = 16.dp, vertical = 9.dp),
                     Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
                 ) {
                     AccountBar(palette.account(accounts[draft.account]?.color?.toInt() ?: 0), Modifier.height(48.dp))
@@ -344,7 +362,9 @@ fun DraftsScreen(state: UiState, onBack: () -> Unit, onOpen: (Long) -> Unit) {
                             if (draft.files.isNotEmpty()) Glyph(Icons.Clip, stringResource(R.string.has_attachment), Modifier.size(15.dp), palette.faint)
                         }
                         val error = draft.error
+                        val due = draft.scheduled
                         when {
+                            due != null -> OneLine(stringResource(R.string.sends_at, dueTime(LocalContext.current, due)), color = palette.accent)
                             draft.waiting -> OneLine(stringResource(R.string.waiting_to_send), color = palette.accent)
                             error != null -> ErrorLine(stringResource(R.string.not_sent, error), maxLines = 2)
                             else -> OneLine(draft.body.replace('\n', ' '), color = palette.faint)
@@ -355,6 +375,9 @@ fun DraftsScreen(state: UiState, onBack: () -> Unit, onOpen: (Long) -> Unit) {
         }
     }
 }
+
+/** When it goes out, for a message that waits for a time the user chose, and not only for a moment or for a connection. */
+private val Draft.scheduled get() = sendAt?.takeIf { it > System.currentTimeMillis() + MailViewModel.SEND_DELAY }
 
 @Composable
 private fun OneLine(text: String, modifier: Modifier = Modifier, strong: Boolean = false, color: androidx.compose.ui.graphics.Color = LocalPalette.current.ink) =

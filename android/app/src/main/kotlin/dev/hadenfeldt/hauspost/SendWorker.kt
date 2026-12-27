@@ -17,8 +17,9 @@ import java.util.concurrent.TimeUnit
 /** Sends waiting messages, and puts drafts on the server, when the app was closed or the phone was offline at the time. */
 class SendWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+        val app = applicationContext as App
         val more = try {
-            (applicationContext as App).mail.sendWaiting()
+            app.mail.sendWaiting().also { app.notifier.update() } // says when one was refused
         } catch (_: MailException) {
             true
         }

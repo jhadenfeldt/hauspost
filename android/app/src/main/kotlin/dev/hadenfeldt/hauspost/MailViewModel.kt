@@ -42,6 +42,7 @@ import uniffi.hauspost.Priority
 import uniffi.hauspost.QuoteIntro
 import uniffi.hauspost.Sender
 import uniffi.hauspost.SignIn
+import uniffi.hauspost.Snoozed
 import uniffi.hauspost.Sorting
 import uniffi.hauspost.Undo
 import uniffi.hauspost.findServer
@@ -85,6 +86,11 @@ data class UiState(
     val senders: List<Sender> = emptyList(),
     val drafts: List<Draft> = emptyList(),
     val showDrafts: Boolean = false,
+    /** Mail that is not in the inbox for now. */
+    val snoozed: List<Snoozed> = emptyList(),
+    val showSnoozed: Boolean = false,
+    /** The conversation for which the user is choosing a time. */
+    val snoozing: Snoozing? = null,
     /** What was searched for, while that screen is open. */
     val search: Search? = null,
     /** The folder whose list is open. */
@@ -150,6 +156,9 @@ data class Search(
         onServer.any { (id, found) -> (account == null || id == account) && found.size >= MOST_FOUND / 2 }
 }
 
+/** [until] is what was chosen before, in milliseconds since 1970, if it is snoozed already. */
+data class Snoozing(val account: Long, val thread: String, val until: Long?)
+
 data class OpenFolder(
     val folder: Folder,
     val rows: List<Found> = emptyList(),
@@ -179,6 +188,8 @@ data class OpenConversation(
     val priority: Boolean? = null,
     /** Mail that is elsewhere cannot be archived. */
     val inInbox: Boolean = true,
+    /** In milliseconds since 1970. */
+    val snoozedUntil: Long? = null,
     /** By message. */
     val unsubscribing: Map<String, Unsubscribing> = emptyMap(),
     /** Files being downloaded, and those where that failed. */
@@ -203,6 +214,10 @@ sealed interface Toast {
     data class Moved(val how: Move, val undo: Undo, val conversations: Int = 1, val to: String = "") : Toast
     data class Read(val undo: Undo) : Toast
     data class Sending(val draft: Long, val account: String) : Toast
+    /** It goes out [at] a time, in milliseconds since 1970. */
+    data class Scheduled(val draft: Long, val at: Long) : Toast
+    /** [before] is the time chosen earlier, if it was snoozed already. */
+    data class Snoozed(val account: Long, val thread: String, val until: Long, val before: Long?) : Toast
     /** [before] is what the user had chosen earlier, if anything. */
     data class Sorted(val account: Long, val thread: String, val priority: Boolean, val before: Boolean?) : Toast
     class AlreadySent : Toast
@@ -296,6 +311,8 @@ class MailViewModel(
     private val arrangeDelivery: () -> Unit = {},
     /** Puts drafts on the server, even when the app is closed by then. */
     private val storeInBackground: (delayMillis: Long) -> Unit = {},
+    /** Called when there is another time to wake up, or none. See [Waker]. */
+    private val wakeAt: (Long?) -> Unit = {},
     private val openPriority: (Mail) -> Priority = { Priority(it, App.priorityFolder(app).path) },
     openMail: () -> Mail,
 ) : AndroidViewModel(app) {
@@ -308,6 +325,7 @@ class MailViewModel(
             (app as App).scope.launch { app.notifier.update() } // each account has its own settings in Android
         },
         { SendWorker.schedule(app, it, draft = true) },
+        { Waker.set(app, it) },
         { (app as App).priority },
         { (app as App).mail },
     )
@@ -318,6 +336,7 @@ class MailViewModel(
     private val reading = Mutex()
     private val syncs = mutableMapOf<Long, Job>()
     private var seenLimit = PAGE
+    private var nextDue: Long? = null
 
     /** Compose state and not part of [state], because text fields need every change at once. */
     var composing by mutableStateOf<Composing?>(null)
@@ -380,6 +399,8 @@ class MailViewModel(
         val folder = _state.value.folder
         val ready = _state.value.priority.ready
         val read = withContext(io) {
+            mail.wake()
+            mail.nextDue().let { if (it != nextDue) wakeAt(it); nextDue = it }
             val accounts = Log.timed("inbox: accounts") { mail.accounts() }
             val shown = accounts.map { it.id }.filter { it in tabs }
             val sorted = ready && accounts.any { it.priority && if (shown.isEmpty()) it.inUnified else it.id in shown }
@@ -404,6 +425,7 @@ class MailViewModel(
                 seenRest = if (sorted) Log.timed("inbox: seen in Other") { mail.seenBy(shown, false, limit.toUInt()) } else emptyList(),
                 senders = mail.senders(),
                 drafts = Log.timed("inbox: drafts") { mail.drafts() },
+                snoozed = mail.snoozed(),
                 folders = mail.folders(),
                 folder = folder?.let { it.copy(rows = Log.timed("folder: on the phone") { mail.folder(it.folder, reached, folderLimit.toUInt()) }) },
                 search = _state.value.search?.let { search ->
@@ -415,6 +437,7 @@ class MailViewModel(
                     sorting = if (it.setAside) null else mail.sorting(it.account, it.thread),
                     priority = if (it.setAside || !ready) null else mail.priority(it.account, it.thread),
                     inInbox = mail.inInbox(it.account, it.thread),
+                    snoozedUntil = mail.snoozedUntil(it.account, it.thread),
                 )
             }
         }
@@ -429,6 +452,7 @@ class MailViewModel(
                 counts = inbox.counts,
                 senders = inbox.senders,
                 drafts = inbox.drafts,
+                snoozed = inbox.snoozed,
                 // What it looks for may have changed by now. Then that search shows its own.
                 search = now.search?.let { if (it.words == inbox.search?.words && it.attached == inbox.search.attached && it.onServer == inbox.search.onServer) it.copy(rows = inbox.search.rows) else it },
                 folders = inbox.folders,
@@ -441,7 +465,7 @@ class MailViewModel(
                 grouped = if (now.tabs == tabs && now.group == group) inbox.grouped else now.grouped,
                 seen = if (now.tabs == tabs) inbox.seen else now.seen,
                 seenRest = if (now.tabs == tabs) inbox.seenRest else now.seenRest,
-                open = if (current != null && conversation != null) current.copy(messages = conversation.messages, sorting = conversation.sorting, priority = conversation.priority, inInbox = conversation.inInbox) else now.open,
+                open = if (current != null && conversation != null) current.copy(messages = conversation.messages, sorting = conversation.sorting, priority = conversation.priority, inInbox = conversation.inInbox, snoozedUntil = conversation.snoozedUntil) else now.open,
             )
         }
         if (_state.value.tabs == tabs) Log.end("tap an account, until its mail shows")
@@ -705,8 +729,34 @@ class MailViewModel(
         Swipe.Archive -> archive(row.account, row.thread)
         Swipe.Delete -> delete(row.account, row.thread)
         Swipe.Read -> markSeen(row, !seen)
+        Swipe.Snooze -> chooseSnooze(row.account, row.thread)
         Swipe.Spam -> markSpam(row.account, row.thread)
         Swipe.None -> Unit
+    }
+
+    fun showSnoozed(show: Boolean) = _state.update { it.copy(showSnoozed = show) }
+
+    /** Asks until when. */
+    fun chooseSnooze(account: Long, thread: String) = _state.update { now ->
+        now.copy(snoozing = Snoozing(account, thread, now.snoozed.find { it.row.account == account && it.row.thread == thread }?.until))
+    }
+
+    fun stopChoosing() = _state.update { it.copy(snoozing = null) }
+
+    /** Takes the conversation that was asked about out of the inbox until then, or with null puts it back. */
+    fun snooze(until: Long?) {
+        val (account, thread, before) = _state.value.snoozing ?: return
+        // An open one that comes back can stay on screen.
+        _state.update { it.copy(snoozing = null, open = if (until == null) it.open else null) }
+        snooze(account, thread, until, if (until == null) Toast.Note(R.string.back_in_inbox) else Toast.Snoozed(account, thread, until, before))
+    }
+
+    private fun snooze(account: Long, thread: String, until: Long?, toast: Toast?) {
+        viewModelScope.launch {
+            withContext(io) { mail.snooze(account, thread, until) }
+            reload()
+            if (toast != null) _state.update { it.copy(toast = toast) }
+        }
     }
 
     fun markAllSeen() {
@@ -796,6 +846,8 @@ class MailViewModel(
             is Toast.Moved -> act(null) { mail.undo(toast.undo) }
             is Toast.Read -> act(null) { mail.undo(toast.undo) }
             is Toast.Sending -> openDraft(toast.draft)
+            is Toast.Scheduled -> openDraft(toast.draft)
+            is Toast.Snoozed -> snooze(toast.account, toast.thread, toast.before, null)
             is Toast.Sorted -> viewModelScope.launch {
                 withContext(io) { mail.choosePriority(toast.account, toast.thread, toast.before) }
                 reload()
@@ -1065,7 +1117,7 @@ class MailViewModel(
                 if (mail.accounts().any { it.id == account }) mail.conversation(account, thread, null).lastOrNull() else null
             } ?: return@launch
             stopAdding()
-            _state.update { it.copy(folder = null, search = null, group = null, showDrafts = false, delivery = null, showSettings = false, showInboxSettings = false, showAppearance = false, log = null, editing = null) }
+            _state.update { it.copy(folder = null, search = null, group = null, showDrafts = false, showSnoozed = false, snoozing = null, delivery = null, showSettings = false, showInboxSettings = false, showAppearance = false, log = null, editing = null) }
             open(account, thread, newest.subject)
         }
     }
@@ -1358,25 +1410,44 @@ class MailViewModel(
         }
     }
 
-    fun send() {
+    /** Sends it now, or [at] a time, in milliseconds since 1970. */
+    fun send(at: Long? = null) {
         val now = composing?.takeUnless { it.sending || it.draft.id in attaching } ?: return
         autosave?.cancel()
         composing = now.copy(sending = true, error = null)
         viewModelScope.launch {
             try {
-                writing.withLock { withContext(io) { mail.sendLater(now.draft, SEND_DELAY.toULong()) } }
+                writing.withLock { withContext(io) { mail.sendLater(now.draft, (at?.minus(System.currentTimeMillis())?.coerceAtLeast(0) ?: SEND_DELAY).toULong()) } }
             } catch (e: MailException) {
                 composing = now.copy(untouched = false, error = e)
                 return@launch
             }
-            sendInBackground(SEND_DELAY)
+            if (at == null) sendInBackground(SEND_DELAY)
             composing = null
+            if (at != null) {
+                _state.update { it.copy(open = null, toast = Toast.Scheduled(now.draft.id, at)) }
+                return@launch reload() // sets the time to wake up
+            }
             val account = _state.value.accounts.firstOrNull { it.id == now.draft.account }?.name.orEmpty()
             _state.update { it.copy(open = null, toast = Toast.Sending(now.draft.id, account)) }
             reload()
             delay(SEND_DELAY + 50)
             syncs[now.draft.account]?.join() // a sync that started earlier would miss the message
             sync(now.draft.account)
+        }
+    }
+
+    /** Changes when a message goes out that waits for its time. Null sends it now. */
+    fun reschedule(draft: Draft, at: Long?) {
+        viewModelScope.launch {
+            val waits = withContext(io) { mail.reschedule(draft.id, at ?: System.currentTimeMillis()) }
+            if (waits && at == null) sendInBackground(0)
+            _state.update { it.copy(toast = if (!waits) Toast.AlreadySent() else at?.let { Toast.Scheduled(draft.id, at) }) }
+            reload()
+            if (waits && at == null) {
+                syncs[draft.account]?.join() // as in `send`
+                sync(draft.account)
+            }
         }
     }
 

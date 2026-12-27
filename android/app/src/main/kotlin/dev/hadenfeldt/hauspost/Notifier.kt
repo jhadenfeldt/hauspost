@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.core.app.NotificationCompat
+import androidx.core.content.edit
 import androidx.core.content.getSystemService
 import kotlinx.coroutines.launch
 import uniffi.hauspost.Account
@@ -31,11 +32,11 @@ class Notifier(private val context: Context, private val mail: Mail) {
         val onlyPrimary = Delivery.onlyPrimary(context)
         val onlyPriority = Delivery.onlyPriority(context)
         val notices = mail.notices().filter {
-            // What the model has not read could matter.
-            (!onlyPrimary || it.category == Category.PRIMARY) && (!onlyPriority || it.priority != false)
+            // What the model has not read could matter. What was snoozed, the user wants to hear of.
+            it.isBack || (!onlyPrimary || it.category == Category.PRIMARY) && (!onlyPriority || it.priority != false)
         }
         Log.write("notifications: ${notices.size} new conversations, ${notices.count { it.alert }} of them to announce, app visible: $visible")
-        val shown = manager.activeNotifications.mapNotNull { it.tag }.toSet()
+        val shown = manager.activeNotifications.filter { it.id == MAIL }.mapNotNull { it.tag }.toSet()
         val wanted = mutableSetOf<String>()
         for ((id, all) in notices.groupBy { it.account }) {
             val account = accounts.find { it.id == id } ?: continue // added a moment ago
@@ -50,6 +51,24 @@ class Notifier(private val context: Context, private val mail: Mail) {
             manager.notify("$id", MAIL, group(account, all))
         }
         (shown - wanted).forEach { manager.cancel(it, MAIL) }
+        tellUnsent(accounts)
+    }
+
+    /** Says once that a message was not sent, because the user may have closed the app long ago. */
+    private fun tellUnsent(accounts: List<Account>) {
+        val unsent = mail.drafts().filter { it.error != null }
+        val settings = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+        val told = settings.getStringSet(TOLD, null).orEmpty()
+        val now = unsent.map { "${it.id}" }.toSet()
+        if (now != told) settings.edit { putStringSet(TOLD, now) }
+        if (unsent.isEmpty() || visible) return manager.cancel(UNSENT)
+        val new = unsent.filter { "${it.id}" !in told }
+        val account = accounts.find { it.id == new.firstOrNull()?.account } ?: return
+        val title = context.resources.getQuantityString(R.plurals.messages_not_sent, unsent.size, unsent.size)
+        val lines = new.joinToString("\n") { "${it.subject.ifBlank { context.getString(R.string.no_subject) }}: ${it.error}" }
+        val plain = NotificationCompat.Builder(context, channel(account.id)).setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(title).setCategory(NotificationCompat.CATEGORY_ERROR).setAutoCancel(true).setContentIntent(open(null))
+        manager.notify(UNSENT, plain.setPublicVersion(plain.build()).setContentText(lines).setStyle(NotificationCompat.BigTextStyle().bigText(lines)).build())
     }
 
     @Synchronized
@@ -112,6 +131,7 @@ class Notifier(private val context: Context, private val mail: Mail) {
             .setWhen(notice.receivedAt * 1000).setShowWhen(true)
             .setSilent(!notice.alert)
             .setPublicVersion(locked(account, notice.messages.toInt()))
+            .apply { if (notice.isBack) setSubText("${account.name} · ${context.getString(R.string.was_snoozed)}") }
             .setContentIntent(open(link(notice)))
             .setDeleteIntent(act(DISMISS, notice))
             .addAction(0, context.getString(R.string.archive), act(ARCHIVE, notice))
@@ -155,6 +175,8 @@ class Notifier(private val context: Context, private val mail: Mail) {
         const val DISMISS = "dev.hadenfeldt.hauspost.DISMISS"
         private const val CHANNEL = "account-"
         private const val MAIL = 1
+        private const val UNSENT = 2
+        private const val TOLD = "unsent_told"
         private const val MOST = 24
 
         fun channel(account: Long) = "$CHANNEL$account"

@@ -62,7 +62,11 @@ import dev.hadenfeldt.hauspost.ui.SearchScreen
 import dev.hadenfeldt.hauspost.ui.FolderScreen
 import dev.hadenfeldt.hauspost.ui.MoveDialog
 import dev.hadenfeldt.hauspost.ui.targets
+import dev.hadenfeldt.hauspost.ui.SnoozedScreen
 import dev.hadenfeldt.hauspost.ui.ToastBar
+import dev.hadenfeldt.hauspost.ui.WhenDialog
+import dev.hadenfeldt.hauspost.ui.dueTime
+import dev.hadenfeldt.hauspost.ui.timesToChoose
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -86,6 +90,7 @@ import uniffi.hauspost.Message
 import uniffi.hauspost.NoHandle
 import uniffi.hauspost.OwnFolder
 import uniffi.hauspost.Sender
+import uniffi.hauspost.Snoozed
 import uniffi.hauspost.Sorting
 import uniffi.hauspost.Undo
 import uniffi.hauspost.Unsubscribe
@@ -330,7 +335,7 @@ class ScreensTest {
     @Composable
     private fun Peeking(peek: Peek, did: (String) -> Unit = {}) {
         Inbox(halves)
-        PeekCard(peek, home, { did("close") }, { did("open") }, { did("reply") }, { did("archive") }, { did("read") }, { did("priority $it") })
+        PeekCard(peek, home, { did("close") }, { did("open") }, { did("reply") }, { did("archive") }, { did("read") }, { did("priority $it") }, { did("snooze") })
     }
 
     private val peek = Peek(new[0], seen = false, message = conversation.messages.last(), loading = false, priority = true)
@@ -413,6 +418,77 @@ class ScreensTest {
     @Test fun conversationLight() = show("conversation-light", dark = false) { ConversationScreen(conversation, home, {}, {}, {}, {}, {}, {}, {}) }
 
     @Test fun drawer() = show("drawer") { Drawer(3, 2, inbox.accounts, folders, {}, {}, {}, {}, {}) }
+
+    private val monday = java.time.ZonedDateTime.of(2030, 1, 7, 9, 41, 0, 0, ZoneId.systemDefault())
+    private fun later(days: Long) = LocalDate.now().plusDays(days).atTime(8, 0).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+    private val snoozed = inbox.copy(snoozed = listOf(Snoozed(new[1], false, later(1)), Snoozed(seen[0], true, later(40))))
+
+    @Test fun snoozedDark() = show("snoozed-dark") { SnoozedScreen(snoozed, {}, {}, { _, _ -> }) }
+
+    @Test fun snoozedLight() = show("snoozed-light", dark = false) {
+        SnoozedScreen(snoozed, {}, {}, { _, _ -> })
+        Box(Modifier.fillMaxSize()) { ToastBar(Toast.Snoozed(1, "t", later(1), null), {}, {}, Modifier.align(Alignment.BottomCenter)) }
+    }
+
+    @Test fun snoozedConversation() = show("conversation-snoozed") { ConversationScreen(conversation.copy(snoozedUntil = later(1)), home, {}, {}, {}, {}, {}, {}, {}) }
+
+    @Test fun drawerWithSnoozed() = show("drawer-snoozed") { Drawer(3, 2, inbox.accounts, folders, {}, {}, {}, {}, {}, snoozedCount = 2) }
+
+    @Test fun choosingATime() {
+        val chosen = mutableListOf<Long?>()
+        compose.setContent { HauspostTheme(true) { WhenDialog(R.string.snooze_until, {}, R.string.put_back to { chosen += null }, monday) { chosen += it } } }
+        compose.waitForIdle()
+        compose.onNode(isDialog()).captureRoboImage("build/screens/when-dark.png")
+        compose.onNodeWithText("Put back now").performClick()
+        compose.onNodeWithText("Tomorrow morning").performClick()
+        compose.onNodeWithText("Later today").performClick()
+        assertEquals(listOf(null, monday.plusDays(1).withHour(8).withMinute(0).toInstant().toEpochMilli(), monday.withHour(12).withMinute(0).toInstant().toEpochMilli()), chosen)
+        compose.onNodeWithText("Pick a day and time").performClick()
+        compose.waitForIdle()
+        compose.onNode(isDialog()).captureRoboImage("build/screens/when-day.png")
+        compose.onNodeWithText("Continue").performClick()
+        compose.waitForIdle()
+        compose.onNode(isDialog()).captureRoboImage("build/screens/when-time.png")
+        compose.onNodeWithText("OK").performClick()
+        assertEquals(later(1), chosen.last())
+    }
+
+    @Test fun choosingATimeLight() {
+        compose.setContent { HauspostTheme(false) { WhenDialog(R.string.send_later, {}, now = monday) {} } }
+        compose.waitForIdle()
+        compose.onNode(isDialog()).captureRoboImage("build/screens/when-light.png")
+        compose.onNodeWithText("Pick a day and time").performClick()
+        compose.waitForIdle()
+        compose.onNode(isDialog()).captureRoboImage("build/screens/when-day-light.png")
+    }
+
+    @Test fun timesFitTheHour() {
+        fun names(at: java.time.ZonedDateTime) = timesToChoose(at).map { it.first }
+        assertEquals(listOf(R.string.tomorrow_morning, R.string.monday_morning), names(monday.withHour(19)))
+        assertEquals(listOf(R.string.later_today, R.string.tomorrow_morning), names(monday.minusDays(1))) // tomorrow is Monday
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.app.Application>()
+        fun due(at: java.time.ZonedDateTime) = dueTime(context, at.toInstant().toEpochMilli(), monday.toLocalDate()).replace('\u202f', ' ')
+        assertEquals(listOf("9:41 AM", "tomorrow, 9:41 AM", "Sun, 9:41 AM", "Mon, Jan 14, 9:41 AM"), listOf(0L, 1, 6, 7).map { due(monday.plusDays(it)) })
+    }
+
+    @Test fun aScheduledMessageIsNotStoppedByLooking() {
+        val did = mutableListOf<String>()
+        val waiting = reply.copy(waiting = true, sendAt = later(1))
+        compose.setContent { HauspostTheme(true) { DraftsScreen(inbox.copy(drafts = listOf(waiting, reply.copy(id = 9))), {}, { did += "open $it" }, { draft, at -> did += "${draft.id} ${at == null}" }) } }
+        compose.onRoot().captureRoboImage("build/screens/drafts-scheduled.png")
+        fun tap() = compose.onNodeWithText("Will be sent", substring = true).performClick()
+        tap()
+        compose.onNode(isDialog()).captureRoboImage("build/screens/scheduled-dark.png")
+        compose.onNodeWithText("Cancel").performClick()
+        tap()
+        compose.onNodeWithText("Send now").performClick()
+        tap()
+        compose.onNodeWithText("Change time").performClick()
+        compose.onNodeWithText("Tomorrow morning").performClick()
+        tap()
+        compose.onNodeWithText("Stop sending and edit").performClick()
+        assertEquals(listOf("${reply.id} true", "${reply.id} false", "open ${reply.id}"), did)
+    }
 
     @Test fun drawerUnfolded() = show("drawer-unfolded") { Drawer(3, 2, inbox.accounts, folders, {}, {}, {}, {}, {}, setOf("1", "1/b")) }
 

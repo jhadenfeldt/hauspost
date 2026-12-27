@@ -136,9 +136,9 @@ fun HauspostApp(model: MailViewModel) {
                     BackHandler(onBack = model::closeDraft)
                     ComposeScreen(
                         composing, state.accounts, state.senders, model::write, model::lookUp,
-                        onClose = model::closeDraft, onDiscard = model::discardDraft, onSend = model::send,
+                        onClose = model::closeDraft, onDiscard = model::discardDraft, onSend = { model.send() },
                         onContacts = { useContacts.ask() }.takeIf { state.offerContacts },
-                        attaching = composing.draft.id in model.attaching, model::attach, model::detach,
+                        attaching = composing.draft.id in model.attaching, model::attach, model::detach, onSendAt = model::send,
                     )
                 }
                 open != null -> {
@@ -155,7 +155,7 @@ fun HauspostApp(model: MailViewModel) {
                         onSort = model::sortSender, state.categories,
                         onPriority = { model.choosePriority(open.account, open.thread, it) }, onUnsubscribe = model::unsubscribe,
                         onFile = model::openFile, onSaveFile = model::saveFile, onForward = model::forward,
-                        folders = state.folders, onMove = model::move, onImages = model::alwaysShowImages,
+                        folders = state.folders, onMove = model::move, onImages = model::alwaysShowImages, onSnooze = { model.chooseSnooze(open.account, open.thread) },
                     )
                 }
                 search != null -> {
@@ -200,7 +200,11 @@ fun HauspostApp(model: MailViewModel) {
                 }
                 state.showDrafts -> {
                     BackHandler { model.showDrafts(false) }
-                    DraftsScreen(state, onBack = { model.showDrafts(false) }, model::openDraft)
+                    DraftsScreen(state, onBack = { model.showDrafts(false) }, model::openDraft, model::reschedule)
+                }
+                state.showSnoozed -> {
+                    BackHandler { model.showSnoozed(false) }
+                    SnoozedScreen(state, onBack = { model.showSnoozed(false) }, model::open, model::peek)
                 }
                 group != null -> {
                     BackHandler { model.showGroup(null) }
@@ -223,7 +227,11 @@ fun HauspostApp(model: MailViewModel) {
                     onReply = and { model.replyTo(row.account, row.thread, all = false) }.takeIf { state.senders.isNotEmpty() },
                     onArchive = and { model.archive(row.account, row.thread) }, onRead = and { model.markSeen(row, !peek.seen) },
                     onPriority = { model.closePeek(); model.choosePriority(row.account, row.thread, it) },
+                    onSnooze = and { model.chooseSnooze(row.account, row.thread) },
                 )
+            }
+            state.snoozing?.let { chosen ->
+                WhenDialog(R.string.snooze_until, model::stopChoosing, chosen.until?.let { R.string.put_back to { model.snooze(null) } }, onPick = model::snooze)
             }
             state.toast?.takeIf { composing == null }?.let {
                 val aboveReply = if (open != null && !open.setAside && state.senders.isNotEmpty()) ReplyBarHeight else 0.dp
@@ -316,7 +324,7 @@ private fun Home(state: UiState, model: MailViewModel, places: Places) {
                 onFolder = { scope.launch { drawer.close() }; model.showFolder(it) },
                 onSettings = { scope.launch { drawer.close() }; model.showSettings(true) },
                 onAdd = { scope.launch { drawer.close() }; model.startAdding() },
-                unfolded = unfolded,
+                unfolded = unfolded, snoozedCount = state.snoozed.size, onSnoozed = { scope.launch { drawer.close() }; model.showSnoozed(true) },
                 onUnfold = { unfolded = if (it in unfolded) unfolded - it else unfolded + it; OpenFolders.save(context, unfolded) },
             )
         },
@@ -339,6 +347,7 @@ fun Drawer(
     onInbox: () -> Unit, onDrafts: () -> Unit, onFolder: (Folder) -> Unit, onSettings: () -> Unit, onAdd: () -> Unit,
     /** See [OpenFolders]. */
     unfolded: Set<String> = emptySet(), onUnfold: (String) -> Unit = {},
+    snoozedCount: Int = 0, onSnoozed: () -> Unit = {},
 ) {
     val palette = LocalPalette.current
     Column(
@@ -350,6 +359,12 @@ fun Drawer(
                 Glyph(Icons.Inbox, null)
                 Text(stringResource(R.string.inbox), Modifier.weight(1f), fontWeight = Strong)
                 if (newCount > 0) Text("$newCount", color = palette.faint)
+            }
+            // Without any, there is nothing to see there.
+            if (snoozedCount > 0) DrawerRow(Modifier.clickable(onClick = onSnoozed)) {
+                Glyph(Icons.Clock, null)
+                Text(stringResource(R.string.snoozed), Modifier.weight(1f))
+                Text("$snoozedCount", color = palette.faint)
             }
             DrawerRow(Modifier.clickable(onClick = onDrafts)) {
                 Glyph(Icons.Draft, null)
@@ -436,6 +451,8 @@ fun ToastBar(toast: Toast, onUndo: () -> Unit, onGone: () -> Unit, modifier: Mod
             )
             is Toast.Read -> stringResource(R.string.marked_read)
             is Toast.Sending -> stringResource(R.string.sending_from, toast.account)
+            is Toast.Scheduled -> stringResource(R.string.sends_at, dueTime(LocalContext.current, toast.at))
+            is Toast.Snoozed -> stringResource(R.string.snoozed_until, dueTime(LocalContext.current, toast.until))
             is Toast.Sorted -> stringResource(if (toast.priority) R.string.moved_to_priority else R.string.moved_to_other)
             is Toast.AlreadySent -> stringResource(R.string.already_sent)
             is Toast.Note -> stringResource(toast.text)

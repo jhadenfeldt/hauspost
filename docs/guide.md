@@ -33,6 +33,20 @@ to you, and Other. A small language model on the phone decides, so no mail leave
   begin with, and then whatever arrives. Older mail is in Other.
 - For learning, the app keeps numbers that stand for a mail, not its text. Turning Priority off deletes them.
 
+## Snooze and send later
+
+**Snooze** takes a mail out of the inbox until a time you choose. You find it in the open mail, in the preview (press and
+hold a mail in the list), and as a swipe, if you choose that in **Settings > Inbox**. The mail comes back on top of the
+inbox as new mail, or earlier if someone answers. Until then it is in the menu under **Snoozed**, where you can open it to
+change the time or put it back.
+
+Snoozing happens on your phone. The server does not know about it, so other mail apps still show the mail in the inbox.
+
+To **send later**, tap the clock next to **Send**. The message waits in **Drafts** and shows when it goes out. Tap it to
+change the time, send it now, or stop and edit it. Your phone sends it, so the phone has to be on and online at that time.
+If it is not, the message goes out as soon as it is. If you change, send or delete the same draft in another mail app
+before that, Hauspost does not send it and tells you.
+
 ## Unsubscribing
 
 Newsletters and mailing lists that say how to leave them get an **Unsubscribe** button in the open mail.

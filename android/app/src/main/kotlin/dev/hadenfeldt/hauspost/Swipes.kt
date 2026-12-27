@@ -9,6 +9,8 @@ enum class Swipe {
     Delete,
     /** Marks it as read, or as unread when it is read already. */
     Read,
+    /** Asks until when. */
+    Snooze,
     Spam,
     None,
 }

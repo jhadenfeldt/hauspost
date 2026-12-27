@@ -102,6 +102,8 @@ fun ConversationScreen(
     onMove: (Folder, name: String) -> Unit = { _, _ -> },
     /** Always shows pictures from this address, or no longer. */
     onImages: (String, Boolean) -> Unit = { _, _ -> },
+    /** Takes it out of the inbox for some time, or changes that. */
+    onSnooze: () -> Unit = {},
 ) {
     val targets = open.targets(folders)
     var moving by rememberSaveable { mutableStateOf(false) }
@@ -115,12 +117,16 @@ fun ConversationScreen(
             Spacer(Modifier.weight(1f))
             if (!open.setAside) {
                 if (open.messages.isEmpty() || open.messages.any { !isMine(it, account) }) IconButton(Icons.Spam, stringResource(R.string.mark_spam), onSpam)
-                if (open.inInbox) IconButton(Icons.Archive, stringResource(R.string.archive), onArchive)
+                if (open.inInbox) {
+                    IconButton(Icons.Clock, stringResource(R.string.snooze), onSnooze)
+                    IconButton(Icons.Archive, stringResource(R.string.archive), onArchive)
+                }
             }
             if (!open.spam && targets.isNotEmpty()) IconButton(Icons.Folder, stringResource(R.string.move_to)) { moving = true }
             if (open.from != Folder.Trash) IconButton(Icons.Delete, stringResource(R.string.delete), onDelete)
         }
         if (open.spam || !open.setAside && open.messages.any { it.possibleSpam }) SpamNotice(open.spam, onNotSpam)
+        open.snoozedUntil?.takeIf { open.inInbox && !open.setAside }?.let { SnoozedLine(it, onSnooze) }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 28.dp)) {
             Text(
                 open.subject.ifEmpty { stringResource(R.string.no_subject) }, Modifier.padding(bottom = if (open.sorting == null && open.priority == null) 18.dp else 0.dp).semantics { heading() },
@@ -148,6 +154,16 @@ fun ConversationScreen(
         }
         if (onReply != null && open.messages.isNotEmpty()) ReplyBar(open.messages.last().toOthers, open.messages.last().loaded, onReply, onForward)
     }
+}
+
+@Composable
+private fun SnoozedLine(until: Long, onChange: () -> Unit) = Row(
+    Modifier.fillMaxWidth().background(LocalPalette.current.button).clickable(role = Role.Button, onClick = onChange).heightIn(min = 48.dp).padding(horizontal = 20.dp),
+    Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
+) {
+    Glyph(Icons.Clock, null)
+    Text(stringResource(R.string.snoozed_until, dueTime(LocalContext.current, until)), Modifier.weight(1f))
+    Text(stringResource(R.string.change), color = LocalPalette.current.accent, fontWeight = FontWeight.SemiBold)
 }
 
 internal val ReplyBarHeight = 65.dp

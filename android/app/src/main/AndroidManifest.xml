@@ -6,6 +6,9 @@
     <!-- Asked for only when the user wants names and pictures from their contacts. -->
     <uses-permission android:name="android.permission.READ_CONTACTS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- To send a message, or to bring back a snoozed mail, at the time the user chose. Without it, Android may be an hour late. -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" android:maxSdkVersion="32" />
+    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
 
     <!-- For new mail without delay, which the user can turn on. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -57,6 +60,7 @@
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/log" />
         </provider>
         <receiver android:name=".NoticeReceiver" android:exported="false" />
+        <receiver android:name=".WakeReceiver" android:exported="false" />
         <receiver android:name=".RestartReceiver" android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />

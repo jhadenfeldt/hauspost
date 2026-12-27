@@ -1,8 +1,24 @@
 # What's new
 
-## Next
+## 0.16.0
+
+**Snooze.** Put a mail off until later today, tomorrow, Monday, or any day and time. It leaves the inbox and comes back on
+top, with a notification. If someone answers before that, it comes back right away. You find **Snooze** in the open mail
+and in the preview, and you can put it on a swipe in **Settings > Inbox**.
+
+**Send later.** Tap the clock next to **Send** and choose when the message goes out. Until then it waits in **Drafts**,
+where you can change the time, send it now, or stop it.
 
 **Open source.** Hauspost is now free software under the GPL-3.0 license.
+
+### Also new
+- A notification tells you if a message could not be sent while the app was closed.
+
+### Good to know
+- Your phone does the snoozing. In other mail apps, a snoozed mail stays in the inbox.
+- Your phone also sends the scheduled messages, so it has to be on and online at that time. If it is not, the message goes
+  out as soon as it is.
+- Hauspost now uses Android's permission for exact alarms, to be on time. Android does not ask you about it.
 
 ## 0.15.0
 

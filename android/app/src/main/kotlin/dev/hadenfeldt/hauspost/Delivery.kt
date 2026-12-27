@@ -121,6 +121,7 @@ class RestartReceiver : BroadcastReceiver() {
         if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
             Log.write("started by ${intent.action}")
             Delivery.arrange(context)
+            with(Waker) { wake(context) } // Android has forgotten the time that was set
         }
     }
 }

@@ -1129,7 +1129,8 @@ impl Mail {
         Ok(self.engine.reschedule(id, at)?)
     }
 
-    /// When `wake` or `send_waiting` has something to do next, in milliseconds since 1970.
+    /// When `wake` or `send_waiting` has something to do next, in milliseconds since 1970. Leaves out
+    /// messages that are due already, which may have to wait for a connection.
     pub fn next_due(&self) -> Result<Option<i64>> {
         Ok(self.engine.next_due()?)
     }

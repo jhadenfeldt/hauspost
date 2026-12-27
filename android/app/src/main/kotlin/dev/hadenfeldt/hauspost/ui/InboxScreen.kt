@@ -346,9 +346,9 @@ internal fun Section(title: String, action: @Composable () -> Unit = {}) =
         action()
     }
 
-/** [seen] is for lists where read and unread are mixed. */
+/** [seen] is for lists where read and unread are mixed. [due] stands in place of the time when the mail came. */
 @Composable
-internal fun NewRow(row: InboxRow, account: Account, showAccount: Boolean, onPeek: (() -> Unit)? = null, seen: Boolean? = null, sent: Boolean = false, onOpen: () -> Unit) {
+internal fun NewRow(row: InboxRow, account: Account, showAccount: Boolean, onPeek: (() -> Unit)? = null, seen: Boolean? = null, sent: Boolean = false, due: String? = null, onOpen: () -> Unit) {
     val palette = LocalPalette.current
     val unread = stringResource(R.string.unread)
     Row(
@@ -367,7 +367,7 @@ internal fun NewRow(row: InboxRow, account: Account, showAccount: Boolean, onPee
                 }
                 if (row.hasAttachment) Clip()
                 if (showAccount) Small(account.name)
-                Small(shortTime(LocalContext.current, row.receivedAt))
+                if (due != null) Text(due, color = palette.accent, fontSize = 12.sp, maxLines = 1) else Small(shortTime(LocalContext.current, row.receivedAt))
             }
             Line(row.subject.ifEmpty { stringResource(R.string.no_subject) }, faint = seen == true)
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -421,6 +421,7 @@ private fun Swipe.label(seen: Boolean) = when (this) {
     Swipe.Archive -> R.string.archive
     Swipe.Delete -> R.string.delete
     Swipe.Read -> if (seen) R.string.mark_unread else R.string.mark_read
+    Swipe.Snooze -> R.string.snooze
     Swipe.Spam -> R.string.spam
     Swipe.None -> null
 }
@@ -428,6 +429,7 @@ private fun Swipe.label(seen: Boolean) = when (this) {
 private fun Swipe.icon(seen: Boolean) = when (this) {
     Swipe.Archive -> Icons.Archive
     Swipe.Delete -> Icons.Delete
+    Swipe.Snooze -> Icons.Clock
     Swipe.Spam -> Icons.Spam
     Swipe.Read, Swipe.None -> if (seen) Icons.Unread else Icons.Check
 }

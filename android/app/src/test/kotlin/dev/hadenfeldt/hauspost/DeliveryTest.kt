@@ -1,5 +1,6 @@
 package dev.hadenfeldt.hauspost
 
+import android.app.AlarmManager
 import android.app.NotificationManager
 import android.content.Intent
 import androidx.test.core.app.ApplicationProvider
@@ -8,6 +9,7 @@ import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -40,6 +42,25 @@ class DeliveryTest {
         Delivery.arrange(app)
         assertEquals(0, checks())
         assertEquals(PushService::class.java.name, shadowOf(app).nextStoppedService.component!!.className)
+    }
+
+    @Test fun wakesAtTheTimeThatWasSet() {
+        val alarms = shadowOf(app.getSystemService(AlarmManager::class.java))
+        val at = System.currentTimeMillis() + 3_600_000
+        Waker.set(app, at)
+        Waker.set(app, at + 1)
+        val alarm = alarms.scheduledAlarms.single()
+        assertEquals(at + 1, alarm.triggerAtMs)
+        assertTrue(alarm.isAllowWhileIdle)
+        assertEquals(WakeReceiver::class.java.name, shadowOf(alarm.operation).savedIntent.component!!.className)
+        Waker.set(app, null)
+        assertEquals(0, alarms.scheduledAlarms.size)
+    }
+
+    @Test fun wakingUpWithNothingToDoSetsNoTime() {
+        Waker.set(app, System.currentTimeMillis() + 3_600_000)
+        app.wake()
+        assertEquals(0, shadowOf(app.getSystemService(AlarmManager::class.java)).scheduledAlarms.size)
     }
 
     @Test fun theConnectionShowsItsOwnSilentNotification() {

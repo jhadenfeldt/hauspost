@@ -21,6 +21,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -42,7 +43,7 @@ fun PeekCard(
     peek: Peek, account: Account, onClose: () -> Unit, onOpen: () -> Unit,
     /** Null when no account can send. */
     onReply: (() -> Unit)?,
-    onArchive: () -> Unit, onRead: () -> Unit, onPriority: (Boolean) -> Unit,
+    onArchive: () -> Unit, onRead: () -> Unit, onPriority: (Boolean) -> Unit, onSnooze: () -> Unit = {},
 ) = Dialog(onClose, DialogProperties(usePlatformDefaultWidth = false)) {
     val palette = LocalPalette.current
     val row = peek.row
@@ -68,6 +69,7 @@ fun PeekCard(
             Action(Icons.Browser, R.string.open, action, onClick = onOpen)
             onReply?.let { Action(Icons.Reply, R.string.reply, action, enabled = peek.message?.loaded == true, onClick = it) }
             if (peek.inInbox) Action(Icons.Archive, R.string.archive, action, onClick = onArchive)
+            if (peek.inInbox) Action(Icons.Clock, R.string.snooze, action, onClick = onSnooze)
             Action(if (peek.seen) Icons.Unread else Icons.Check, if (peek.seen) R.string.mark_unread else R.string.mark_read, action, onClick = onRead)
             peek.priority?.let {
                 Action(Icons.Move, if (it) R.string.to_other else R.string.to_priority, action, if (it) R.string.move_to_other else R.string.move_to_priority) { onPriority(!it) }
@@ -86,6 +88,8 @@ private fun Action(icon: ImageVector, text: Int, modifier: Modifier, says: Int =
         Arrangement.spacedBy(4.dp), Alignment.CenterHorizontally,
     ) {
         Glyph(icon, null)
-        Text(stringResource(text), fontSize = 12.sp, lineHeight = 15.sp, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        // Up to six stand side by side. Larger text would break in the middle of a word.
+        val size = with(LocalDensity.current) { 12.sp.toDp().coerceAtMost(14.5.dp).toSp() }
+        Text(stringResource(text), fontSize = size, lineHeight = size * 1.25f, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
 }

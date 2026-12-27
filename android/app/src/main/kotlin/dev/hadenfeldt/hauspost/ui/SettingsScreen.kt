@@ -198,6 +198,7 @@ private val Swipe.title
         Swipe.Archive -> R.string.archive
         Swipe.Delete -> R.string.delete
         Swipe.Read -> R.string.read_or_unread
+        Swipe.Snooze -> R.string.snooze
         Swipe.Spam -> R.string.mark_spam
         Swipe.None -> R.string.nothing
     }

@@ -37,9 +37,25 @@ class App : Application() {
             }
         }
         sortByPriority()
+        wake()
+        return reached
+    }
+
+    /** Brings back snoozed mail, sends what is due, shows what is new, and sets the time to do this again. */
+    fun wake() {
+        try {
+            mail.wake()
+            val now = System.currentTimeMillis()
+            if (mail.drafts().any { draft -> draft.sendAt?.let { it <= now } == true }) {
+                SendWorker.schedule(this, 0) // goes on when this has no connection, or takes too long
+                mail.sendWaiting()
+            }
+            Waker.set(this, mail.nextDue())
+        } catch (e: MailException) {
+            Log.write("waking up failed: ${e.javaClass.simpleName}")
+        }
         notifier.update()
         changes.tryEmit(Unit)
-        return reached
     }
 
     /** Only the newest, because the phone may go back to sleep soon. The open app does the rest. */

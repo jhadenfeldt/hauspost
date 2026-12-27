@@ -552,6 +552,90 @@ class StalwartTest {
         }
     }
 
+    @Test fun snoozesAndSendsLater() {
+        assumeTrue(server.isNotEmpty())
+        deleteAllMail()
+        receive("First")
+        receive("Second")
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        val manager = context.getSystemService(NotificationManager::class.java)
+        val mail = Mail.open(folder.root.resolve("mail.db").path, Memory())
+        val bob = mail.addAccount(signIn("bob@example.org", findServer("", server), "bob@example.org", "hauspost-bob-pw"), account(), "Work", 1u, true)
+        while (mail.sync(bob)) Unit
+        val notifier = Notifier(context, mail)
+        fun shown() = manager.activeNotifications.map { it.notification.extras }.associate { it.getString("android.title") to it.getString("android.subText") }
+        var wakeAt: Long? = null
+        val model = MailViewModel(context, Dispatchers.IO, wakeAt = { wakeAt = it }) { mail }
+        fun soon(seconds: Long = 2) = System.currentTimeMillis() + seconds * 1000
+
+        val row = model.until("mail") { it.new.size == 2 }.new.single { it.subject == "First" }
+        model.swipe(row, Swipe.Snooze, seen = false)
+        assertEquals(Snoozing(bob, row.thread, null), model.state.value.snoozing)
+        val far = soon(3600)
+        model.snooze(far)
+        val away = model.until("snoozed") { it.new.size == 1 && it.snoozed.size == 1 && it.toast is Toast.Snoozed && wakeAt == far }
+        assertEquals(null, away.snoozing)
+        model.undo(away.toast!!)
+        model.until("undone") { it.new.size == 2 && it.snoozed.isEmpty() && wakeAt == null }
+
+        model.open(row)
+        model.until("read") { state -> state.open?.messages?.singleOrNull()?.loaded == true && state.new.size == 1 }
+        model.chooseSnooze(bob, row.thread)
+        model.snooze(far)
+        model.until("closed") { it.open == null && it.seen.isEmpty() && it.snoozed.size == 1 }
+        model.open(row)
+        model.until("says so") { it.open?.snoozedUntil == far }
+        model.chooseSnooze(bob, row.thread)
+        assertEquals(far, model.state.value.snoozing!!.until)
+        val near = soon()
+        model.snooze(near)
+        model.until("sooner") { wakeAt == near }
+        Thread.sleep(2100)
+        assertTrue(mail.wake())
+        notifier.update()
+        assertEquals(mapOf("1 new message" to "Work", "Nora" to "Work · Was snoozed"), shown())
+        model.showChanges()
+        assertEquals("First", model.until("back on top") { it.new.size == 2 && it.snoozed.isEmpty() && wakeAt == null }.new.first().subject)
+
+        // A message that waits, for longer and then no more.
+        fun write(subject: String) {
+            model.compose()
+            model.until("writing") { model.composing != null }
+            model.write { it.copy(to = "bob@example.org", subject = subject) }
+        }
+        write("Later")
+        model.send(far)
+        val waiting = model.until("scheduled") { it.drafts.singleOrNull()?.sendAt != null && model.composing == null && it.toast is Toast.Scheduled }.drafts.single()
+        assertTrue(waiting.sendAt!! in far - 5000..far + 5000 && wakeAt == waiting.sendAt)
+        assertTrue(!mail.sendWaiting()) // nothing to do soon
+        val other = soon(7200)
+        model.reschedule(waiting, other)
+        model.until("put off") { it.drafts.single().sendAt == other && wakeAt == other }
+        model.reschedule(waiting, null)
+        model.until("sent") { it.drafts.isEmpty() && wakeAt == null }
+        model.reschedule(waiting, other)
+        model.until("too late") { it.toast is Toast.AlreadySent }
+
+        // Another app deletes it on the server. The user has to hear that it does not go out.
+        write("Elsewhere")
+        model.closeDraft()
+        model.openDraft(model.until("on the server") { it.drafts.singleOrNull()?.onServer == true }.drafts.single().id)
+        model.until("open") { model.composing != null }
+        model.send(far)
+        model.until("scheduled again") { it.drafts.singleOrNull()?.sendAt != null }
+        notifier.update()
+        assertTrue(shown().keys.none { it.orEmpty().endsWith("not sent") })
+        deleteAllMail()
+        while (mail.sync(bob)) Unit
+        notifier.update()
+        assertTrue("${shown()}", "1 message was not sent" in shown())
+        manager.cancelAll()
+        notifier.update()
+        assertTrue("1 message was not sent" !in shown()) // told once
+        val stopped = mail.drafts().single()
+        assertEquals(listOf(null, false), listOf(stopped.sendAt, stopped.waiting))
+    }
+
     @Test fun notifiesOfNewMail() {
         assumeTrue(server.isNotEmpty())
         deleteAllMail()

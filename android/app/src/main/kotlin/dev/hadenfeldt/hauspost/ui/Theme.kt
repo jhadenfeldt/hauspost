@@ -211,6 +211,7 @@ object Icons {
     val Warning = icon("M12 4.5l8.500 15h-17zM12 10.500v4M12 17v.1")
     val Browser = icon("M10 5H5v14h14v-5M13.500 4.500h6v6M19.500 4.500l-9 9")
     val Unread = icon("M4 6h16v12.500H4zM4 7l8 6 8-6")
+    val Clock = icon("M12 4a8 8 0 1 0 .01 0zM12 7.500V12l3.200 2")
     val Settings = icon("M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4")
     val Look = icon("M12 4a8 8 0 1 0 .01 0zM12 4v16M12 8.500l5-2M12 13l7.500-3M12 17.500l6.500-2.500")
     val Bell = icon("M6 16.500v-6a6 6 0 0 1 12 0v6l1.500 1.500h-15zM10 20.500h4")
