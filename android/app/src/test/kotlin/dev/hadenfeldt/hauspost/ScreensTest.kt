@@ -42,6 +42,7 @@ import dev.hadenfeldt.hauspost.ui.PeekCard
 import dev.hadenfeldt.hauspost.ui.ReplyBarHeight
 import dev.hadenfeldt.hauspost.ui.SettingsScreen
 import dev.hadenfeldt.hauspost.ui.AccountScreen
+import dev.hadenfeldt.hauspost.ui.SearchScreen
 import dev.hadenfeldt.hauspost.ui.SpamScreen
 import dev.hadenfeldt.hauspost.ui.ToastBar
 import org.junit.Assert.assertEquals
@@ -57,6 +58,7 @@ import uniffi.hauspost.Account
 import uniffi.hauspost.Category
 import uniffi.hauspost.Draft
 import uniffi.hauspost.FoundAccount
+import uniffi.hauspost.Found
 import uniffi.hauspost.InboxRow
 import uniffi.hauspost.MailException
 import uniffi.hauspost.Message
@@ -448,6 +450,33 @@ class ScreensTest {
     }
 
     @Test fun spamOpen() = show("conversation-spam") { ConversationScreen(conversation.copy(spam = true), home, {}, null, {}, {}, {}, {}, {}) }
+
+    @Composable
+    private fun Searching(search: Search, onSearch: (String, Boolean) -> Unit = { _, _ -> }, onAccount: (Long?) -> Unit = {}, onOpen: (InboxRow) -> Unit = {}) =
+        SearchScreen(inbox, search, search.words, onSearch, onAccount, {}, onOpen, { _, _ -> })
+
+    private val found = Search("cabin plan", rows = new.take(1).map { Found(it, false) } + seen.map { Found(it.copy(preview = "Here is what we talked about."), true) })
+
+    @Test fun search() = show("search") { Searching(found) }
+
+    @Test fun searchLight() = show("search-light", dark = false) { Searching(found.copy(attached = true, account = 2, busy = true, failed = setOf(2L))) }
+
+    @Test fun searchStart() = show("search-start") { Searching(Search()) }
+
+    @Test fun searchFindsNothing() = show("search-nothing") { Searching(Search("xyzzy")) }
+
+    @Test fun searchChanges() {
+        val did = mutableListOf<String>()
+        compose.setContent { HauspostTheme { Searching(found, { text, attached -> did += "$text $attached" }, { did += "account $it" }, { did += it.sender }) } }
+        compose.onNodeWithText("With attachment").performClick()
+        compose.onNodeWithContentDescription("Clear").performClick()
+        compose.onNodeWithText("Tomás Rey").performClick()
+        assertEquals(listOf("cabin plan true", " false", "Tomás Rey"), did)
+    }
+
+    @Test fun conversationWithAttachment() = show("conversation-attachment") {
+        ConversationScreen(conversation.copy(messages = conversation.messages.map { it.copy(hasAttachment = true) }), home, {}, {}, {}, {}, {}, {}, {})
+    }
 
     @Test fun spam() = show("spam") { SpamScreen(inbox, listOf(prize) + seen, {}, {}) }
 

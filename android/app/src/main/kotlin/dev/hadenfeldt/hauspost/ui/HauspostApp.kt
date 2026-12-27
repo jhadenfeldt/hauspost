@@ -82,6 +82,7 @@ fun HauspostApp(model: MailViewModel) {
             val composing = model.composing
             val spam = state.spam
             val group = state.group
+            val search = state.search
             when {
                 !state.ready -> Unit
                 adding != null || state.accounts.isEmpty() -> {
@@ -112,6 +113,10 @@ fun HauspostApp(model: MailViewModel) {
                         onSort = model::sortSender, state.categories,
                         onPriority = { model.choosePriority(open.account, open.thread, it) }, onUnsubscribe = model::unsubscribe,
                     )
+                }
+                search != null -> {
+                    BackHandler(onBack = model::closeSearch)
+                    SearchScreen(state, search, model.searchText, model::search, model::searchIn, onBack = model::closeSearch, model::open, model::peek)
                 }
                 spam != null -> {
                     BackHandler(onBack = model::closeSpam)
@@ -268,7 +273,7 @@ private fun Home(state: UiState, model: MailViewModel) {
             onTab = model::showTab, onRefresh = model::refresh, onMore = model::loadMoreSeen,
             onOpen = model::open, onSwipe = model::swipe, onAllSeen = model::markAllSeen, onGroup = model::showGroup,
             onCompose = model::compose, onDrafts = { model.showDrafts(true) }, onAccount = model::editAccount, onToggle = model::toggleTab,
-            onOther = model::showOther, onPeek = model::peek,
+            onOther = model::showOther, onPeek = model::peek, onSearch = model::showSearch,
         )
     }
 }

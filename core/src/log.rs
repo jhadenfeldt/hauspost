@@ -114,7 +114,7 @@ pub(crate) fn imap(command: &str) -> String {
             ends
         });
         let end = end.unwrap_or(quoted.len());
-        let known = |name: &&str| *name == "INBOX" || name.is_empty() || name.starts_with("[Gmail]") || name.contains("category:") || *name == "in:inbox";
+        let known = |name: &&str| *name == "INBOX" || name.is_empty() || name.starts_with("[Gmail]") || crate::imap::GOOGLE_GROUPS.iter().any(|(search, _)| search == name) || *name == "in:inbox";
         shown += &rest[..start];
         shown += Some(&quoted[..end]).filter(known).unwrap_or("…");
         rest = quoted.get(end + 1..).unwrap_or_default();

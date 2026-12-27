@@ -104,6 +104,7 @@ fun InboxScreen(
     onOther: (Boolean) -> Unit = {},
     /** Shows a preview. Also says whether the conversation has been read. */
     onPeek: (InboxRow, Boolean) -> Unit = { _, _ -> },
+    onSearch: () -> Unit = {},
 ) {
     val palette = LocalPalette.current
     val accounts = state.accounts.associateBy { it.id }
@@ -115,7 +116,8 @@ fun InboxScreen(
         Column(Modifier.fillMaxSize().statusBarsPadding()) {
             Row(Modifier.padding(start = 6.dp, top = 8.dp, end = 6.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(Icons.Menu, stringResource(R.string.menu), onMenu)
-                Text(stringResource(R.string.inbox), Modifier.semantics { heading() }, fontSize = 20.sp, fontWeight = Strong)
+                Text(stringResource(R.string.inbox), Modifier.weight(1f).semantics { heading() }, fontSize = 20.sp, fontWeight = Strong)
+                IconButton(Icons.Search, stringResource(R.string.search), onSearch)
             }
             if (state.accounts.size > 1) Tabs(state, onTab, onToggle)
             state.halves?.let { HalfSwitch(it, state.other, onOther) }
@@ -243,7 +245,7 @@ private fun SmallButton(text: Int, onClick: () -> Unit) = TextButton(onClick) {
 }
 
 @Composable
-private fun Tabs(state: UiState, onTab: (Long?) -> Unit, onToggle: (Long) -> Unit) {
+internal fun Tabs(state: UiState, onTab: (Long?) -> Unit, onToggle: ((Long) -> Unit)?) {
     val palette = LocalPalette.current
     val together = stringResource(R.string.show_together)
     val tabs = listOf(Triple(null, stringResource(R.string.tab_all), null)) +
@@ -257,7 +259,7 @@ private fun Tabs(state: UiState, onTab: (Long?) -> Unit, onToggle: (Long) -> Uni
             // Looks lower than the space that can be touched.
             Row(
                 Modifier.clip(RoundedCornerShape(8.dp)).semantics { selected = on }
-                    .combinedClickable(role = Role.Tab, onLongClickLabel = together.takeIf { id != null }, onLongClick = id?.let { { onToggle(it) } }) { onTab(id) }
+                    .combinedClickable(role = Role.Tab, onLongClickLabel = together.takeIf { id != null && onToggle != null }, onLongClick = if (id != null && onToggle != null) ({ onToggle(id) }) else null) { onTab(id) }
                     .heightIn(min = 48.dp).padding(vertical = 6.dp)
                     .clip(RoundedCornerShape(8.dp)).background(if (on) palette.selected else palette.background)
                     .heightIn(min = 36.dp).padding(horizontal = 12.dp),
@@ -336,7 +338,7 @@ internal fun Section(title: String, action: @Composable () -> Unit = {}) =
     }
 
 @Composable
-internal fun NewRow(row: InboxRow, account: Account, showAccount: Boolean, onPeek: (() -> Unit)? = null, onOpen: () -> Unit) {
+internal fun NewRow(row: InboxRow, account: Account, showAccount: Boolean, onPeek: (() -> Unit)? = null, seen: Boolean = false, onOpen: () -> Unit) {
     val palette = LocalPalette.current
     Row(
         Modifier.fillMaxWidth().background(palette.background).opens(onPeek, onOpen).height(IntrinsicSize.Min).padding(horizontal = 16.dp, vertical = 11.dp),
@@ -348,14 +350,14 @@ internal fun NewRow(row: InboxRow, account: Account, showAccount: Boolean, onPee
         Column(Modifier.weight(1f), Arrangement.spacedBy(1.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Row(Modifier.weight(1f), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-                    Text(sender, Modifier.weight(1f, fill = false), fontSize = 16.sp, fontWeight = Strong, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(sender, Modifier.weight(1f, fill = false), fontSize = 16.sp, fontWeight = if (seen) FontWeight.Normal else Strong, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (row.messages > 1u) Small("${row.messages}")
                 }
-                if (row.hasAttachment) Glyph(Icons.Clip, stringResource(R.string.has_attachment), Modifier.size(14.dp), palette.faint)
+                if (row.hasAttachment) Clip()
                 if (showAccount) Small(account.name)
                 Small(shortTime(LocalContext.current, row.receivedAt))
             }
-            Line(row.subject.ifEmpty { stringResource(R.string.no_subject) })
+            Line(row.subject.ifEmpty { stringResource(R.string.no_subject) }, faint = seen)
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (row.possibleSpam) {
                     Glyph(Icons.Spam, null, Modifier.size(16.dp))
@@ -399,6 +401,7 @@ internal fun SeenRow(row: InboxRow, account: Account, suspicious: Boolean = row.
         Line(knownName(row.sender, row.address, suspicious), Modifier.width(with(LocalDensity.current) { 14.sp.toDp() * 8 }.coerceAtMost(160.dp)))
         if (row.possibleSpam) Glyph(Icons.Spam, stringResource(R.string.possible_spam), Modifier.size(16.dp))
         Line(row.subject.ifEmpty { stringResource(R.string.no_subject) }, Modifier.weight(1f), faint = true)
+        if (row.hasAttachment) Clip()
         Small(shortTime(LocalContext.current, row.receivedAt))
     }
 }
@@ -408,6 +411,9 @@ private fun Line(text: String, modifier: Modifier = Modifier, faint: Boolean = f
     text, modifier, if (faint) LocalPalette.current.faint else LocalPalette.current.ink,
     maxLines = 1, overflow = TextOverflow.Ellipsis,
 )
+
+@Composable
+internal fun Clip() = Glyph(Icons.Clip, stringResource(R.string.has_attachment), Modifier.size(14.dp), LocalPalette.current.faint)
 
 @Composable
 private fun Small(text: String) = Text(text, color = LocalPalette.current.faint, fontSize = 12.sp, maxLines = 1)

@@ -1,6 +1,7 @@
 //! The engine against a scripted server, for things a real one will not do on demand.
 
 use hauspost_core::*;
+use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -87,6 +88,13 @@ impl Backend for Fake {
     }
     fn emails(&self, _: &str, ids: &[String]) -> Result<Vec<Email>> {
         Ok(self.mail.lock().unwrap().iter().filter(|e| ids.contains(&e.id)).cloned().collect())
+    }
+    fn search(&self, _: &str, words: &[String], attached: bool, skip: &[String], limit: usize) -> Result<Vec<Email>> {
+        self.check()?;
+        // It also knows the text of each, "Text of" and the id.
+        let fits = |e: &&Email| words.iter().all(|w| format!("{} text of {}", e.subject, e.id).to_lowercase().contains(w));
+        let mail = self.mail.lock().unwrap();
+        Ok(mail.iter().filter(|e| e.mailboxes.iter().any(|m| !skip.contains(m)) && (!attached || e.has_attachment)).filter(fits).take(limit).cloned().collect())
     }
     fn written(&self, _: &str, _: &str, limit: u32) -> Result<Vec<Written>> {
         self.check()?;
@@ -1031,7 +1039,7 @@ fn what_was_read_is_sorted_too() {
 fn pages_of_a_large_archive_open_quickly() {
     let engine = Engine::in_memory().unwrap();
     let a = add(&engine, "a");
-    let mail = (1..=20_000).map(|n| Email { seen: true, received_at: n * 600, ..about(n, if n % 20 == 0 { "Please" } else { "Notes" }) });
+    let mail = (1..=20_000).map(|n| Email { seen: true, received_at: n * 600, preview: "A few words of text ".repeat(12), ..about(n, if n % 20 == 0 { "Please" } else { "Notes" }) });
     sync_all(&engine, a, &Fake { page_size: Some(2000), ..Fake::with(mail.collect()) });
     let (_, model) = words();
     while engine.sort_by_priority(&model, 50).unwrap() {}
@@ -1040,4 +1048,51 @@ fn pages_of_a_large_archive_open_quickly() {
     assert_eq!(engine.inbox(None, Section::SeenOther, 0, 100).unwrap().len(), 100);
     println!("both pages: {:?}", start.elapsed());
     assert!(start.elapsed() < Duration::from_secs(1), "{:?}", start.elapsed());
+    for words in ["please", "nothing like it"] {
+        let start = std::time::Instant::now();
+        let found = engine.search(words, false, &HashMap::new(), 200).unwrap().len();
+        println!("search: {found} in {:?}", start.elapsed());
+        assert!(start.elapsed() < Duration::from_secs(1), "{:?}", start.elapsed());
+    }
+}
+
+#[test]
+fn search_finds_what_is_here_and_what_the_server_has() {
+    let engine = Engine::in_memory().unwrap();
+    let (a, b) = (add(&engine, "a"), add(&engine, "b"));
+    let filed = |n, subject| Email { mailboxes: vec!["old".into()], ..about(n, subject) };
+    let first = Fake::with(vec![
+        about(1, "Grüße aus MÜNCHEN"), Email { seen: true, has_attachment: true, ..about(2, "Invoice for March") },
+        Email { mailboxes: vec!["junk".into()], ..about(3, "Invoice, pay now") }, filed(4, "Invoice for May"),
+    ]);
+    let second = Fake::with(vec![about(5, "Your invoice")]);
+    sync_all(&engine, a, &first);
+    sync_all(&engine, b, &second);
+    let none = HashMap::new();
+    let find = |words: &str, attached, found: &HashMap<_, _>| {
+        engine.search(words, attached, found, 100).unwrap().into_iter().map(|f| f.row.thread).collect::<Vec<_>>().join(" ")
+    };
+    // On the phone, in any case and order. Mail in Junk is left out.
+    assert_eq!(find(" INVOICE ", false, &none), "t5 t2");
+    assert_eq!(find("march inv", false, &none), "t2");
+    assert_eq!(find("münchen", false, &none), "t1");
+    assert_eq!(find("", true, &none), "t2");
+    assert_eq!((find("", false, &none), find("\"", false, &none)), (String::new(), String::new()));
+    assert_eq!(engine.search("inv", false, &none, 100).unwrap().iter().map(|f| f.seen).collect::<Vec<_>>(), [false, true]);
+
+    // The server knows older mail, which stays here, and texts.
+    let ids = engine.search_server(a, "invoice", false, 100, &first).unwrap();
+    assert_eq!(ids.len(), 2);
+    assert_eq!(find("invoice", false, &none), "t5 t4 t2");
+    assert_eq!(threads(&engine, Some(a), Section::New), ["t1"]); // it is not in the inbox
+    let ids = engine.search_server(a, "text of", false, 100, &first).unwrap();
+    assert_eq!(find("text of", false, &HashMap::from([(a, ids)])), "t4 t2 t1");
+    assert!(engine.search_server(a, "", false, 100, &first).unwrap().is_empty());
+
+    // Opening mail that was filed away unread marks it as read, and asking again does not undo that.
+    engine.mark_seen(a, "t4", true).unwrap();
+    engine.search_server(a, "invoice", false, 100, &first).unwrap();
+    assert!(engine.search("may", false, &none, 100).unwrap()[0].seen);
+    sync_all(&engine, a, &first);
+    assert!(first.mail.lock().unwrap().iter().any(|e| e.thread == "t4" && e.seen));
 }

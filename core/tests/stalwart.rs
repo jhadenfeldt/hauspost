@@ -63,7 +63,10 @@ impl Person {
 
     /// Stores a message with these headers in a mailbox, as another mail program would.
     fn import(&self, mailbox: &str, subject: &str, headers: &str) {
-        let text = format!("{headers}Subject: {subject}\r\nMessage-ID: <{subject}@example.net>\r\n\r\nHi\r\n");
+        self.import_raw(mailbox, &format!("{headers}Subject: {subject}\r\nMessage-ID: <{subject}@example.net>\r\n\r\nHi\r\n"));
+    }
+
+    fn import_raw(&self, mailbox: &str, text: &str) {
         use base64::Engine as _;
         let got = jmap_using(self.user, &["core", "mail", "blob"], json!([
             ["Blob/upload", { "accountId": self.remote, "create": { "b": { "data": [{ "data:asBase64": base64::engine::general_purpose::STANDARD.encode(text) }] } } }, "0"],
@@ -433,4 +436,35 @@ fn the_server_reports_new_mail() {
     told.recv_timeout(Duration::from_secs(10)).expect("no report of reading");
     engine.sync(c, &carol).unwrap();
     assert!(engine.notices().unwrap().is_empty());
+}
+
+#[test]
+#[ignore = "needs dev/stalwart.sh up"]
+fn searches_mail_that_is_not_on_the_phone() {
+    let _turn = my_turn();
+    let bob = sign_in("bob");
+    let account = bob.accounts()[0].clone();
+    let person = Person::start_empty("bob", &account.id);
+    person.receive("one", 1);
+    let engine = Engine::in_memory().unwrap();
+    let b = engine.add_account(&SERVER, "bob", &account).unwrap();
+    sync_all(&engine, b, &bob);
+    let sent = bob.mailboxes(&account.id).unwrap().into_iter().find(|m| m.role.as_deref() == Some("sent")).unwrap().id;
+    let mixed = "MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=b\r\n";
+    let text = "--b\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nDie Schlüssel für Köln\r\n--b\r\nContent-Type: application/pdf\r\nContent-Disposition: attachment; filename=a.pdf\r\n\r\nx\r\n--b--\r\n";
+    person.import_raw(&sent, &format!("From: bob@example.org\r\nSubject: two\r\nMessage-ID: <two@example.net>\r\n{mixed}\r\n{text}"));
+    let find = |words: &str, attached| {
+        let start = std::time::Instant::now();
+        let ids = engine.search_server(b, words, attached, 50, &bob).unwrap();
+        println!("server: {:?}", start.elapsed());
+        let found = engine.search(words, attached, &std::collections::HashMap::from([(b, ids)]), 50).unwrap();
+        found.into_iter().map(|f| f.row.subject).collect::<Vec<_>>()
+    };
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while find("schlüssel köln", false) != ["two"] || find("spare tin", false) != ["one"] {
+        assert!(std::time::Instant::now() < end, "{:?}", find("schlüssel köln", false)); // it takes a moment to read new mail
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    assert_eq!(find("", true), ["two"]);
+    assert!(find("spare köln", false).is_empty());
 }

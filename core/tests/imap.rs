@@ -490,3 +490,32 @@ fn the_server_reports_new_mail() {
         assert!(subjects(&engine, Section::New).contains(&subject.to_string()));
     }
 }
+
+#[test]
+#[ignore = "needs dev/stalwart.sh up"]
+fn searches_every_folder() {
+    let _turn = my_turn();
+    let person = Person::start_empty("alice");
+    person.simple(1, "one");
+    let alice = sign_in("alice");
+    let engine = Engine::in_memory().unwrap();
+    let a = add(&engine, &alice);
+    sync_all(&engine, a, &alice);
+    let more = "MIME-Version: 1.0\nContent-Type: multipart/mixed; boundary=b\n";
+    let parts = "--b\nContent-Type: text/plain; charset=utf-8\n\nDie Schlüssel für Köln\n--b\nContent-Type: application/pdf\nContent-Disposition: attachment; filename=a.pdf\n\nx\n--b--\n";
+    person.receive("sent", 2, &format!("From: Alex <alice@example.org>\nSubject: two\nMessage-ID: <two@example.net>\n{more}\n{parts}"));
+    person.receive("trash", 3, &plain("three", ""));
+    let find = |words: &str, attached| {
+        let ids = engine.search_server(a, words, attached, 50, &alice).unwrap();
+        let found = engine.search(words, attached, &std::collections::HashMap::from([(a, ids)]), 50).unwrap();
+        found.into_iter().map(|f| f.row.subject).collect::<Vec<_>>()
+    };
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while find("schlüssel köln", false) != ["two"] {
+        assert!(std::time::Instant::now() < end, "{:?}", find("schlüssel köln", false)); // it takes a moment to read new mail
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    assert_eq!(find("spare tin", false), ["one"]); // not what was deleted
+    assert_eq!(find("", true), ["two"]);
+    assert!(find("spare köln", false).is_empty());
+}

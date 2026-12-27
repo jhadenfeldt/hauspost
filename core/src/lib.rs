@@ -19,7 +19,7 @@ pub use backend::{Backend, Body, Category, Change, Email, EmailUpdate, Envelope,
 pub use engine::{Engine, Undo};
 pub use imap::{ImapBackend, find_server, with_login};
 pub use jmap::{Credentials, JmapBackend, discover};
-pub use store::{Account, Draft, DraftState, InboxRow, Message, NewMail, Notice, Section, Sender, Sorting};
+pub use store::{Account, Draft, DraftState, Found, InboxRow, Message, NewMail, Notice, Section, Sender, Sorting};
 pub use text::{Address, parse_addresses};
 pub use unsubscribe::Unsubscribe;
 

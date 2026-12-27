@@ -36,6 +36,19 @@
     <string name="deleted">Deleted</string>
     <string name="no_subject">(no subject)</string>
     <string name="has_attachment">Has attachment</string>
+    <string name="search">Search</string>
+    <string name="search_mail">Search mail</string>
+    <string name="search_close">Close search</string>
+    <string name="search_clear">Clear</string>
+    <string name="with_attachment">With attachment</string>
+    <string name="search_hint">Searches all accounts, on this phone and on the server.</string>
+    <string name="search_nothing">Nothing found</string>
+    <string name="searching">Searching the server…</string>
+    <string name="search_failed">%1$s could not be searched on the server. This is what is on the phone.</string>
+    <plurals name="search_found">
+        <item quantity="one">%1$d conversation</item>
+        <item quantity="other">%1$d conversations</item>
+    </plurals>
 
     <string name="new_message">New message</string>
     <string name="reply">Reply</string>

@@ -162,6 +162,18 @@ pub struct Message {
     /// How to get no more of this mail.
     #[uniffi(default = None)]
     pub unsubscribe: Option<Unsubscribe>,
+    #[uniffi(default = false)]
+    pub has_attachment: bool,
+}
+
+/// How many conversations of each account a search shows.
+const MOST_FOUND: u32 = 200;
+
+/// A conversation with mail that was searched for.
+#[derive(uniffi::Record)]
+pub struct Found {
+    pub row: InboxRow,
+    pub seen: bool,
 }
 
 #[derive(uniffi::Enum)]
@@ -631,6 +643,18 @@ impl Mail {
         Ok(self.engine.inbox(accounts, section, 0, limit)?.into_iter().map(Into::into).collect())
     }
 
+    /// Conversations of every account with mail that has all these words, newest first, from what is on this device.
+    /// `found` is what `search_server` returned, for each account.
+    pub fn search(&self, words: String, attached: bool, found: HashMap<i64, Vec<String>>) -> Result<Vec<Found>> {
+        let found = self.engine.search(&words, attached, &found, MOST_FOUND)?;
+        Ok(found.into_iter().map(|f| Found { row: f.row.into(), seen: f.seen }).collect())
+    }
+
+    /// Lets the server search all mail of an account. Returns what to pass to `search`. Uses the network.
+    pub fn search_server(&self, account: i64, words: String, attached: bool) -> Result<Vec<String>> {
+        self.with_backend(account, |backend| self.engine.search_server(account, &words, attached, MOST_FOUND / 2, backend))
+    }
+
     /// How much is stored, to understand how long things take.
     pub fn sizes(&self) -> Result<String> {
         Ok(self.engine.sizes()?)
@@ -721,6 +745,7 @@ impl Mail {
                 recipients: everyone().map(name).collect::<Vec<_>>().join(", "),
                 to_others,
                 possible_spam: m.possible_spam,
+                has_attachment: m.has_attachment,
                 subject: m.subject,
                 preview: m.preview,
                 received_at: m.received_at,

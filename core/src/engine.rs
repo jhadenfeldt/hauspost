@@ -1,7 +1,7 @@
 use crate::backend::*;
 use crate::log::{note, went};
 use crate::profile::{self, Held, hold};
-use crate::store::{Account, Draft, DraftState, InboxRow, Message, NEW_ARCHIVE, NewMail, Notice, Section, Sender, Sorting, Source, Store};
+use crate::store::{Account, Draft, DraftState, Found, InboxRow, Message, NEW_ARCHIVE, NewMail, Notice, Section, Sender, Sorting, Source, Store};
 use crate::text::{Address, html_to_text, join, parse_addresses, reply_subject, with_quote};
 use crate::unsubscribe::{self, Unsubscribe};
 use crate::{Error, Result};
@@ -286,6 +286,29 @@ impl Engine {
         self.store().save_conversation(account, &messages)
     }
 
+    /// Conversations with mail that has all these words, newest first, of every account. `found` is mail of which a
+    /// server said that it has them, by [`Engine::search_server`]. What is stored here is searched for the rest.
+    pub fn search(&self, words: &str, attached: bool, found: &HashMap<i64, Vec<String>>, limit: u32) -> Result<Vec<Found>> {
+        let words = search_words(words);
+        if words.is_empty() && !attached { Ok(Vec::new()) } else { self.reader().search(&words, attached, found, limit) }
+    }
+
+    /// Lets the server search all mail of an account, and keeps what it finds. Returns the ids. This does not wait
+    /// for a sync, which looks after mail that is stored already, so only what is not stored is added.
+    pub fn search_server(&self, account: i64, words: &str, attached: bool, limit: u32, backend: &dyn Backend) -> Result<Vec<String>> {
+        let words = search_words(words);
+        if words.is_empty() && !attached {
+            return Ok(Vec::new());
+        }
+        let mut skip = Vec::new();
+        for role in [Role::Junk, Role::Trash, Role::Drafts] {
+            skip.extend(self.reader().mailbox(account, role)?);
+        }
+        let emails = backend.search(&self.remote_id(account)?, &words, attached, &skip, limit as usize)?;
+        self.store().add_emails(account, &emails)?;
+        Ok(emails.into_iter().map(|e| e.id).collect())
+    }
+
     fn exchange_lock(&self, account: i64) -> Arc<Mutex<()>> {
         lock(&self.syncing).entry(account).or_default().clone()
     }
@@ -297,12 +320,12 @@ impl Engine {
 
     pub fn mark_seen(&self, account: i64, thread: &str, seen: bool) -> Result<()> {
         let mut store = self.store();
-        let updates: Vec<_> = store
-            .thread_in(Role::Inbox, account, thread)?
-            .into_iter()
-            .filter(|(_, was, _)| *was != seen)
-            .map(|(id, ..)| (id, EmailUpdate::Seen(seen)))
-            .collect();
+        let ids: Vec<String> = if seen {
+            store.unread_in(account, thread)? // also what was archived unread
+        } else {
+            store.thread_in(Role::Inbox, account, thread)?.into_iter().filter(|(_, seen, _)| *seen).map(|(id, ..)| id).collect()
+        };
+        let updates: Vec<_> = ids.into_iter().map(|id| (id, EmailUpdate::Seen(seen))).collect();
         store.enqueue(account, &updates)
     }
 
@@ -850,4 +873,9 @@ impl Engine {
         }
         Ok(())
     }
+}
+
+/// Quotes would mean something to some servers only.
+fn search_words(text: &str) -> Vec<String> {
+    text.split_whitespace().map(|w| w.replace(['"', '\0'], "").to_lowercase()).filter(|w| !w.is_empty()).collect()
 }

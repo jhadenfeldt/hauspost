@@ -86,6 +86,15 @@ impl Gmail {
             if lines.read_line(&mut line)? == 0 {
                 return Ok(());
             }
+            // A search for text that is not ASCII, which comes on its own.
+            if let Some((start, size)) = line.trim_end().strip_suffix('}').and_then(|l| l.rsplit_once('{')).filter(|_| line.contains(" SEARCH ")) {
+                assert!(start.contains(" SEARCH CHARSET UTF-8 X-GM-RAW "), "{line}");
+                write!(out, "+ go ahead\r\n")?;
+                out.flush()?;
+                let mut text = vec![0; size.parse::<usize>().unwrap() + 2];
+                std::io::Read::read_exact(&mut lines, &mut text)?;
+                line = format!("{}\"{}\"\r\n", start.replace("CHARSET UTF-8 ", ""), String::from_utf8(text).unwrap().trim_end());
+            }
             let (tag, command) = line.trim_end().split_once(' ').unwrap();
             let mut s = self.state();
             s.commands.push(command.into());
@@ -125,7 +134,8 @@ impl Gmail {
                         continue;
                     }
                     let uids: Vec<_> = s.mail.iter().filter(|m| shows(m, &folder)).filter(|m| match (words[2], *words.get(3).unwrap_or(&"")) {
-                        ("X-GM-RAW", _) => { assert_eq!(what, "X-GM-RAW \"in:inbox\""); shows(m, "INBOX") }
+                        ("X-GM-RAW", "\"in:inbox\"") => shows(m, "INBOX"),
+                        ("X-GM-RAW", _) => what["X-GM-RAW ".len()..].trim_matches('"').split(' ').all(|w| m.raw.to_lowercase().contains(w)),
                         // The tab a message is in, written into it by the test.
                         ("UID", set) if what.contains("category:") => in_set(m.uid, set) && m.raw.lines().find_map(|l| l.strip_prefix("Tab: ")).is_some_and(|tab| what.contains(&format!("category:{tab}"))),
                         ("X-GM-MSGID", id) => m.msgid.to_string() == id,
@@ -439,4 +449,21 @@ fn many_changes_at_once_do_not_start_over() {
     engine.sync(a, &server).unwrap();
     assert_eq!(engine.new_count(None).unwrap(), 2300);
     assert!(gmail.state().commands.iter().all(|c| !c.contains("BODY")));
+}
+
+#[test]
+fn searches_all_mail_at_once() {
+    let gmail = Gmail::start();
+    gmail.receive(ALL, &["\\Inbox"], 1, 1, raw("Invoice", ""));
+    let (engine, account, backend) = start(&gmail);
+    gmail.receive(ALL, &[], 2, 2, raw("Old invoice", "X-Note: Grüße aus Köln\r\n"));
+    gmail.receive(SPAM, &[], 3, 3, raw("Fake invoice", ""));
+    let find = |words: &str| {
+        let ids = engine.search_server(account, words, false, 50, &backend).unwrap();
+        let found = engine.search(words, false, &std::collections::HashMap::from([(account, ids)]), 50).unwrap();
+        found.into_iter().map(|f| f.row.subject).collect::<Vec<_>>()
+    };
+    assert_eq!(find("Invoice"), ["Old invoice", "Invoice"]);
+    assert_eq!(find("köln invoice"), ["Old invoice"]);
+    assert!(find("nothing").is_empty());
 }

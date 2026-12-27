@@ -25,6 +25,7 @@ import kotlinx.coroutines.withContext
 import uniffi.hauspost.Account
 import uniffi.hauspost.Category
 import uniffi.hauspost.Draft
+import uniffi.hauspost.Found
 import uniffi.hauspost.FoundAccount
 import uniffi.hauspost.InboxRow
 import uniffi.hauspost.Mail
@@ -73,6 +74,8 @@ data class UiState(
     val senders: List<Sender> = emptyList(),
     val drafts: List<Draft> = emptyList(),
     val showDrafts: Boolean = false,
+    /** What was searched for, while that screen is open. */
+    val search: Search? = null,
     /** What is in Junk, while that screen is open. */
     val spam: List<InboxRow>? = null,
     /** What is chosen on the Notifications screen, while that is open. */
@@ -100,6 +103,25 @@ data class UiState(
     /** What is new on the page on screen. */
     val page get() = if (halves != null && other) rest else new
     val pageSeen get() = if (halves != null && other) seenRest else seen
+}
+
+data class Search(
+    val words: String = "",
+    /** Only mail with an attachment. */
+    val attached: Boolean = false,
+    /** The account whose mail is shown, or null for all. */
+    val account: Long? = null,
+    /** Of every account. */
+    val rows: List<Found> = emptyList(),
+    /** What the servers found, by account. */
+    val onServer: Map<Long, List<String>> = emptyMap(),
+    /** The servers are still looking. */
+    val busy: Boolean = false,
+    /** Accounts whose server could not be asked. */
+    val failed: Set<Long> = emptySet(),
+) {
+    val asked get() = words.isNotBlank() || attached
+    val shown get() = rows.filter { account == null || it.row.account == account }
 }
 
 data class Halves(val priority: Int, val other: Int)
@@ -238,6 +260,13 @@ class MailViewModel(
     private var autosave: Job? = null
     private var lookup: Job? = null
     private var peeking: Job? = null
+
+    /** What is in the search field. Compose state for the same reason. */
+    var searchText by mutableStateOf("")
+        private set
+    private var searching: Job? = null
+    /** One search at a time for each account. While the user types, only the newest is left to wait. */
+    private val searches = mutableMapOf<Long, Mutex>()
     private var signingIn: Job? = null
 
     private val priority by lazy { openPriority(mail) }
@@ -299,6 +328,9 @@ class MailViewModel(
                 senders = mail.senders(),
                 drafts = Log.timed("inbox: drafts") { mail.drafts() },
                 spam = if (_state.value.spam != null) mail.spam() else null,
+                search = _state.value.search?.let { search ->
+                    if (search.asked) search.copy(rows = Log.timed("search: on the phone") { mail.search(search.words, search.attached, search.onServer) }) else search
+                },
             ) to open?.let {
                 it.copy(
                     messages = Log.timed("inbox: open mail") { mail.conversation(it.account, it.thread, it.spam) },
@@ -318,6 +350,8 @@ class MailViewModel(
                 counts = inbox.counts,
                 senders = inbox.senders,
                 drafts = inbox.drafts,
+                // What it looks for may have changed by now. Then that search shows its own.
+                search = now.search?.let { if (it.words == inbox.search?.words && it.attached == inbox.search.attached && it.onServer == inbox.search.onServer) it.copy(rows = inbox.search.rows) else it },
                 spam = if (now.spam != null) inbox.spam ?: now.spam else null,
                 tabs = if (now.tabs == tabs) inbox.tabs else now.tabs,
                 new = if (now.tabs == tabs) inbox.new else now.new,
@@ -665,6 +699,58 @@ class MailViewModel(
 
     fun dismiss(toast: Toast) = _state.update { if (it.toast === toast) it.copy(toast = null) else it }
 
+    // ---- Search ----
+
+    fun showSearch() {
+        searchText = ""
+        _state.update { it.copy(search = Search()) }
+    }
+
+    fun closeSearch() {
+        searching?.cancel()
+        _state.update { it.copy(search = null) }
+    }
+
+    fun searchIn(account: Long?) = _state.update { it.copy(search = it.search?.copy(account = account)) }
+
+    /** Shows what is on the phone at once, and lets the servers look through the rest once the user stops typing. */
+    fun search(text: String, attached: Boolean = _state.value.search?.attached == true) {
+        searchText = text
+        val words = text.trim()
+        val before = _state.value.search ?: return
+        if (before.words == words && before.attached == attached) return
+        searching?.cancel()
+        val ask = attached || words.length > 1
+        _state.update { it.copy(search = it.search?.copy(words = words, attached = attached, onServer = emptyMap(), failed = emptySet(), busy = ask)) }
+        fun update(change: (Search) -> Search) = _state.update { now ->
+            now.copy(search = now.search?.let { if (it.words == words && it.attached == attached) change(it) else it })
+        }
+        searching = viewModelScope.launch {
+            suspend fun look() {
+                val onServer = _state.value.search?.onServer ?: return
+                val rows = withContext(io) { Log.timed("search: on the phone") { mail.search(words, attached, onServer) } }
+                update { if (it.onServer == onServer) it.copy(rows = rows) else it }
+            }
+            look()
+            if (!ask) return@launch
+            delay(SEARCH_DELAY)
+            _state.value.accounts.map { account ->
+                launch {
+                    searches.getOrPut(account.id) { Mutex() }.withLock {
+                        try {
+                            val found = withContext(io) { Log.timed("search: on the server") { mail.searchServer(account.id, words, attached) } }
+                            update { it.copy(onServer = it.onServer + (account.id to found)) }
+                        } catch (_: MailException) {
+                            update { it.copy(failed = it.failed + account.id) }
+                        }
+                    }
+                    look()
+                }
+            }.joinAll()
+            update { it.copy(busy = false) }
+        }
+    }
+
     // ---- Spam ----
 
     fun showSpam() {
@@ -788,7 +874,7 @@ class MailViewModel(
                 if (mail.accounts().any { it.id == account }) mail.conversation(account, thread, false).lastOrNull() else null
             } ?: return@launch
             stopAdding()
-            _state.update { it.copy(spam = null, group = null, showDrafts = false, delivery = null, showSettings = false, log = null, editing = null) }
+            _state.update { it.copy(spam = null, search = null, group = null, showDrafts = false, delivery = null, showSettings = false, log = null, editing = null) }
             open(account, thread, newest.subject)
         }
     }
@@ -1024,6 +1110,7 @@ class MailViewModel(
 
         /** Time to press Undo. A little longer than the button is there. */
         const val SEND_DELAY = 7_000L
+        const val SEARCH_DELAY = 400L
     }
 }
 

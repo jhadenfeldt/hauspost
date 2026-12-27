@@ -33,7 +33,7 @@ const LIST_HEADERS: &str = "BODY.PEEK[HEADER.FIELDS (FROM SUBJECT MESSAGE-ID REF
     LIST-UNSUBSCRIBE LIST-ID LIST-POST PRECEDENCE AUTO-SUBMITTED FEEDBACK-ID)]";
 const SENT_HEADERS: &str = "BODY.PEEK[HEADER.FIELDS (TO CC BCC MESSAGE-ID REFERENCES IN-REPLY-TO)]";
 /// How to search for Google's own groups. Its other tabs, Social and Forums, are Updates here too.
-const GOOGLE_GROUPS: [(&str, Category); 3] = [
+pub(crate) const GOOGLE_GROUPS: [(&str, Category); 3] = [
     ("category:primary", Category::Primary),
     ("{category:updates category:social category:forums}", Category::Updates),
     ("category:promotions", Category::Promotions),
@@ -269,17 +269,53 @@ impl Session {
     }
 
     fn search(&mut self, folder: &str, what: &str) -> Result<Vec<u32>> {
+        self.search_text(folder, what, None)
+    }
+
+    /// Like `search`, with a text at the end that is not just ASCII, so it has to be sent on its own.
+    fn search_text(&mut self, folder: &str, what: &str, text: Option<&str>) -> Result<Vec<u32>> {
         self.enter(folder)?;
         let (mut found, mut below) = (Vec::new(), None);
         loop {
             let rest = older(below).map(|set| format!("UID {set} ")).unwrap_or_default();
-            let answer = self.connection.run(&format!("UID SEARCH {rest}{what}"))?;
+            let answer = match text {
+                None => self.connection.run(&format!("UID SEARCH {rest}{what}"))?,
+                Some(text) => self.connection.run_with(&format!("UID SEARCH CHARSET UTF-8 {rest}{what} {{{}}}", text.len()), text.as_bytes())?,
+            };
             found.extend(answer.lines("SEARCH").flatten().filter_map(|n| n.number()).map(|n| n as u32));
             match goes_on(below, answer.stopped_at()) {
                 Some(stop) => below = Some(stop),
                 None => return Ok(found),
             }
         }
+    }
+
+    /// Messages with all these words. Only Gmail also looks for attachments.
+    fn look_for(&mut self, folder: &str, words: &[String], attached: bool) -> Result<Vec<u32>> {
+        if self.gmail {
+            let mut all = words.join(" ");
+            if attached {
+                all += " has:attachment";
+            }
+            return if all.is_ascii() { self.search(folder, &format!("X-GM-RAW {}", quote(&all)?)) } else { self.search_text(folder, "X-GM-RAW", Some(&all)) };
+        }
+        let (plain, other): (Vec<&String>, Vec<&String>) = words.iter().partition(|w| w.is_ascii());
+        let mut found: Option<HashSet<u32>> = None;
+        let mut keep = |uids: Vec<u32>| {
+            let uids: HashSet<u32> = uids.into_iter().collect();
+            found = Some(match found.take() {
+                Some(before) => &before & &uids,
+                None => uids,
+            });
+        };
+        if !plain.is_empty() || other.is_empty() {
+            let plain = plain.into_iter().map(|w| Ok(format!(" TEXT {}", quote(w)?))).collect::<Result<String>>()?;
+            keep(self.search(folder, &format!("UNDELETED{plain}"))?);
+        }
+        for word in other {
+            keep(self.search_text(folder, "TEXT", Some(word))?);
+        }
+        Ok(found.unwrap_or_default().into_iter().collect())
     }
 
     /// Which of these messages are still there.
@@ -886,6 +922,51 @@ impl Backend for ImapBackend {
                 if s.enter(&folder)? == validity {
                     emails.extend(s.read(&folder, &uids, true)?.into_iter().map(|(_, email, _)| email));
                 }
+            }
+            Ok(emails)
+        })
+    }
+
+    fn search(&self, _: &str, words: &[String], attached: bool, skip: &[String], limit: usize) -> Result<Vec<Email>> {
+        self.with(|s| {
+            // Gmail keeps everything in one folder.
+            let all_mail = s.folder(Role::Archive).filter(|_| s.gmail);
+            let folders = match all_mail {
+                Some(folder) => vec![folder],
+                None => s.folders.iter().map(|f| f.id.clone()).filter(|id| !skip.contains(id)).collect(),
+            };
+            let look = attached && !s.gmail;
+            let (mut found, mut refused, mut searched) = (Vec::new(), None, false);
+            for folder in folders {
+                let mut uids = match s.look_for(&folder, words, attached) {
+                    Ok(uids) => uids,
+                    Err(e @ Error::Protocol(_)) => {
+                        refused = Some(e); // one folder that cannot be read does not matter
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                };
+                searched = true;
+                uids.sort_unstable_by(|a, b| b.cmp(a));
+                uids.truncate(if look { limit * 5 } else { limit });
+                let got = s.fetch(&folder, &uids, if look { "INTERNALDATE BODYSTRUCTURE" } else { "INTERNALDATE" })?;
+                for (uid, items) in got {
+                    let fits = !look || mime::parts(get(&items, "BODYSTRUCTURE").unwrap_or(&Item::Nil)).iter().any(|p| p.attached);
+                    if let Some(at) = received_at(&items).filter(|_| fits) {
+                        found.push((at, folder.clone(), uid));
+                    }
+                }
+            }
+            if let Some(refused) = refused.filter(|_| !searched) {
+                return Err(refused);
+            }
+            found.sort_by(|a, b| b.cmp(a));
+            found.truncate(limit);
+            let mut places: BTreeMap<String, Vec<u32>> = BTreeMap::new();
+            found.into_iter().for_each(|(_, folder, uid)| places.entry(folder).or_default().push(uid));
+            let mut emails = Vec::new();
+            for (folder, uids) in places {
+                emails.extend(s.read(&folder, &uids, true)?.into_iter().map(|(_, email, _)| email));
             }
             Ok(emails)
         })

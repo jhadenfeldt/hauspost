@@ -51,11 +51,12 @@ class StalwartTest {
         return call.inputStream.reader().readText()
     }
 
-    private fun MailViewModel.until(what: String, condition: (UiState) -> Boolean): UiState {
+    /** With [timePasses], the app's clock moves too. Otherwise it stands still. */
+    private fun MailViewModel.until(what: String, timePasses: Boolean = false, condition: (UiState) -> Boolean): UiState {
         val end = System.nanoTime() + 20_000_000_000
         while (!condition(state.value)) {
             check(System.nanoTime() < end) { "Waited for: $what. State: ${state.value}" }
-            shadowOf(Looper.getMainLooper()).idle()
+            if (timePasses) shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(10)) else shadowOf(Looper.getMainLooper()).idle()
             Thread.sleep(10)
         }
         return state.value
@@ -164,6 +165,25 @@ class StalwartTest {
         val toast = model.until("archived") { it.toast != null && it.seen.isEmpty() && it.open == null }.toast!!
         model.undo(toast)
         model.until("back again") { it.seen.size == 1 && it.toast == null }
+
+        // Search, first here and then on the server.
+        model.showSearch()
+        model.search("grüße")
+        model.until("found here") { it.search?.rows?.isNotEmpty() == true }
+        model.search("gr")
+        model.search("feiertage")
+        val hit = model.until("found", timePasses = true) { it.search?.run { !busy && onServer.values.flatten().isNotEmpty() } == true }.search!!
+        assertEquals(emptySet<Long>(), hit.failed)
+        assertEquals(row.thread, hit.rows.single().row.thread)
+        model.search("feiertage", attached = true)
+        model.until("none with attachment", timePasses = true) { it.search?.run { !busy && rows.isEmpty() } == true }
+        model.search("feiertage", attached = false)
+        val again = model.until("found again", timePasses = true) { it.search?.run { !busy && rows.size == 1 } == true }
+        model.open(again.search!!.rows.single().row)
+        model.until("open from search") { it.open?.loading == false }
+        model.closeConversation()
+        assertTrue(model.state.value.search != null)
+        model.closeSearch()
 
         model.removeAccount(row.account)
         model.until("removed") { it.accounts.isEmpty() }

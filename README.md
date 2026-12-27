@@ -9,7 +9,8 @@ phone: people first, with updates (receipts, notices, mailing lists) and promoti
 below. Gmail's own tabs decide for Gmail. You can correct it for any sender, and turn off either group, or sorting for one account. It notifies you of new mail, at once if
 you like, without Google's services. What swiping does, and the name and color of each account, can
 be changed. Touch and hold an account to show several together. If you allow it, names and pictures come
-from the phone's contacts, which stay on the phone. It has no attachments yet. The Mac app comes later.
+from the phone's contacts, which stay on the phone. It searches all accounts, on the phone and on the
+server, and shows which mail has attachments, but cannot open them yet. The Mac app comes later.
 
 ## Plan
 

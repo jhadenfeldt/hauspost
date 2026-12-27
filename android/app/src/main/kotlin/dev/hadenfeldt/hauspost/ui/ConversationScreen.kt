@@ -254,6 +254,7 @@ private fun Collapsed(message: Message, account: Account, spam: Boolean, onOpen:
     val faint = LocalPalette.current.faint
     Text(sender(message, account, spam), fontWeight = FontWeight.SemiBold, maxLines = 1)
     Text(message.preview, Modifier.weight(1f), faint, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    if (message.hasAttachment) Clip()
     Text(shortTime(LocalContext.current, message.receivedAt), color = faint, maxLines = 1)
 }
 
@@ -270,8 +271,9 @@ internal fun MessageView(message: Message, account: Account, loading: Boolean, s
         AccountBar(palette.account(account.color.toInt()), Modifier.fillMaxHeight())
         if (!isMine(message, account)) Picture(knownName(message.sender, message.address, message.possibleSpam || spam), message.address, 40.dp, message.possibleSpam || spam)
         Column(Modifier.weight(1f)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(sender(message, account, spam), Modifier.weight(1f), fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (message.hasAttachment) Clip()
                 Text(shortTime(LocalContext.current, message.receivedAt), color = palette.faint)
             }
             // Wraps, so that the end of a long address, its domain, is never cut off.

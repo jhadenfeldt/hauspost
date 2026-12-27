@@ -531,6 +531,30 @@ impl Backend for JmapBackend {
         Ok(emails)
     }
 
+    fn search(&self, account: &str, words: &[String], attached: bool, skip: &[String], limit: usize) -> Result<Vec<Email>> {
+        let mut all: Vec<Value> = words.iter().map(|word| json!({ "text": word })).collect();
+        if !skip.is_empty() {
+            all.push(json!({ "inMailboxOtherThan": skip }));
+        }
+        if attached {
+            all.push(json!({ "hasAttachment": true }));
+        }
+        let answers = self.call(&[
+            ("Email/query", json!({
+                "accountId": account, "filter": { "operator": "AND", "conditions": all }, "limit": limit.min(self.max_get),
+                "sort": [{ "property": "receivedAt", "isAscending": false }],
+            })),
+            ("Email/get", json!({
+                "accountId": account, "properties": EMAIL_PROPERTIES,
+                "#ids": { "resultOf": "0", "name": "Email/query", "path": "/ids" },
+            })),
+        ])?;
+        if let Some((_, error)) = answers.iter().find(|(name, _)| name == "error") {
+            return Err(method_error(error));
+        }
+        parse_emails(&answers[1].1)
+    }
+
     fn written(&self, account: &str, sent: &str, limit: u32) -> Result<Vec<Written>> {
         let (limit, mut written) = (limit as usize, Vec::new());
         while written.len() < limit {

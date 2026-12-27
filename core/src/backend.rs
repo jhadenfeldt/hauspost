@@ -195,6 +195,9 @@ pub trait Backend: Send + Sync {
     fn conversation(&self, account: &str, thread: &str, known: &[String]) -> Result<Vec<(Email, Body)>>;
     /// Messages that no longer exist are left out.
     fn emails(&self, account: &str, ids: &[String]) -> Result<Vec<Email>>;
+    /// The newest messages, `limit` at most, that have all these words in their text, subject or addresses, and
+    /// with `attached` also an attachment. Those that are only in the mailboxes to `skip` are left out.
+    fn search(&self, account: &str, words: &[String], attached: bool, skip: &[String], limit: usize) -> Result<Vec<Email>>;
     /// The newest messages in the `sent` mailbox, `limit` at most. Mail from the people they went to is
     /// never sorted out of the inbox. A backend that cannot tell leaves this as it is.
     fn written(&self, _account: &str, _sent: &str, _limit: u32) -> Result<Vec<Written>> {

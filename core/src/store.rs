@@ -252,6 +252,7 @@ pub struct Message {
     pub seen: bool,
     pub flagged: bool,
     pub possible_spam: bool,
+    pub has_attachment: bool,
     /// `None` until it has been downloaded.
     pub body: Option<Body>,
 }
@@ -778,7 +779,7 @@ impl Store {
     pub fn conversation(&self, account: i64, thread: &str, spam: bool) -> Result<Vec<Message>> {
         let mut q = self.0.prepare_cached(
             "SELECT e.id, e.from_name, e.from_address, e.subject, e.preview, e.received_at, e.seen, e.flagged,
-                    b.email IS NOT NULL, b.text, b.html, b.envelope, e.possible_spam
+                    b.email IS NOT NULL, b.text, b.html, b.envelope, e.possible_spam, e.has_attachment
              FROM email e LEFT JOIN body b ON b.account = e.account AND b.email = e.id
              WHERE e.account = ?1 AND e.thread = ?2 AND ?3 = EXISTS (
                  SELECT 1 FROM email_mailbox em JOIN mailbox m ON m.account = em.account AND m.id = em.mailbox
@@ -798,6 +799,7 @@ impl Store {
                 seen: r.get(6)?,
                 flagged: r.get(7)?,
                 possible_spam: r.get(12)?,
+                has_attachment: r.get(13)?,
                 body,
             })
         })?;
@@ -877,6 +879,82 @@ impl Store {
     }
 
     /// Messages of a conversation that are in one mailbox: id, seen, and all their mailboxes.
+    pub fn unread_in(&self, account: i64, thread: &str) -> Result<Vec<String>> {
+        let mut q = self.0.prepare_cached(&format!(
+            "SELECT e.id FROM email e INDEXED BY email_thread WHERE e.account = ? AND e.thread = ? AND e.seen = 0 AND NOT {HIDDEN}"
+        ))?;
+        let rows = q.query_map(params![account, thread], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Goes through all mail, at most `limit` conversations of each account. The words are in lower case.
+    /// Mail in `found` fits whatever it says.
+    pub fn search(&self, words: &[String], attached: bool, found: &HashMap<i64, Vec<String>>, limit: u32) -> Result<Vec<Found>> {
+        let mut mail = self.0.prepare_cached(
+            "SELECT e.id, e.thread, e.from_name, e.from_address, e.subject, e.preview, b.text, e.received_at
+             FROM email e INDEXED BY email_time LEFT JOIN body b ON b.account = e.account AND b.email = e.id
+             WHERE e.account = ?1 AND (NOT ?2 OR e.has_attachment) ORDER BY e.received_at DESC, e.id",
+        )?;
+        let mut hidden = self.0.prepare_cached(&format!("SELECT {HIDDEN} FROM email e WHERE e.account = ? AND e.id = ?"))?;
+        let mut thread = self.0.prepare_cached(&format!(
+            "SELECT max(e.flagged), max(e.has_attachment), count(*), max(e.possible_spam), min(e.seen)
+             FROM email e INDEXED BY email_thread WHERE e.account = ? AND e.thread = ? AND NOT {HIDDEN}"
+        ))?;
+        let mut all = Vec::new();
+        for account in self.accounts()?.into_iter().map(|a| a.id) {
+            let found: HashSet<&str> = found.get(&account).into_iter().flatten().map(String::as_str).collect();
+            let mut threads = HashSet::new();
+            let mut rows = mail.query(params![account, attached])?;
+            while let Some(r) = rows.next()? {
+                let text = |n: usize| r.get_ref(n).ok().and_then(|v| v.as_str().ok()).unwrap_or_default();
+                let fits = || {
+                    let texts: Vec<String> = (2..7).map(|n| text(n).to_lowercase()).collect();
+                    words.iter().all(|w| texts.iter().any(|t| t.contains(w)))
+                };
+                if threads.contains(text(1)) || !(found.contains(text(0)) || fits()) || hidden.query_row(params![account, text(0)], |r| r.get(0))? {
+                    continue;
+                }
+                let found = thread.query_row(params![account, text(1)], |t| {
+                    Ok(Found {
+                        row: InboxRow {
+                            account,
+                            thread: r.get(1)?,
+                            from_name: r.get(2)?,
+                            from_address: r.get(3)?,
+                            subject: r.get(4)?,
+                            preview: r.get(5)?,
+                            received_at: r.get(7)?,
+                            flagged: t.get(0)?,
+                            has_attachment: t.get(1)?,
+                            messages: t.get(2)?,
+                            possible_spam: t.get(3)?,
+                        },
+                        seen: t.get(4)?,
+                    })
+                })?;
+                threads.insert(found.row.thread.clone());
+                all.push(found);
+                if threads.len() == limit as usize {
+                    break;
+                }
+            }
+        }
+        all.sort_by_key(|f| std::cmp::Reverse(f.row.received_at));
+        Ok(all)
+    }
+
+    /// Stores mail that is not here yet, and leaves the rest as it is.
+    pub fn add_emails(&mut self, account: i64, emails: &[Email]) -> Result<()> {
+        let tx = self.0.transaction()?;
+        for e in emails {
+            let known = tx.prepare_cached("SELECT 1 FROM email WHERE account = ? AND id = ?")?.exists(params![account, e.id])?;
+            if !known {
+                save_emails(&tx, account, std::slice::from_ref(e))?;
+            }
+        }
+        Ok(tx.commit()?)
+    }
+
     pub fn thread_in(&self, role: Role, account: i64, thread: &str) -> Result<Vec<(String, bool, Vec<String>)>> {
         let mut q = self.0.prepare_cached(
             // Left to choose, SQLite goes through the whole mailbox each time.
@@ -1126,6 +1204,17 @@ fn inbox_row(r: &Row) -> rusqlite::Result<InboxRow> {
         possible_spam: r.get(10)?,
     })
 }
+
+/// A conversation with mail that was searched for, described by the newest message that fits.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Found {
+    pub row: InboxRow,
+    pub seen: bool,
+}
+
+/// True for the message `e` when no conversation shows it.
+const HIDDEN: &str = "EXISTS (SELECT 1 FROM email_mailbox em CROSS JOIN mailbox m ON m.account = em.account AND m.id = em.mailbox
+    WHERE em.account = e.account AND em.email = e.id AND m.role IN ('junk', 'trash', 'drafts'))";
 
 /// A conversation with new mail, and where it belongs.
 pub struct NewMail {
