@@ -40,13 +40,15 @@ object Files {
         return if (vague) known ?: "application/octet-stream" else attachment.kind
     }
 
-    /** A file that the user picked. Its name stays known when the rest could not be read. */
-    class Picked(val name: String, val kind: String, val copy: File?, val tooLarge: Boolean = false)
+    /** A file that the user picked. Its name stays known when the rest could not be read.
+     * The copy is deleted after use, unless it is [kept]. */
+    class Picked(val name: String, val kind: String, val copy: File?, val tooLarge: Boolean = false, val kept: Boolean = false)
 
     /** Makes a copy, because the app that has the file only lends it for a while. The caller deletes it. */
     fun take(context: Context, uri: Uri, most: Long): Picked {
-        // The picker can be any app. It must not have this one send its own files, such as the mail database.
-        if (uri.scheme != "content" || uri.authority.orEmpty().substringAfter('@').startsWith(context.packageName)) return Picked("?", "", null)
+        // It can come from any app. That must not make this one send its own files, such as the mail database.
+        // Its FileProvider is fine: it only has the log and files from mail, which the user may well share back.
+        if (uri.scheme != "content") return Picked("?", "", null)
         var name = uri.lastPathSegment.orEmpty().substringAfterLast('/')
         var kind = ""
         val copy = File.createTempFile("picked", null, context.cacheDir)

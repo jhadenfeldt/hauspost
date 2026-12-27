@@ -153,7 +153,7 @@ fun ComposeScreen(
                 cursorBrush = SolidColor(palette.accent),
                 keyboardOptions = KeyboardOptions(KeyboardCapitalization.Sentences),
             )
-            if (draft.quote.isNotEmpty()) Quote(draft) { write { it.copy(quoteIntro = "", quote = "") } }
+            if (draft.quote.isNotEmpty() || draft.quoteIntro.isNotEmpty()) Quote(draft) { write { it.copy(quoteIntro = "", quote = "") } }
         }
     }
     if (asking) {

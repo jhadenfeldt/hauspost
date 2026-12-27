@@ -64,7 +64,7 @@ PRAGMA user_version = 1;
 ";
 
 /// Steps from each released version to the next. Never change one that has been released.
-const MIGRATIONS: [&str; 8] = ["
+const MIGRATIONS: [&str; 9] = ["
 ALTER TABLE email ADD COLUMN possible_spam INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE body ADD COLUMN envelope TEXT; -- null for messages downloaded before this version
 CREATE TABLE identity (
@@ -156,6 +156,9 @@ CREATE TABLE draft_file (
 );
 CREATE INDEX draft_file_draft ON draft_file (draft);
 PRAGMA user_version = 9;
+", "
+ALTER TABLE draft ADD COLUMN forwarded INTEGER NOT NULL DEFAULT 0;
+PRAGMA user_version = 10;
 "];
 
 /// How many choices to learn from.
@@ -307,6 +310,8 @@ pub struct Draft {
     /// Stands above the quoted message, such as "Nora wrote:".
     pub quote_intro: String,
     pub quote: String,
+    /// The quote is a message passed on, not one being answered. Saving the draft does not change this.
+    pub forwarded: bool,
     /// Changed by [`crate::Engine::attach`] and [`crate::Engine::detach`], never by saving the draft.
     pub files: Vec<DraftFile>,
     pub updated_at: i64,
@@ -1147,9 +1152,9 @@ impl Store {
 
     pub fn add_draft(&self, d: &Draft, source: Option<&Source>, now: i64) -> Result<i64> {
         self.0.execute(
-            "INSERT INTO draft (account, identity, recipients, cc, bcc, subject, body, quote_intro, quote, source, updated_at, message_id)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, lower(hex(randomblob(16))))",
-            params![d.account, d.identity, d.to, d.cc, d.bcc, d.subject, d.body, d.quote_intro, d.quote, source.map(json), now],
+            "INSERT INTO draft (account, identity, recipients, cc, bcc, subject, body, quote_intro, quote, source, updated_at, forwarded, message_id)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, lower(hex(randomblob(16))))",
+            params![d.account, d.identity, d.to, d.cc, d.bcc, d.subject, d.body, d.quote_intro, d.quote, source.map(json), now, d.forwarded],
         )?;
         Ok(self.0.last_insert_rowid())
     }
@@ -1194,7 +1199,7 @@ impl Store {
     pub fn drafts(&self) -> Result<Vec<(Waiting, Option<i64>)>> {
         let mut q = self.0.prepare_cached(
             "SELECT id, account, identity, recipients, cc, bcc, subject, body, quote_intro, quote, updated_at, send_at, error,
-                 message_id, tried, source FROM draft ORDER BY updated_at DESC, id DESC",
+                 message_id, tried, source, forwarded FROM draft ORDER BY updated_at DESC, id DESC",
         )?;
         let rows = q.query_map([], |r| {
             let send_at: Option<i64> = r.get(11)?;
@@ -1209,6 +1214,7 @@ impl Store {
                 body: r.get(7)?,
                 quote_intro: r.get(8)?,
                 quote: r.get(9)?,
+                forwarded: r.get(16)?,
                 files: Vec::new(),
                 updated_at: r.get(10)?,
                 state: if send_at.is_some() { DraftState::Waiting } else { DraftState::Writing },

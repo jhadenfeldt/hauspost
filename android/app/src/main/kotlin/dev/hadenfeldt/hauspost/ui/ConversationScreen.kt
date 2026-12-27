@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -94,6 +95,7 @@ fun ConversationScreen(
     onSaveFile: (message: String, index: Int, Attachment, to: Uri) -> Unit = { _, _, _, _ -> },
     /** Asks the sender of a message to send no more. */
     onUnsubscribe: (message: String) -> Unit = {},
+    onForward: () -> Unit = {},
 ) {
     Column(Modifier.fillMaxSize().systemBarsPadding()) {
         Row(Modifier.padding(horizontal = 6.dp, vertical = 8.dp)) {
@@ -131,7 +133,7 @@ fun ConversationScreen(
                 } else Collapsed(message, account, open.spam) { expanded = true }
             } }
         }
-        if (onReply != null && open.messages.isNotEmpty()) ReplyBar(open.messages.last().toOthers, open.messages.last().loaded, onReply)
+        if (onReply != null && open.messages.isNotEmpty()) ReplyBar(open.messages.last().toOthers, open.messages.last().loaded, onReply, onForward)
     }
 }
 
@@ -139,22 +141,24 @@ internal val ReplyBarHeight = 65.dp
 
 /** At the bottom, where the thumb is. The text is needed first: it says whom to answer, and what to quote. */
 @Composable
-private fun ReplyBar(toOthers: Boolean, ready: Boolean, onReply: (all: Boolean) -> Unit) {
+private fun ReplyBar(toOthers: Boolean, ready: Boolean, onReply: (all: Boolean) -> Unit, onForward: () -> Unit) {
     HorizontalDivider(color = LocalPalette.current.line)
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), Arrangement.spacedBy(8.dp)) {
         BarButton(Icons.Reply, R.string.reply, Modifier.weight(1f), ready) { onReply(false) }
         if (toOthers) BarButton(Icons.ReplyAll, R.string.reply_all, Modifier.weight(1f), ready) { onReply(true) }
+        // Next to two others there is only room for its icon.
+        BarButton(Icons.PassOn, R.string.forward, if (toOthers) Modifier.width(56.dp) else Modifier.weight(1f), ready, short = toOthers, onForward)
     }
 }
 
 @Composable
-private fun BarButton(icon: ImageVector, text: Int, modifier: Modifier, enabled: Boolean, onClick: () -> Unit) = Row(
+private fun BarButton(icon: ImageVector, text: Int, modifier: Modifier, enabled: Boolean, short: Boolean = false, onClick: () -> Unit) = Row(
     modifier.clip(RoundedCornerShape(8.dp)).background(LocalPalette.current.button).clickable(enabled, role = Role.Button, onClick = onClick)
         .alpha(if (enabled) 1f else .4f).heightIn(min = 48.dp).padding(horizontal = 8.dp),
     Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), Alignment.CenterVertically,
 ) {
-    Glyph(icon, null)
-    Text(stringResource(text), fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    Glyph(icon, if (short) stringResource(text) else null)
+    if (!short) Text(stringResource(text), fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
 
 /** Shows the group of the conversation, and changes it for the sender. */

@@ -108,6 +108,7 @@ object Icons {
     val Pen = icon("M4 20l1-4.5L16 4.5l3.5 3.5L8.5 19zM13.5 7l3.5 3.5")
     val Reply = icon("M10 6l-6 5.5 6 5.5v-3.5c5 0 8 1.5 10 5 0-6-3.5-9.5-10-9.5z")
     val ReplyAll = icon("M13 6l-6 5.5 6 5.5v-3.5c4 0 6.5 1.5 8 5 0-6-2.5-9.5-8-9.5zM8 6l-6 5.5 6 5.5")
+    val PassOn = icon("M14 6l6 5.5-6 5.5v-3.5c-5 0-8 1.5-10 5 0-6 3.5-9.5 10-9.5z")
     val Down = icon("M6 9.5l6 6 6-6")
     val Up = icon("M6 14.5l6-6 6 6")
     val Move = icon("M4 8.500h14M14 4.500l4 4-4 4M20 15.500H6M10 11.500l-4 4 4 4")

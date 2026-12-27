@@ -18,6 +18,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
@@ -298,6 +299,9 @@ class MailViewModel(
     /** Drafts to which files are being added, and how many times. */
     var attaching by mutableStateOf(emptyMap<Long, Int>())
         private set
+
+    /** Files still on their way to these are no longer needed. */
+    private val discarded = mutableSetOf<Long>()
 
     /** A draft is on its way to the screen. */
     private var opening = false
@@ -1035,7 +1039,7 @@ class MailViewModel(
 
     fun compose() {
         val from = _state.value.run { accounts.firstOrNull { it.id in tabs }?.id }
-        startWriting { mail.newDraft(from) }
+        startWriting({ mail.newDraft(from) })
     }
 
     fun reply(all: Boolean) {
@@ -1043,12 +1047,12 @@ class MailViewModel(
         replyTo(open.account, open.thread, all)
     }
 
-    fun replyTo(account: Long, thread: String, all: Boolean) = startWriting { mail.reply(account, thread, all, Intro(getApplication())) }
+    fun replyTo(account: Long, thread: String, all: Boolean) = startWriting({ mail.reply(account, thread, all, Intro(getApplication())) })
 
     /** Opens a draft, or stops a message that is waiting to be sent. */
-    fun openDraft(id: Long) = startWriting { mail.takeBack(id) }
+    fun openDraft(id: Long) = startWriting({ mail.takeBack(id) })
 
-    private fun startWriting(find: () -> Draft?) {
+    private fun startWriting(find: () -> Draft?, then: (Draft) -> Unit = {}) {
         if (composing != null || opening) return // tapped twice
         opening = true
         viewModelScope.launch {
@@ -1068,6 +1072,7 @@ class MailViewModel(
             }
             if (draft == null) _state.update { it.copy(toast = Toast.AlreadySent()) }
             composing = draft
+            draft?.let { then(it.draft) }
             reload()
         }
     }
@@ -1084,12 +1089,19 @@ class MailViewModel(
 
     fun attach(files: List<Uri>) {
         val id = composing?.takeUnless { it.sending || files.isEmpty() }?.draft?.id ?: return
+        composing = composing?.copy(untouched = false, error = null, tooLarge = emptyList(), unreadable = emptyList())
+        attach(id, files.map { uri -> { Files.take(getApplication(), uri, mostSent().toLong()) } })
+    }
+
+    /** Adds what [files] bring, one after the other. They run in the background. */
+    private fun attach(id: Long, files: List<() -> Files.Picked>) {
+        if (files.isEmpty()) return
         fun show(change: (Composing) -> Composing) { composing = composing?.let { if (it.draft.id == id) change(it) else it } }
-        show { it.copy(untouched = false, error = null, tooLarge = emptyList(), unreadable = emptyList()) }
         attaching += id to (attaching[id] ?: 0) + 1
         viewModelScope.launch {
-            for (uri in files) {
-                val picked = withContext(io) { Files.take(getApplication(), uri, mostSent().toLong()) }
+            for (file in files) {
+                if (id in discarded) break
+                val picked = withContext(io) { file() }
                 var tooLarge = picked.tooLarge
                 val added = picked.copy?.let { copy ->
                     try {
@@ -1098,7 +1110,7 @@ class MailViewModel(
                         tooLarge = e is MailException.TooLarge
                         null
                     } finally {
-                        withContext(NonCancellable + io) { copy.delete() }
+                        if (!picked.kept) withContext(NonCancellable + io) { copy.delete() }
                     }
                 }
                 show {
@@ -1113,6 +1125,41 @@ class MailViewModel(
             val left = (attaching[id] ?: 1) - 1
             if (left > 0) attaching += id to left else attaching -= id
             reload()
+        }
+    }
+
+    /** Passes on the newest message, with its files. */
+    fun forward() {
+        val open = _state.value.open ?: return
+        val message = open.messages.lastOrNull() ?: return
+        startWriting({ mail.forward(open.account, open.thread, message.id, Intro(getApplication())) }) { draft ->
+            attach(draft.id, message.attachments.mapIndexed { index, file -> {
+                fun picked(copy: File?, tooLarge: Boolean = false) = Files.Picked(file.name, Files.kind(file), copy, tooLarge, kept = true)
+                val place = Files.place(getApplication(), open.account, message.id, index, file.name)
+                try {
+                    if (file.size > mostSent()) picked(null, tooLarge = true) else {
+                        if (!place.exists()) mail.saveAttachment(open.account, open.thread, message.id, index.toUInt(), place.path)
+                        picked(place)
+                    }
+                } catch (_: MailException) {
+                    picked(null)
+                }
+            } })
+        }
+    }
+
+    /** Starts a message with what another app handed over. */
+    fun share(shared: Shared) {
+        viewModelScope.launch {
+            _state.first { it.ready }
+            while (opening || composing?.sending == true) delay(20)
+            closeDraft() // keeps it
+            if (_state.value.accounts.isEmpty()) return@launch _state.update { it.copy(toast = Toast.Note(R.string.share_no_account)) }
+            stopAdding()
+            startWriting({ mail.newDraft(_state.value.run { accounts.firstOrNull { it.id in tabs }?.id }) }) {
+                if (shared.text.isNotEmpty() || shared.subject.isNotEmpty() || shared.to.isNotEmpty()) write { it.copy(to = shared.to, subject = shared.subject, body = shared.text) }
+                attach(shared.files)
+            }
         }
     }
 
@@ -1161,6 +1208,7 @@ class MailViewModel(
         val now = composing?.takeUnless { it.sending } ?: return
         autosave?.cancel()
         composing = null
+        discarded += now.draft.id
         viewModelScope.launch {
             writing.withLock { withContext(io) { mail.discardDraft(now.draft.id) } }
             reload()
@@ -1288,5 +1336,12 @@ private class Intro(private val context: Context) : QuoteIntro {
         val date = Date(at * 1000)
         val day = DateFormat.getLongDateFormat(context).format(date)
         return context.getString(R.string.quote_intro, day, DateFormat.getTimeFormat(context).format(date), name)
+    }
+
+    override fun forwarded(from: String, at: Long, subject: String, to: String): String {
+        val date = Date(at * 1000)
+        val day = DateFormat.getLongDateFormat(context).format(date)
+        val intro = context.getString(R.string.forwarded_intro, from, day, DateFormat.getTimeFormat(context).format(date), subject)
+        return if (to.isEmpty()) intro else intro + "\n" + context.getString(R.string.forwarded_to, to)
     }
 }

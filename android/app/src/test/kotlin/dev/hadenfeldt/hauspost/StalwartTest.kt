@@ -130,7 +130,7 @@ class StalwartTest {
         assertTrue(!model.composing!!.sending)
         val with = model.until("files") { model.attaching.isEmpty() }.let { model.composing!! }
         assertEquals(listOf("Plan.csv", "wrong.txt"), with.draft.files.map { it.name })
-        assertEquals(listOf(listOf("film.mp4"), listOf("gone.txt", "?", "?")), listOf(with.tooLarge, with.unreadable))
+        assertEquals(listOf(listOf("film.mp4"), listOf("gone.txt", "?", "x")), listOf(with.tooLarge, with.unreadable))
         assertEquals(emptyList<String>(), app.cacheDir.list()!!.filter { it.startsWith("picked") })
         model.detach(with.draft.files.last().id)
         model.send()
@@ -152,6 +152,30 @@ class StalwartTest {
         assertEquals(row.thread, answer.thread)
         model.markSeen(answer)
         model.until("one read conversation") { it.new.isEmpty() && it.seen.size == 1 }
+
+        // Pass it on with its file. Leaving it leaves nothing behind.
+        model.open(answer)
+        model.until("answer open") { it.open?.messages?.lastOrNull()?.loaded == true && it.open.messages.size > 1 }
+        model.forward()
+        val passed = model.until("passed on") { model.attaching.isEmpty() && model.composing?.draft?.files?.isNotEmpty() == true }.let { model.composing!!.draft }
+        assertEquals(listOf("Fwd: Re: Grüße", "", "Plan.csv"), listOf(passed.subject, passed.to, passed.files.single().name))
+        assertTrue(passed.quoteIntro, "From: Bob Example <bob@example.org>" in passed.quoteIntro && passed.quoteIntro.endsWith("To: bob@example.org") && "Danke!" in passed.quote)
+        model.closeDraft()
+        model.until("nothing passed on") { model.composing == null && it.drafts.isEmpty() }
+        model.closeConversation()
+
+        // Another app shares something while a message is being written.
+        model.compose()
+        model.until("writing") { model.composing != null }
+        model.write { it.copy(subject = "Mine") }
+        model.share(Shared(subject = "Photo", text = "Look", files = listOf(file("photo.txt") { "p".byteInputStream() })))
+        model.until("shared") { model.composing?.draft?.run { subject == "Photo" && body == "Look" && files.size == 1 } == true && model.attaching.isEmpty() }
+        assertEquals("Mine", model.until("mine is kept") { it.drafts.size == 2 }.drafts.single { it.id != model.composing!!.draft.id }.subject)
+        model.discardDraft()
+        model.openDraft(model.until("one left") { it.drafts.size == 1 && model.composing == null }.drafts.single().id)
+        model.until("mine again") { model.composing != null }
+        model.discardDraft()
+        model.until("none left") { it.drafts.isEmpty() && model.composing == null }
 
         // Unread again, and read, by swiping.
         val read = model.state.value.seen.single()

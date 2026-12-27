@@ -124,7 +124,7 @@ fun HauspostApp(model: MailViewModel) {
                         onDelete = { model.delete(open.account, open.thread) },
                         onSort = model::sortSender, state.categories,
                         onPriority = { model.choosePriority(open.account, open.thread, it) }, onUnsubscribe = model::unsubscribe,
-                        onFile = model::openFile, onSaveFile = model::saveFile,
+                        onFile = model::openFile, onSaveFile = model::saveFile, onForward = model::forward,
                     )
                 }
                 search != null -> {

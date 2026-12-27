@@ -36,7 +36,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent { HauspostApp(model) }
         // Not again when the screen was turned, or when the app is opened from the list of recent ones.
-        if (savedInstanceState == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) openConversation(intent)
+        if (savedInstanceState == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) handle(intent)
         lifecycleScope.launch {
             var watching = false
             model.state.map { it.measuring }.distinctUntilChanged().collect { on ->
@@ -59,10 +59,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        openConversation(intent)
+        handle(intent)
     }
 
-    private fun openConversation(intent: Intent) {
+    private fun handle(intent: Intent) {
+        Shared.from(intent)?.let { return model.share(it) }
         Notifier.conversation(intent.data)?.let { (account, thread) -> model.openFromNotification(account, thread) }
     }
 

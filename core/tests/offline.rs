@@ -430,6 +430,28 @@ fn a_reply_goes_to_the_right_people_from_the_right_address() {
 }
 
 #[test]
+fn a_message_is_passed_on() {
+    let to = vec![address("", "alias@example.org"), address("Bob", "bob@x.org")];
+    let (engine, server, a) = with_mail(Envelope { to, message_id: vec!["m1@x".into()], ..Envelope::default() });
+    let above = |m: &Message, to: &str| format!("From: {}\nTo: {to}", m.from_address);
+    assert!(engine.forward(a, "t1", "gone", above).is_err());
+    let answer = engine.reply(a, "t1", false, intro).unwrap();
+    let d = engine.forward(a, "t1", "e1", above).unwrap();
+    assert_eq!((d.to.as_str(), d.subject.as_str(), d.identity.as_str(), d.quote.as_str()), ("", "Fwd: Subject 1", "1", "Text of e1"));
+    // It is not taken for the answer that was begun, nor for another one passed on.
+    assert_ne!((answer.id, engine.forward(a, "t1", "e1", above).unwrap().id), (d.id, d.id));
+    assert_eq!(engine.reply(a, "t1", false, intro).unwrap().id, answer.id);
+
+    engine.save_draft(&Draft { to: "eve@x.org".into(), body: "See below".into(), forwarded: false, ..d.clone() }).unwrap();
+    let saved = engine.drafts().unwrap().into_iter().find(|s| s.id == d.id).unwrap();
+    engine.send_later(&saved, NOW).unwrap();
+    engine.sync(a, &server).unwrap();
+    let sent = server.sent.lock().unwrap().remove(0).0;
+    assert_eq!(sent.text, "See below\n\nFrom: sender@example.org\nTo: alias@example.org, Bob <bob@x.org>\n\nText of e1\n");
+    assert_eq!((sent.answers, sent.in_reply_to.len(), sent.references.len()), (None, 0, 0));
+}
+
+#[test]
 fn a_reply_respects_reply_to_and_follows_up_on_own_messages() {
     let list = address("List", "list@x.org");
     let (engine, _, a) = with_mail(Envelope { reply_to: vec![list], ..Default::default() });

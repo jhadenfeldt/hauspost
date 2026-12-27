@@ -62,6 +62,18 @@ pub fn reply_subject(subject: &str) -> String {
     if start.starts_with("re:") || start.starts_with("aw:") { subject.trim().into() } else { format!("Re: {}", subject.trim()) }
 }
 
+/// `Fwd: ` in front, unless there is one already. Outlook writes `FW:`, or `WG:` in German.
+pub fn forward_subject(subject: &str) -> String {
+    let start = subject.trim_start().to_lowercase();
+    if ["fwd:", "fw:", "wg:"].iter().any(|f| start.starts_with(f)) { subject.trim().into() } else { format!("Fwd: {}", subject.trim()) }
+}
+
+/// A forwarded message as it is sent: what was written, then the other message as it was.
+pub fn with_forwarded(body: &str, intro: &str, text: &str) -> String {
+    let parts = [body.trim_end(), intro, text].into_iter().filter(|p| !p.is_empty());
+    parts.collect::<Vec<_>>().join("\n\n") + "\n"
+}
+
 /// The message as it is sent: what was written, then the quoted message.
 pub fn with_quote(body: &str, intro: &str, quote: &str) -> String {
     let body = body.trim_end();
@@ -180,6 +192,9 @@ mod tests {
     fn quotes() {
         assert_eq!(with_quote("Yes\n\n", "Nora wrote:", "Hi\n\n> old"), "Yes\n\nNora wrote:\n> Hi\n>\n>> old\n");
         assert_eq!(with_quote("Yes", "", ""), "Yes\n");
+        assert_eq!(with_forwarded("See\n", "From: Nora", "Hi\n\n> old"), "See\n\nFrom: Nora\n\nHi\n\n> old\n");
+        assert_eq!([with_forwarded("", "From: Nora", ""), with_forwarded("See", "", "")], ["From: Nora\n", "See\n"]);
+        assert_eq!([forward_subject("Re: Keys"), forward_subject("WG: Keys"), forward_subject("Fwd: Keys")], ["Fwd: Re: Keys", "WG: Keys", "Fwd: Keys"]);
         assert_eq!([reply_subject("Keys"), reply_subject("RE: Keys"), reply_subject("AW: Keys")], ["Re: Keys", "RE: Keys", "AW: Keys"]);
     }
 

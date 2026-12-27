@@ -56,6 +56,10 @@
 
     <string name="new_message">New message</string>
     <string name="reply">Reply</string>
+    <string name="forward">Forward</string>
+    <string name="forwarded_intro">---------- Forwarded message ----------\nFrom: %1$s\nDate: %2$s, %3$s\nSubject: %4$s</string>
+    <string name="forwarded_to">To: %1$s</string>
+    <string name="share_no_account">Add an account first, then share again.</string>
     <string name="reply_all">Reply to all</string>
     <string name="quote_intro">On %1$s at %2$s, %3$s wrote:</string>
     <string name="close_keep">Close and keep draft</string>

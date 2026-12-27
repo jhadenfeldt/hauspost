@@ -2,7 +2,7 @@ use crate::backend::*;
 use crate::log::{note, went};
 use crate::profile::{self, Held, hold};
 use crate::store::{Account, Draft, DraftFile, DraftState, Found, InThread, InboxRow, Message, NEW_ARCHIVE, NewMail, Notice, Section, Sender, Sorting, Source, Store};
-use crate::text::{Address, html_to_text, join, parse_addresses, reply_subject, with_quote};
+use crate::text::{Address, forward_subject, html_to_text, join, parse_addresses, reply_subject, with_forwarded, with_quote};
 use crate::unsubscribe::{self, Unsubscribe};
 use crate::{Error, Result};
 use std::collections::HashMap;
@@ -570,12 +570,9 @@ impl Engine {
 
         let senders = self.senders()?;
         let mine = |a: &Address| senders.iter().any(|s| same(&s.email, &a.email));
-        // Answer from the address it was sent to.
-        let to_me = |s: &&Sender| envelope.to.iter().chain(&envelope.cc).any(|a| same(&a.email, &s.email));
         let here = || senders.iter().filter(|s| s.account == account);
         let author = Address { name: message.from_name.clone(), email: message.from_address.clone() };
-        let from = here().find(|s| same(&s.email, &author.email)).or_else(|| here().find(to_me)).or_else(|| here().next());
-        let from = from.or(senders.first()).ok_or_else(|| Error::Protocol("no account can send mail".into()))?;
+        let from = answer_from(&senders, account, &author.email, &envelope)?;
 
         // Mail between two of the user's own accounts is answered like any other.
         let from_here = here().any(|s| same(&s.email, &author.email));
@@ -623,11 +620,7 @@ impl Engine {
             in_reply_to: envelope.message_id,
             references,
         };
-        let quote = match (body.text, body.html) {
-            (Some(text), _) => text.replace('\r', "").trim().to_string(),
-            (None, Some(html)) => html_to_text(&html),
-            (None, None) => message.preview.clone(),
-        };
+        let quote = readable(body.text, body.html, &message.preview);
         let name = if author.name.is_empty() { &author.email } else { &author.name };
         self.start_draft(from, Some(&source), |d| {
             d.to = join(&to);
@@ -635,6 +628,25 @@ impl Engine {
             d.subject = reply_subject(&message.subject);
             d.quote_intro = if quote.is_empty() { String::new() } else { intro(name, message.received_at) };
             d.quote = quote.clone();
+        })
+    }
+
+    /// Starts a message that passes another one on. Its files are not in it yet: [`Engine::attach`] adds them.
+    /// `intro` writes what stands above the text, from the message and the people it was sent to.
+    pub fn forward(&self, account: i64, thread: &str, email: &str, intro: impl Fn(&Message, &str) -> String) -> Result<Draft> {
+        let message = self.conversation(account, thread)?.into_iter().find(|m| m.id == email);
+        let gone = || Error::Protocol("this message is no longer there".into());
+        let message = message.ok_or_else(gone)?;
+        let body = message.body.clone().ok_or_else(gone)?;
+        let senders = self.senders()?;
+        let from = answer_from(&senders, account, &message.from_address, &body.envelope)?;
+        let quote = readable(body.text, body.html, &message.preview);
+        let intro = intro(&message, &join(&body.envelope.to));
+        self.start_draft(from, None, |d| {
+            d.subject = forward_subject(&message.subject);
+            d.quote_intro = intro.clone();
+            d.quote = quote.clone();
+            d.forwarded = true;
         })
     }
 
@@ -651,6 +663,7 @@ impl Engine {
             body: String::new(),
             quote_intro: String::new(),
             quote: String::new(),
+            forwarded: false,
             files: Vec::new(),
             updated_at: now / 1000,
             state: DraftState::Writing,
@@ -781,7 +794,7 @@ impl Engine {
                 cc: read(&draft.cc)?,
                 bcc: read(&draft.bcc)?,
                 subject: draft.subject.trim().replace(['\r', '\n'], " "),
-                text: with_quote(&draft.body, &draft.quote_intro, &draft.quote),
+                text: (if draft.forwarded { with_forwarded } else { with_quote })(&draft.body, &draft.quote_intro, &draft.quote),
                 files: self.store().files_to_send(draft.id)?,
                 in_reply_to: source.map(|s| s.in_reply_to.clone()).unwrap_or_default(),
                 references: source.map(|s| s.references.clone()).unwrap_or_default(),
@@ -963,6 +976,22 @@ impl Engine {
             store.save_emails(account, &truth)?;
         }
         Ok(())
+    }
+}
+
+/// The address to answer a message from: the one it was sent from or to, if that is the user's own.
+fn answer_from<'a>(senders: &'a [Sender], account: i64, author: &str, envelope: &Envelope) -> Result<&'a Sender> {
+    let here = || senders.iter().filter(|s| s.account == account);
+    let to_me = |s: &&Sender| envelope.to.iter().chain(&envelope.cc).any(|a| same(&a.email, &s.email));
+    let from = here().find(|s| same(&s.email, author)).or_else(|| here().find(to_me)).or_else(|| here().next());
+    from.or(senders.first()).ok_or_else(|| Error::Protocol("no account can send mail".into()))
+}
+
+fn readable(text: Option<String>, html: Option<String>, preview: &str) -> String {
+    match (text, html) {
+        (Some(text), _) => text.replace('\r', "").trim().to_string(),
+        (None, Some(html)) => html_to_text(&html),
+        (None, None) => preview.to_string(),
     }
 }
 

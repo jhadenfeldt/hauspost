@@ -512,7 +512,7 @@ class ScreensTest {
         "We should be there around seven on Friday. Thank you for the firewood, and for asking Per about the heating.",
         "On December 25, 2026 at 09:42, Nora Lindqvist wrote:",
         "The spare set is in the blue tin on the porch shelf. The front lock sticks when it is cold, so lift the handle as you turn.\n\nNora",
-        emptyList(), at("09:50"), false, null,
+        false, emptyList(), at("09:50"), false, null,
     )
 
     @Composable
@@ -643,12 +643,30 @@ class ScreensTest {
         assertEquals(studio.copy(inUnified = !studio.inUnified), saved)
     }
 
+    @Test fun composeForward() = show("compose-forward") {
+        val intro = "---------- Forwarded message ----------\nFrom: Nora Lindqvist <nora@lindqvist.example>\nDate: December 25, 2026, 09:42\nSubject: Cabin keys for the weekend\nTo: alex@hollis.example"
+        Compose(Composing(reply.copy(to = "", subject = "Fwd: Cabin keys for the weekend", body = "", quoteIntro = intro, forwarded = true, files = attached), untouched = true))
+    }
+
+    @Test fun readsWhatIsShared() {
+        val file = android.net.Uri.parse("content://x/1")
+        val send = android.content.Intent(android.content.Intent.ACTION_SEND)
+        assertEquals(null, Shared.from(send))
+        assertEquals(null, Shared.from(android.content.Intent(android.content.Intent.ACTION_MAIN).putExtra(android.content.Intent.EXTRA_TEXT, "x")))
+        send.putExtra(android.content.Intent.EXTRA_STREAM, file).putExtra(android.content.Intent.EXTRA_SUBJECT, "a\n b").putExtra(android.content.Intent.EXTRA_EMAIL, arrayOf("a@x", "b@x"))
+        assertEquals(Shared("a@x, b@x", "a b", "", listOf(file)), Shared.from(send))
+        val several = android.content.Intent(android.content.Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(android.content.Intent.EXTRA_STREAM, arrayListOf(file, file))
+        assertEquals(2, Shared.from(several)!!.files.size)
+        assertEquals("text", Shared.from(android.content.Intent(android.content.Intent.ACTION_SEND).putExtra(android.content.Intent.EXTRA_TEXT, "text").putExtra(android.content.Intent.EXTRA_STREAM, "nonsense"))!!.text)
+    }
+
     @Test fun replying() {
-        val did = mutableListOf<Boolean>()
-        compose.setContent { HauspostTheme { ConversationScreen(conversation, home, {}, { did += it }, {}, {}, {}, {}, {}) } }
+        val did = mutableListOf<Boolean?>()
+        compose.setContent { HauspostTheme { ConversationScreen(conversation, home, {}, { did += it }, {}, {}, {}, {}, {}, onForward = { did += null }) } }
         compose.onNodeWithText("Reply").performClick()
         compose.onNodeWithText("Reply to all").performClick()
-        assertEquals(listOf(false, true), did)
+        compose.onNodeWithContentDescription("Forward").performClick()
+        assertEquals(listOf(false, true, null), did)
     }
 
     @Test

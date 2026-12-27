@@ -249,6 +249,8 @@ pub struct Draft {
     /// The line above the quoted message.
     pub quote_intro: String,
     pub quote: String,
+    /// The quote is a message passed on, not one being answered.
+    pub forwarded: bool,
     /// Changed by `attach` and `detach`, never by saving the draft.
     pub files: Vec<DraftFile>,
     pub updated_at: i64,
@@ -270,6 +272,7 @@ impl From<core::Draft> for Draft {
             body: d.body,
             quote_intro: d.quote_intro,
             quote: d.quote,
+            forwarded: d.forwarded,
             files: d.files.into_iter().map(Into::into).collect(),
             updated_at: d.updated_at,
             waiting: d.state == core::DraftState::Waiting,
@@ -291,6 +294,7 @@ impl From<Draft> for core::Draft {
             body: d.body,
             quote_intro: d.quote_intro,
             quote: d.quote,
+            forwarded: d.forwarded,
             files: Vec::new(), // saving does not look at them
             updated_at: d.updated_at,
             state: if d.waiting { core::DraftState::Waiting } else { core::DraftState::Writing },
@@ -303,6 +307,8 @@ impl From<Draft> for core::Draft {
 #[uniffi::export(with_foreign)]
 pub trait QuoteIntro: Send + Sync {
     fn line(&self, name: String, at: i64) -> String;
+    /// What stands above a message that is passed on, in several lines.
+    fn forwarded(&self, from: String, at: i64, subject: String, to: String) -> String;
 }
 
 /// Passwords, kept by the app in the Android Keystore or the Mac Keychain.
@@ -949,6 +955,15 @@ impl Mail {
     /// Starts an answer to the newest message, or returns the one already begun.
     pub fn reply(&self, account: i64, thread: String, all: bool, intro: Arc<dyn QuoteIntro>) -> Result<Draft> {
         Ok(self.engine.reply(account, &thread, all, |name, at| intro.line(name.into(), at))?.into())
+    }
+
+    /// Starts a message that passes on this one. Its files have to be added with `attach`.
+    pub fn forward(&self, account: i64, thread: String, message: String, intro: Arc<dyn QuoteIntro>) -> Result<Draft> {
+        let above = |m: &core::Message, to: &str| {
+            let from = core::Address { name: m.from_name.clone(), email: m.from_address.clone() };
+            intro.forwarded(from.to_string(), m.received_at, m.subject.clone(), to.into())
+        };
+        Ok(self.engine.forward(account, &thread, &message, above)?.into())
     }
 
     /// Newest first, with the messages that wait to be sent.
