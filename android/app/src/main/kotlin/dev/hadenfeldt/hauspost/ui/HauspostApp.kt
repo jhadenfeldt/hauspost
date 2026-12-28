@@ -337,7 +337,7 @@ private fun Home(state: UiState, model: MailViewModel, places: Places) {
             onOpen = model::open, onSwipe = model::swipe, onAllSeen = model::markAllSeen, onGroup = model::showGroup,
             onCompose = model::compose, onDrafts = { model.showDrafts(true) }, onAccount = model::editAccount, onToggle = model::toggleTab,
             onOther = model::showOther, onPeek = model::peek, onSearch = model::showSearch,
-            list = places.at("inbox", "${state.tabs.sorted()}", if (state.halves != null && state.other) "other" else ""),
+            list = places.at("inbox", "${state.tabs.sorted()} ${state.halves != null && state.other}"),
         )
     }
 }

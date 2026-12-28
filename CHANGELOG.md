@@ -1,5 +1,9 @@
 # What's new
 
+## 0.18.1
+
+- Switching between Priority and Other now always starts at the top of the list. Coming back from a mail still keeps your place.
+
 ## 0.18.0
 
 **Answer invitations.** A mail that invites you to something now shows what, when and where above its text, in your own time zone.
@@ -13,7 +17,7 @@
 ## 0.17.1
 
 **Check where your download was built.** Hauspost's repository is now public, and from this version on, GitHub confirms that each
-download was built there from the published source code. The [readme](README.md#check-your-download) shows how to check it.
+download was built there from the published source code. The [readme](https://github.com/jhadenfeldt/hauspost#check-your-download) shows how to check it.
 
 The app itself is the same as 0.17.0.
 

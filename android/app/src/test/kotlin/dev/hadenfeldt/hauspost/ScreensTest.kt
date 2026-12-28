@@ -956,6 +956,8 @@ class ScreensTest {
         shown = "b" // other words
         compose.onNodeWithText("Subject 1").assertExists()
         with(Places.Saver) { SaverScope { true }.save(places) }.let { saved -> assertEquals(0, Places.Saver.restore(saved!!)!!.at("search", "b").firstVisibleItemIndex) }
+        shown = "a" // and back, as between Priority and Other
+        compose.onNodeWithText("Subject 1").assertExists()
     }
 
     @Test fun searchSaysWhatIsMissing() {
