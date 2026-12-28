@@ -61,6 +61,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
@@ -467,3 +468,14 @@ fun ToastBar(toast: Toast, onUndo: () -> Unit, onGone: () -> Unit, modifier: Mod
 @Composable
 fun IconButton(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit) =
     Box(Modifier.size(48.dp).clip(RoundedCornerShape(8.dp)).clickable(onClick = onClick), Alignment.Center) { Glyph(icon, label) }
+
+/** At the top left. What is drawn of the icon begins at [edge], in line with what is below, and not the larger space that can be touched. */
+@Composable
+fun FirstButton(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, edge: Dp = 16.dp, onClick: () -> Unit) {
+    val drawn = when (icon) {
+        Icons.Back -> 20.dp
+        Icons.Close -> 18.5.dp
+        else -> 16.5.dp
+    }
+    Box(Modifier.width(48.dp + edge - drawn).wrapContentWidth(Alignment.End, unbounded = true)) { IconButton(icon, label, onClick) }
+}

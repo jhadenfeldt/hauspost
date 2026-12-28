@@ -79,8 +79,8 @@ fun FolderScreen(
     val accounts = state.accounts.associateBy { it.id }
     val isSpam = open.folder == Folder.Spam
     Column(Modifier.fillMaxSize().systemBarsPadding()) {
-        Row(Modifier.padding(start = 6.dp, top = 8.dp, end = 16.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(Icons.Back, stringResource(R.string.back), onBack)
+        Row(Modifier.padding(top = 8.dp, end = 16.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            FirstButton(Icons.Back, stringResource(R.string.back), onClick = onBack)
             Text(
                 open.folder.title(state.folders), Modifier.weight(1f, fill = false).semantics { heading() }, fontSize = 20.sp, fontWeight = Strong,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,

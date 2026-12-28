@@ -126,8 +126,8 @@ fun InboxScreen(
     }
     Box(Modifier.fillMaxSize().background(palette.background)) {
         Column(Modifier.fillMaxSize().statusBarsPadding()) {
-            Row(Modifier.padding(start = 6.dp, top = 8.dp, end = 6.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(Icons.Menu, stringResource(R.string.menu), onMenu)
+            Row(Modifier.padding(top = 8.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                FirstButton(Icons.Menu, stringResource(R.string.menu), onClick = onMenu)
                 Text(stringResource(R.string.inbox), Modifier.weight(1f).semantics { heading() }, fontSize = 20.sp, fontWeight = Strong)
                 IconButton(Icons.Search, stringResource(R.string.search), onSearch)
             }
@@ -289,7 +289,7 @@ internal fun Tabs(state: UiState, onTab: (Long?) -> Unit, onToggle: ((Long) -> U
     val tabs = listOf(Triple(null, stringResource(R.string.tab_all), null)) +
         state.accounts.map { Triple(it.id, it.name, palette.account(it.color.toInt())) }
     Row(
-        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 12.dp, end = 12.dp, top = 2.dp, bottom = 6.dp),
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         tabs.forEach { (id, name, color) ->

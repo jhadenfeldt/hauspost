@@ -119,8 +119,8 @@ fun ConversationScreen(
         onMove(to, name)
     }
     Column(Modifier.fillMaxSize().systemBarsPadding()) {
-        Row(Modifier.padding(horizontal = 6.dp, vertical = 8.dp)) {
-            IconButton(Icons.Back, stringResource(R.string.back), onBack)
+        Row(Modifier.padding(top = 8.dp, end = 2.dp, bottom = 8.dp)) {
+            FirstButton(Icons.Back, stringResource(R.string.back), 20.dp, onBack)
             Spacer(Modifier.weight(1f))
             if (!open.setAside) {
                 if (open.messages.isEmpty() || open.messages.any { !isMine(it, account) }) IconButton(Icons.Spam, stringResource(R.string.mark_spam), onSpam)

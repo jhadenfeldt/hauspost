@@ -1,5 +1,9 @@
 # What's new
 
+## 0.19.1
+
+- The menu and back buttons, the account tabs and the mail below them now start on one line at the left.
+
 ## 0.19.0
 
 **Fast scroll.** Scroll a little, and small marks appear at the right edge of the inbox. Slide your finger along them: the days,

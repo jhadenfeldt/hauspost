@@ -83,8 +83,8 @@ fun SearchScreen(
     if (typed.text != text) typed = TextFieldValue(text, TextRange(text.length))
     LaunchedEffect(Unit) { if (text.isEmpty() && !search.attached) field.requestFocus() } // not when coming back from a result
     Column(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
-        Row(Modifier.padding(start = 6.dp, top = 8.dp, end = 16.dp, bottom = 4.dp), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
-            IconButton(Icons.Back, stringResource(R.string.search_close), onBack)
+        Row(Modifier.padding(top = 8.dp, end = 16.dp, bottom = 4.dp), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
+            FirstButton(Icons.Back, stringResource(R.string.search_close), onClick = onBack)
             Row(
                 Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).background(palette.button).heightIn(min = 48.dp).padding(start = 12.dp),
                 Arrangement.spacedBy(10.dp), Alignment.CenterVertically,

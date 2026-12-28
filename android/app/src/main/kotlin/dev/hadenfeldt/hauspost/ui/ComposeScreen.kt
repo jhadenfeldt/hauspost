@@ -120,8 +120,8 @@ fun ComposeScreen(
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents(), onAttach)
     val busy = composing.sending || attaching
     Column(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
-        Row(Modifier.padding(start = 6.dp, top = 8.dp, end = 12.dp, bottom = 6.dp), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
-            IconButton(Icons.Close, stringResource(R.string.close_keep), onClose)
+        Row(Modifier.padding(top = 8.dp, end = 20.dp, bottom = 6.dp), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
+            FirstButton(Icons.Close, stringResource(R.string.close_keep), 20.dp, onClose)
             Text(if (composing.saved) stringResource(R.string.draft_saved) else "", Modifier.weight(1f), palette.faint, maxLines = 1)
             IconButton(Icons.Clip, stringResource(R.string.attach)) { runCatching { pick.launch("*/*") } }
             IconButton(Icons.Delete, stringResource(R.string.discard_draft)) { if (composing.untouched) onDiscard() else asking = true }
@@ -460,8 +460,8 @@ fun DraftsScreen(
     val palette = LocalPalette.current
     val accounts = state.accounts.associateBy { it.id }
     Column(Modifier.fillMaxSize().systemBarsPadding()) {
-        Row(Modifier.padding(start = 6.dp, top = 8.dp, end = 6.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(Icons.Back, stringResource(R.string.back), onBack)
+        Row(Modifier.padding(top = 8.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            FirstButton(Icons.Back, stringResource(R.string.back), onClick = onBack)
             Text(stringResource(R.string.drafts), Modifier.semantics { heading() }, fontSize = 20.sp, fontWeight = Strong)
         }
         ListTabs(state, state.drafts.map { it.account }, onTab, onToggle)

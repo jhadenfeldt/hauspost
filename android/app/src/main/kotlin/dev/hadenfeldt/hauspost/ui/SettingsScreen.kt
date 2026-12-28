@@ -228,7 +228,7 @@ fun AccountScreen(
     Column(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
         TopBar(R.string.account, leave)
         Column(
-            Modifier.widthIn(max = 520.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 22.dp, vertical = 10.dp),
+            Modifier.widthIn(max = 520.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
             Text(account.username, color = LocalPalette.current.faint)
@@ -268,8 +268,8 @@ fun AccountScreen(
 
 @Composable
 internal fun TopBar(title: Int, onBack: () -> Unit) =
-    Row(Modifier.padding(start = 6.dp, top = 8.dp, end = 6.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        IconButton(Icons.Back, stringResource(R.string.back), onBack)
+    Row(Modifier.padding(top = 8.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        FirstButton(Icons.Back, stringResource(R.string.back), onClick = onBack)
         Text(stringResource(title), Modifier.semantics { heading() }, fontSize = 20.sp, fontWeight = Strong)
     }
 

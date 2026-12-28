@@ -30,8 +30,8 @@ fun SnoozedScreen(
 ) {
     val accounts = state.accounts.associateBy { it.id }
     Column(Modifier.fillMaxSize().systemBarsPadding()) {
-        Row(Modifier.padding(start = 6.dp, top = 8.dp, end = 6.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconButton(Icons.Back, stringResource(R.string.back), onBack)
+        Row(Modifier.padding(top = 8.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            FirstButton(Icons.Back, stringResource(R.string.back), onClick = onBack)
             Text(stringResource(R.string.snoozed), Modifier.semantics { heading() }, fontSize = 20.sp, fontWeight = Strong)
         }
         ListTabs(state, state.snoozed.map { it.row.account }, onTab, onToggle)
