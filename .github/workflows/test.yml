@@ -30,6 +30,12 @@ jobs:
       - name: Test the mail engine
         working-directory: core
         run: cargo test --locked --workspace -- --include-ignored
+      # The tests download Android itself, which fails at times.
+      - uses: actions/cache@v6
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-${{ hashFiles('android/app/build.gradle.kts') }}
+          restore-keys: robolectric-
       - name: Test the Android app
         working-directory: android
         env:

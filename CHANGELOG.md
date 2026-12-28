@@ -1,5 +1,12 @@
 # What's new
 
+## 0.17.1
+
+**Check where your download was built.** Hauspost's repository is now public, and from this version on, GitHub confirms that each
+download was built there from the published source code. The [readme](README.md#check-your-download) shows how to check it.
+
+The app itself is the same as 0.17.0.
+
 ## 0.17.0
 
 **Formatted text.** Write in bold, italic or underlined, make lists, and turn words into links. The buttons are above the keyboard while
