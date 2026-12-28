@@ -223,6 +223,12 @@ object Icons {
     val Person = icon("M12 4.500a3.750 3.750 0 1 0 .01 0zM4.500 20c.5-4 3.500-6 7.500-6s7 2 7.500 6")
     val Search = icon("M11 4.500a6.500 6.500 0 1 0 .01 0zM16 16l4.500 4.500")
     val Save = icon("M12 4v11M7 10.500l5 5 5-5M5 20h14")
+    val Bold = icon("M8 5h5a3.500 3.500 0 0 1 0 7H8zM8 12h6a3.500 3.500 0 0 1 0 7H8z", 2.4f)
+    val Italic = icon("M10.500 5h6.500M7 19h6.500M14 5l-4 14")
+    val Underline = icon("M7 4.500v6.500a5 5 0 0 0 10 0V4.500M6 20h12")
+    val Bullets = icon("M9.500 7h10.500M9.500 12h10.500M9.500 17h10.500M5 7v.1M5 12v.1M5 17v.1", 2f)
+    val Numbers = icon("M11 7h9M11 12h9M11 17h9M4.200 6l1.500-1v5M4 14.800a1.500 1.500 0 1 1 2.500 1.200L4 19h3")
+    val Link = icon("M10.500 8l1.800-1.800a3.700 3.700 0 0 1 5.300 5.300L15.800 13.300M13.500 16l-1.800 1.800a3.700 3.700 0 0 1-5.300-5.300L8.200 10.700M9.800 14.200l4.400-4.400")
     val Clip = icon("M18 11l-6.5 6.5a3.5 3.5 0 0 1-5-5L13.500 5.500a2.300 2.300 0 0 1 3.300 3.300L10 15.500")
 
     private fun icon(path: String, width: Float = 1.7f) = ImageVector.Builder(defaultWidth = 24.dp, defaultHeight = 24.dp, viewportWidth = 24f, viewportHeight = 24f)

@@ -126,10 +126,13 @@ pub fn message(mail: &Outgoing, date: SystemTime, keep_bcc: bool) -> std::result
         let own = mailbox(&mail.from)?.email;
         m = m.envelope(address::Envelope::new(Some(own.clone()), vec![own]).map_err(|e| e.to_string())?);
     }
-    if mail.files.is_empty() {
-        return m.header(ContentType::TEXT_PLAIN).body(mail.text.clone()).map_err(|e| e.to_string());
-    }
-    let mut parts = MultiPart::mixed().singlepart(SinglePart::plain(mail.text.clone()));
+    let both = mail.html.as_ref().map(|html| MultiPart::alternative_plain_html(mail.text.clone(), html.clone()));
+    let mut parts = match (both, mail.files.is_empty()) {
+        (Some(both), true) => return m.multipart(both).map_err(|e| e.to_string()),
+        (None, true) => return m.header(ContentType::TEXT_PLAIN).body(mail.text.clone()).map_err(|e| e.to_string()),
+        (Some(both), false) => MultiPart::mixed().multipart(both),
+        (None, false) => MultiPart::mixed().singlepart(SinglePart::plain(mail.text.clone())),
+    };
     for file in &mail.files {
         let kind = ContentType::parse(&file.kind).map_err(|e| e.to_string())?;
         // In any other encoding a text file could arrive with other line ends.
@@ -156,6 +159,7 @@ mod tests {
             bcc: vec![a("", "secret@example.net")],
             subject: "Grüße".into(),
             text: "Hallo\n.\nJörg".into(),
+            html: None,
             files: vec![],
             in_reply_to: vec!["0@example.net".into()],
             references: (0..30).map(|n| format!("{n}-a-rather-long-message-id@mail.example.net")).collect(),
@@ -184,6 +188,15 @@ mod tests {
         assert_eq!(names, files.iter().map(|f| f.name.clone()).collect::<Vec<_>>());
         let joined = String::from_utf8_lossy(&raw).replace("\r\n", "");
         assert!(files.iter().all(|f| joined.contains(&base64::Engine::encode(&base64::prelude::BASE64_STANDARD, &f.data))));
+        let html = format!("<b>Grüße</b>{}", " lang".repeat(400));
+        for files in [files.clone(), vec![]] {
+            let raw = message(&Outgoing { files: files.clone(), html: Some(html.clone()), ..mail.clone() }, SystemTime::now(), false).unwrap().formatted();
+            assert!(raw.is_ascii() && raw.split(|b| *b == b'\n').all(|l| l.len() < 1000));
+            let read = mail_parser::MessageParser::default().parse(&raw).unwrap();
+            assert_eq!((read.body_html(0).unwrap().trim_end(), read.attachments().count()), (html.as_str(), files.len()));
+            assert_eq!(read.text_bodies().count(), 1);
+            assert!(read.body_text(0).unwrap().starts_with("Hallo"));
+        }
         assert_eq!(read.to().unwrap().mailboxes().nth(1).unwrap().name(), Some("Per, B."));
         assert_eq!(read.body_text(0).unwrap().replace('\r', ""), "Hallo\n.\nJörg");
         assert!(String::from_utf8(message(&mail, SystemTime::now(), true).unwrap().formatted()).unwrap().contains("secret"));

@@ -30,6 +30,8 @@ struct Fake {
     /// What is in the Drafts mailbox. `None` when there is no such mailbox.
     drafts: Mutex<Option<Vec<StoredDraft>>>,
     drafts_stored: Mutex<usize>,
+    /// The layout of each message.
+    html: Option<String>,
 }
 
 fn mail(n: i64, seen: bool) -> Email {
@@ -96,7 +98,7 @@ impl Backend for Fake {
     fn conversation(&self, _: &str, thread: &str, _: &[String]) -> Result<Vec<(Email, Body)>> {
         self.check()?;
         let mail = self.mail.lock().unwrap();
-        let body = |e: &Email| Body { text: Some(format!("Text of {}", e.id)), html: None, envelope: self.envelope.clone() };
+        let body = |e: &Email| Body { text: Some(format!("Text of {}", e.id)), html: self.html.clone(), envelope: self.envelope.clone() };
         Ok(mail.iter().filter(|e| e.thread == thread).map(|e| (e.clone(), body(e))).collect())
     }
     fn attachment(&self, _: &str, email: &str, attachment: &Attachment) -> Result<Vec<u8>> {
@@ -180,7 +182,7 @@ impl Backend for Fake {
         *count += 1;
         let d = StoredDraft {
             id: format!("d{count}"), message_id: mail.message_id.clone(), from: mail.from.clone(), to: mail.to.clone(), cc: mail.cc.clone(), bcc: mail.bcc.clone(),
-            subject: mail.subject.clone(), text: Some(mail.text.clone()), saved_at: 1_000, ..Default::default()
+            subject: mail.subject.clone(), text: Some(mail.text.clone()), html: mail.html.clone(), saved_at: 1_000, ..Default::default()
         };
         self.drafts.lock().unwrap().as_mut().unwrap().push(d.clone());
         if std::mem::take(&mut *self.drop_answer.lock().unwrap()) { Err(Error::Offline("lost".into())) } else { Ok(d.id) }
@@ -1625,7 +1627,7 @@ fn drafts_of_other_programs_appear_here() {
         StoredDraft { cut: true, ..elsewhere("long", "Long", "...") },
         StoredDraft {
             from: address("", "TEAM@example.org"), to: vec![address("Bob", "bob@x.org")], bcc: vec![address("", "eve@x.org")],
-            text: None, html: Some("<p>Hello <b>you</b></p>".into()), files: vec![file], in_reply_to: vec!["1@x".into()], references: vec!["0@x".into(), "1@x".into()],
+            text: None, html: Some("<p>Hello <b>you</b> <img src=\"cid:1\"></p>".into()), files: vec![file], in_reply_to: vec!["1@x".into()], references: vec!["0@x".into(), "1@x".into()],
             ..elsewhere("w1", "From the web", "")
         },
     ]);
@@ -1651,6 +1653,87 @@ fn drafts_of_other_programs_appear_here() {
     let sent = server.sent.lock().unwrap();
     assert_eq!((sent[0].0.files[0].data.as_slice(), sent[0].0.in_reply_to.as_slice(), &sent[0].0.answers), (&b"p of w1"[..], &["1@x".to_string()][..], &None));
     assert_eq!(on_server(&server), [pair("Long", "...")]);
+}
+
+#[test]
+fn formatting_is_kept_and_sent() {
+    let (engine, server, a) = with_mail(Envelope::default());
+    *server.drafts.lock().unwrap() = Some(vec![]);
+    let styles = vec![Span { start: 3, end: 6, style: Style::Bold }, Span { start: 40, end: 90, style: Style::Bold }];
+    let d = Draft { to: "bob@x.org".into(), subject: "Styled".into(), body: "Hi you\n• one".into(), styles, ..engine.new_draft(Some(a)).unwrap() };
+    engine.save_draft(&d).unwrap();
+    engine.close_draft(d.id);
+    assert_eq!(engine.drafts().unwrap()[0].styles, d.styles[..1]);
+    sync_all(&engine, a, &server);
+
+    // Another device reads it the same way.
+    let other = Engine::in_memory().unwrap();
+    let b = add(&other, "a");
+    sync_all(&other, b, &server);
+    let there = other.drafts().unwrap().remove(0);
+    assert_eq!((there.body.as_str(), &there.styles[..], there.formatted), ("Hi you\n• one", &d.styles[..1], false));
+
+    // Only taking the style away is a change too.
+    let stored = *server.drafts_stored.lock().unwrap();
+    engine.save_draft(&Draft { styles: vec![], ..d.clone() }).unwrap();
+    engine.close_draft(d.id);
+    sync_all(&engine, a, &server);
+    assert_eq!(*server.drafts_stored.lock().unwrap(), stored + 1);
+    engine.send_later(&d, NOW).unwrap();
+    engine.send_waiting(a, &server).unwrap();
+    let sent = server.sent.lock().unwrap().remove(0).0;
+    assert_eq!(sent.text, "Hi you\n• one\n");
+    assert!(sent.html.unwrap().contains("<div>Hi <b>you</b></div>\n<ul>\n<li>one</li>\n</ul>"));
+    // Without any formatting, it stays plain.
+    engine.send_later(&Draft { to: "bob@x.org".into(), body: "Hi\n1. one".into(), ..engine.new_draft(Some(a)).unwrap() }, NOW).unwrap();
+    engine.send_waiting(a, &server).unwrap();
+    assert_eq!(server.sent.lock().unwrap().remove(0).0.html, None);
+}
+
+#[test]
+fn a_quoted_message_keeps_its_layout() {
+    let page = "<html><head><style>td{color:red}</style></head><body><table><tr><td>Offer <b>1</b></td></tr></table><script>x()</script></body></html>";
+    let engine = Engine::in_memory().unwrap();
+    let server = Fake { html: Some(page.into()), drafts: Mutex::new(Some(vec![])), ..Fake::with(vec![mail(1, true)]) };
+    let a = add(&engine, "a");
+    sync_all(&engine, a, &server);
+    engine.load_conversation(a, "t1", &server).unwrap();
+    let above = |m: &Message, _: &str| format!("From: {}", m.from_address);
+    let send = |d: &Draft| {
+        engine.send_later(&Draft { to: "bob@x.org".into(), body: "See\nbelow".into(), ..d.clone() }, NOW).unwrap();
+        engine.send_waiting(a, &server).unwrap();
+        server.sent.lock().unwrap().remove(0).0
+    };
+
+    let d = engine.forward(a, "t1", "e1", above).unwrap();
+    assert!(d.quote_formatted && d.quote.contains("e1"));
+    // Another device takes it over, with the quote apart from the text.
+    engine.save_draft(&Draft { body: "See".into(), ..d.clone() }).unwrap();
+    engine.close_draft(d.id);
+    sync_all(&engine, a, &server);
+    let other = Engine::in_memory().unwrap();
+    let b = add(&other, "a");
+    sync_all(&other, b, &server);
+    let there = other.drafts().unwrap().remove(0);
+    assert_eq!((there.body.as_str(), there.quote.as_str(), there.formatted, there.quote_formatted), ("See", "From: sender@example.org\n\nOffer 1", false, true));
+
+    let sent = send(&d);
+    let html = sent.html.unwrap();
+    assert!(html.contains("<div>See</div>\n<div>below</div>\n<br>") && html.contains("td{color:red}") && html.contains("<table><tr><td>Offer <b>1</b></td></tr></table>") && !html.contains("x()"));
+    assert!(sent.text.starts_with("See\nbelow\n\nFrom: sender@example.org\n\n"));
+    other.send_later(&Draft { to: "bob@x.org".into(), ..there }, NOW).unwrap();
+    other.send_waiting(b, &server).unwrap();
+    let other = server.sent.lock().unwrap().remove(0).0;
+    assert_eq!(other.html.unwrap(), html.replace("<div>See</div>\n<div>below</div>", "<div>See</div>"));
+
+    let answer = engine.reply(a, "t1", false, intro).unwrap();
+    let html = send(&answer).html.unwrap();
+    assert!(html.contains("<blockquote") && html.contains("<table>") && !html.contains("color:red"));
+
+    // A removed quote is gone in both.
+    let answer = engine.reply(a, "t1", false, intro).unwrap();
+    let sent = send(&Draft { quote_intro: String::new(), quote: String::new(), ..answer });
+    assert_eq!((sent.text.as_str(), sent.html), ("See\nbelow\n", None));
 }
 
 #[test]

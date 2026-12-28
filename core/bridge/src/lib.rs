@@ -290,6 +290,51 @@ impl From<core::DraftFile> for DraftFile {
     }
 }
 
+/// A way that text looks.
+#[derive(Clone, uniffi::Enum)]
+pub enum Style {
+    /// To this address: http, https or mailto.
+    Link { to: String },
+    Bold,
+    Italic,
+    Underline,
+    Strike,
+}
+
+/// The formatting of a part of a text. Positions count UTF-16 units, as strings do in Kotlin and in `NSString`.
+#[derive(Clone, uniffi::Record)]
+pub struct Span {
+    pub start: u32,
+    pub end: u32,
+    pub style: Style,
+}
+
+impl From<core::Span> for Span {
+    fn from(s: core::Span) -> Self {
+        let style = match s.style {
+            core::Style::Link(to) => Style::Link { to },
+            core::Style::Bold => Style::Bold,
+            core::Style::Italic => Style::Italic,
+            core::Style::Underline => Style::Underline,
+            core::Style::Strike => Style::Strike,
+        };
+        Span { start: s.start, end: s.end, style }
+    }
+}
+
+impl From<Span> for core::Span {
+    fn from(s: Span) -> Self {
+        let style = match s.style {
+            Style::Link { to } => core::Style::Link(to),
+            Style::Bold => core::Style::Bold,
+            Style::Italic => core::Style::Italic,
+            Style::Underline => core::Style::Underline,
+            Style::Strike => core::Style::Strike,
+        };
+        core::Span { start: s.start, end: s.end, style }
+    }
+}
+
 /// A message being written, or waiting to be sent.
 #[derive(uniffi::Record)]
 pub struct Draft {
@@ -310,7 +355,7 @@ pub struct Draft {
     pub files: Vec<DraftFile>,
     /// Other mail programs show it too. Saving the draft does not change this, nor the next.
     pub on_server: bool,
-    /// Another program wrote it with formatting, which is lost when it is changed here.
+    /// Another program wrote it with more formatting than is here. The rest is lost when it is changed.
     pub formatted: bool,
     pub updated_at: i64,
     pub waiting: bool,
@@ -319,6 +364,12 @@ pub struct Draft {
     /// When it goes out, in milliseconds since 1970, while it is waiting for that. Saving the draft does not change this.
     #[uniffi(default = None)]
     pub send_at: Option<i64>,
+    /// The formatting of the body. Lists are lines that begin with `• ` or `1. `.
+    #[uniffi(default = [])]
+    pub styles: Vec<Span>,
+    /// The quote is sent with its layout, of which `quote` is only the text. Saving the draft does not change this.
+    #[uniffi(default = false)]
+    pub quote_formatted: bool,
 }
 
 impl From<core::Draft> for Draft {
@@ -342,6 +393,8 @@ impl From<core::Draft> for Draft {
             waiting: d.state == core::DraftState::Waiting,
             send_at: d.send_at,
             error: d.error,
+            styles: d.styles.into_iter().map(Into::into).collect(),
+            quote_formatted: d.quote_formatted,
         }
     }
 }
@@ -367,6 +420,8 @@ impl From<Draft> for core::Draft {
             state: if d.waiting { core::DraftState::Waiting } else { core::DraftState::Writing },
             send_at: d.send_at,
             error: d.error,
+            styles: d.styles.into_iter().map(Into::into).collect(),
+            quote_formatted: d.quote_formatted,
         }
     }
 }

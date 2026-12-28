@@ -177,7 +177,12 @@ impl JmapBackend {
 
     /// The message as an object for the server, once its files are there.
     fn compose(&self, account: &str, mail: &Outgoing, drafts: &str) -> Result<Value> {
-        let text = json!({ "type": "text/plain", "partId": "1" });
+        let mut text = json!({ "type": "text/plain", "partId": "1" });
+        let mut values = json!({ "1": { "value": mail.text } });
+        if let Some(html) = &mail.html {
+            text = json!({ "type": "multipart/alternative", "subParts": [text, { "type": "text/html", "partId": "2" }] });
+            values["2"] = json!({ "value": html });
+        }
         let content = if mail.files.is_empty() { text } else {
             let mut parts = vec![text];
             for file in &mail.files {
@@ -192,7 +197,7 @@ impl JmapBackend {
         let mut email = json!({
             "mailboxIds": { drafts: true }, "keywords": { "$draft": true, "$seen": true },
             "messageId": [mail.message_id], "from": list(std::slice::from_ref(&mail.from)), "subject": mail.subject,
-            "bodyStructure": content, "bodyValues": { "1": { "value": mail.text } },
+            "bodyStructure": content, "bodyValues": values,
         });
         for (name, to) in [("to", &mail.to), ("cc", &mail.cc), ("bcc", &mail.bcc)] {
             if !to.is_empty() {

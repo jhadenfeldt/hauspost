@@ -109,13 +109,13 @@ class StalwartTest {
         model.until("nothing left of an empty reply") { model.composing == null && it.drafts.isEmpty() }
         model.reply(all = false)
         model.until("reply again") { model.composing != null }
-        model.write { it.copy(to = "bob", body = "Danke!") }
+        model.write { it.copy(to = "bob", body = "Danke!", styles = listOf(bold(0, 5))) }
         model.send()
         model.until("wrong address") { model.composing?.error is MailException.BadAddress }
         model.write { it.copy(to = "bob@example.org") }
         model.closeDraft()
         val draft = model.until("draft") { it.drafts.singleOrNull()?.body == "Danke!" && model.composing == null }.drafts.single()
-        assertEquals(listOf("Re: Grüße", "Danke!", "Schöne Feiertage"), listOf(draft.subject, draft.body, draft.quote))
+        assertEquals(listOf("Re: Grüße", "Danke!", "Schöne Feiertage", listOf(bold(0, 5))), listOf(draft.subject, draft.body, draft.quote, draft.styles))
         assertTrue(draft.quoteIntro, draft.quoteIntro.endsWith("nora@example.net wrote:"))
         model.until("draft on the server") { it.drafts.singleOrNull()?.onServer == true && draftsOnServer() == 1 }
         model.openDraft(draft.id)
@@ -161,7 +161,7 @@ class StalwartTest {
         model.until("answer open") { it.open?.messages?.lastOrNull()?.loaded == true && it.open.messages.size > 1 }
         model.forward()
         val passed = model.until("passed on") { model.attaching.isEmpty() && model.composing?.draft?.files?.isNotEmpty() == true }.let { model.composing!!.draft }
-        assertEquals(listOf("Fwd: Re: Grüße", "", "Plan.csv"), listOf(passed.subject, passed.to, passed.files.single().name))
+        assertEquals(listOf("Fwd: Re: Grüße", "", "Plan.csv", true), listOf(passed.subject, passed.to, passed.files.single().name, passed.quoteFormatted))
         assertTrue(passed.quoteIntro, "From: Bob Example <bob@example.org>" in passed.quoteIntro && passed.quoteIntro.endsWith("To: bob@example.org") && "Danke!" in passed.quote)
         model.closeDraft()
         model.until("nothing passed on") { model.composing == null && it.drafts.isEmpty() }
@@ -182,13 +182,13 @@ class StalwartTest {
 
         // One that another mail app left there.
         val box = org.json.JSONObject(jmap("""["Mailbox/query",{"accountId":"${account()}","filter":{"role":"drafts"}},"0"]""")).getJSONArray("methodResponses").getJSONArray(0).getJSONObject(1).getJSONArray("ids").getString(0)
-        val left = jmap("""["Email/set",{"accountId":"${account()}","create":{"m":{"mailboxIds":{"$box":true},"keywords":{"${'$'}draft":true},"subject":"Laptop","htmlBody":[{"type":"text/html","partId":"1"}],"bodyValues":{"1":{"value":"<p>Von dort</p>"}}}}},"0"]""")
+        val left = jmap("""["Email/set",{"accountId":"${account()}","create":{"m":{"mailboxIds":{"$box":true},"keywords":{"${'$'}draft":true},"subject":"Laptop","htmlBody":[{"type":"text/html","partId":"1"}],"bodyValues":{"1":{"value":"<p>Von <b>dort</b></p>"}}}}},"0"]""")
         assertTrue(left, "\"created\"" in left)
         val there = model.until("draft from there") {
             if (it.drafts.isEmpty()) model.syncAll() // one that began earlier can miss it
             it.drafts.size == 1
         }.drafts.single()
-        assertEquals(listOf("Laptop", "Von dort", true), listOf(there.subject, there.body, there.formatted))
+        assertEquals(listOf("Laptop", "Von dort", false, listOf(bold(4, 8))), listOf(there.subject, there.body, there.formatted, there.styles))
         model.openDraft(there.id)
         model.until("open") { model.composing != null }
         model.discardDraft()
@@ -402,6 +402,8 @@ class StalwartTest {
     private fun deleteAllMail() {
         jmap("""["Email/query",{"accountId":"${account()}"},"0"],["Email/set",{"accountId":"${account()}","#destroy":{"resultOf":"0","name":"Email/query","path":"/ids"}},"1"]""")
     }
+
+    private fun bold(start: Int, end: Int) = uniffi.hauspost.Span(start.toUInt(), end.toUInt(), uniffi.hauspost.Style.Bold)
 
     private fun draftsOnServer() =
         org.json.JSONObject(jmap("""["Email/query",{"accountId":"${account()}","filter":{"hasKeyword":"${'$'}draft"}},"0"]""")).getJSONArray("methodResponses").getJSONArray(0).getJSONObject(1).getJSONArray("ids").length()

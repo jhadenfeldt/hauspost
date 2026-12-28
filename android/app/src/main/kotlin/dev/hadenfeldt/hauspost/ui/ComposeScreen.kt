@@ -2,10 +2,12 @@ package dev.hadenfeldt.hauspost.ui
 
 import android.net.Uri
 import android.text.format.Formatter
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,8 +24,10 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -44,7 +48,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -53,16 +59,25 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.TransformedText
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.hadenfeldt.hauspost.Composing
+import dev.hadenfeldt.hauspost.Formatted
+import dev.hadenfeldt.hauspost.linkAddress
 import dev.hadenfeldt.hauspost.MailViewModel
 import dev.hadenfeldt.hauspost.R
 import dev.hadenfeldt.hauspost.namesOnly
@@ -75,6 +90,8 @@ import uniffi.hauspost.MailException
 import dev.hadenfeldt.hauspost.beforeSignature
 import dev.hadenfeldt.hauspost.sentBy
 import uniffi.hauspost.Sender
+import uniffi.hauspost.Span
+import uniffi.hauspost.Style
 import uniffi.hauspost.mostSent
 
 @Composable
@@ -127,6 +144,19 @@ fun ComposeScreen(
         val toFocus = remember { FocusRequester() }
         val bodyFocus = remember { FocusRequester() }
         LaunchedEffect(draft.id) { (if (draft.to.isEmpty()) toFocus else bodyFocus).requestFocus() }
+        var body by remember { mutableStateOf(TextFieldValue(draft.body, TextRange(draft.beforeSignature(accounts)))) }
+        // Another sender can bring another signature.
+        if (body.text != draft.body) body = TextFieldValue(draft.body, TextRange(body.selection.start.coerceAtMost(draft.body.length)))
+        var writing by remember { mutableStateOf(false) }
+        // Chosen for what is written next, until the cursor moves.
+        var next by remember { mutableStateOf(emptyMap<Style, Boolean>()) }
+        var linking by remember { mutableStateOf(false) }
+        val now = Formatted(body.text, draft.styles, body.selection)
+        fun change(to: Formatted, composition: TextRange? = null) {
+            body = TextFieldValue(to.text, to.selection, composition)
+            next = emptyMap()
+            if (to.text != now.text || to.styles != now.styles) write { it.copy(body = to.text, styles = to.styles) }
+        }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
             FromRow(draft, accounts, senders, write)
             var more by rememberSaveable(draft.id) { mutableStateOf(draft.cc.isNotEmpty() || draft.bcc.isNotEmpty()) }
@@ -148,24 +178,34 @@ fun ComposeScreen(
             }
             if (draft.files.isNotEmpty() || attaching) AttachedFiles(draft.files, attaching, onDetach)
             val label = stringResource(R.string.message)
-            var body by remember { mutableStateOf(TextFieldValue(draft.body, TextRange(draft.beforeSignature(accounts)))) }
-            // Another sender can bring another signature.
-            if (body.text != draft.body) body = TextFieldValue(draft.body, TextRange(body.selection.start.coerceAtMost(draft.body.length)))
             BasicTextField(
                 body,
                 {
-                    val changed = it.text != body.text
-                    body = it
-                    if (changed) write { d -> d.copy(body = it.text) }
+                    if (it.text != body.text) {
+                        val to = now.typed(it.text, it.selection, next)
+                        change(to, it.composition.takeIf { _ -> to.text == it.text })
+                    } else {
+                        if (it.selection != body.selection) next = emptyMap()
+                        body = it
+                    }
                 },
                 Modifier.fillMaxWidth().heightIn(min = 200.dp).padding(horizontal = 20.dp, vertical = 18.dp)
-                    .focusRequester(bodyFocus).semantics { contentDescription = label },
+                    .focusRequester(bodyFocus).onFocusChanged { writing = it.isFocused }.semantics { contentDescription = label },
                 textStyle = LocalTextStyle.current.copy(color = palette.ink, fontSize = 16.sp, lineHeight = 25.sp),
                 cursorBrush = SolidColor(palette.accent),
                 keyboardOptions = KeyboardOptions(KeyboardCapitalization.Sentences),
+                visualTransformation = remember(draft.styles, palette.accent) {
+                    VisualTransformation { TransformedText(shown(it.text, draft.styles, palette.accent), OffsetMapping.Identity) }
+                },
             )
             if (draft.quote.isNotEmpty() || draft.quoteIntro.isNotEmpty()) Quote(draft) { write { it.copy(quoteIntro = "", quote = "") } }
         }
+        fun back() {
+            linking = false
+            bodyFocus.requestFocus()
+        }
+        if (linking) LinkBar(now, ::back) { change(it); back() }
+        else if (writing) FormatBar(now, next, { next = it }, { linking = true }) { change(it) }
     }
     if (choosingTime) WhenDialog(R.string.send_later, { choosingTime = false }) {
         choosingTime = false
@@ -179,6 +219,84 @@ fun ComposeScreen(
             confirmButton = { TextButton({ asking = false; onDiscard() }) { Text(stringResource(R.string.discard)) } },
             dismissButton = { TextButton({ asking = false }) { Text(stringResource(R.string.cancel)) } },
         )
+    }
+}
+
+/** The text as it looks when it arrives. */
+private fun shown(text: String, styles: List<Span>, link: Color) = buildAnnotatedString {
+    append(text)
+    // Both lines have to be said at once.
+    val lines = styles.filter { it.style is Style.Underline || it.style is Style.Strike || it.style is Style.Link }
+    val cuts = lines.flatMap { listOf(it.start.toInt(), it.end.toInt()) }.filter { it <= text.length }.distinct().sorted()
+    cuts.zipWithNext { from, to ->
+        val here = lines.filter { it.start.toInt() <= from && it.end.toInt() >= to }.map { it.style }
+        addStyle(SpanStyle(textDecoration = TextDecoration.combine(here.map { if (it is Style.Strike) TextDecoration.LineThrough else TextDecoration.Underline }.distinct())), from, to)
+    }
+    styles.filter { it.end.toInt() <= text.length }.forEach {
+        val look = when (it.style) {
+            is Style.Bold -> SpanStyle(fontWeight = FontWeight.Bold)
+            is Style.Italic -> SpanStyle(fontStyle = FontStyle.Italic)
+            is Style.Link -> SpanStyle(link)
+            else -> return@forEach
+        }
+        addStyle(look, it.start.toInt(), it.end.toInt())
+    }
+}
+
+/** Stands above the keyboard while the message is written. */
+@Composable
+private fun FormatBar(now: Formatted, next: Map<Style, Boolean>, onNext: (Map<Style, Boolean>) -> Unit, onLink: () -> Unit, onChange: (Formatted) -> Unit) {
+    val palette = LocalPalette.current
+    @Composable
+    fun Choice(icon: ImageVector, label: Int, on: Boolean, onClick: () -> Unit) = Box(
+        Modifier.size(48.dp).padding(3.dp).clip(RoundedCornerShape(8.dp)).background(if (on) palette.selected else Color.Transparent)
+            .toggleable(on, role = Role.Checkbox) { onClick() },
+        Alignment.Center,
+    ) { Glyph(icon, stringResource(label), tint = if (on) palette.accent else palette.ink) }
+    HorizontalDivider(color = palette.line)
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 2.dp)) {
+        for ((style, icon, label) in listOf(Triple(Style.Bold, Icons.Bold, R.string.bold), Triple(Style.Italic, Icons.Italic, R.string.italic), Triple(Style.Underline, Icons.Underline, R.string.underline))) {
+            val on = next[style] ?: now.has(style)
+            Choice(icon, label, on) { if (now.selection.collapsed) onNext(next + (style to !on)) else onChange(now.style(now.selection, style, !on)) }
+        }
+        Choice(Icons.Bullets, R.string.bullets, now.inList(false)) { onChange(now.toggleList(false)) }
+        Choice(Icons.Numbers, R.string.numbers, now.inList(true)) { onChange(now.toggleList(true)) }
+        Choice(Icons.Link, R.string.link, now.link != null, onLink)
+    }
+}
+
+/** Takes the place of the buttons while an address is typed. */
+@Composable
+private fun LinkBar(now: Formatted, onClose: () -> Unit, onChange: (Formatted) -> Unit) {
+    val palette = LocalPalette.current
+    val there = now.link
+    val asksWords = there == null && now.selection.collapsed
+    var words by rememberSaveable { mutableStateOf("") }
+    var address by rememberSaveable { mutableStateOf((there?.style as? Style.Link)?.to.orEmpty()) }
+    val whole = linkAddress(address)
+    val done = { whole?.let { onChange(now.linkTo(it, words.trim().ifEmpty { address.trim() })) } }
+    val first = remember { FocusRequester() }
+    LaunchedEffect(Unit) { first.requestFocus() }
+    @Composable
+    fun Field(label: Int, value: String, modifier: Modifier, options: KeyboardOptions, onDone: () -> Unit, onType: (String) -> Unit) = FieldRow(label) {
+        val name = stringResource(label)
+        BasicTextField(
+            value, onType, modifier.weight(1f).padding(vertical = 13.dp).semantics { contentDescription = name },
+            textStyle = LocalTextStyle.current.copy(color = palette.ink), singleLine = true, cursorBrush = SolidColor(palette.accent),
+            keyboardOptions = options, keyboardActions = KeyboardActions(onDone = { onDone() }),
+        )
+    }
+    BackHandler(onBack = onClose)
+    HorizontalDivider(color = palette.line)
+    if (asksWords) Field(R.string.link_words, words, Modifier.focusRequester(first), KeyboardOptions(KeyboardCapitalization.Sentences, imeAction = ImeAction.Next), {}) { words = it }
+    Field(
+        R.string.link_address, address, if (asksWords) Modifier else Modifier.focusRequester(first),
+        KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri, imeAction = ImeAction.Done), { done() },
+    ) { address = it }
+    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), Arrangement.End, Alignment.CenterVertically) {
+        if (there != null) TextButton({ onChange(now.linkTo(null)) }) { Text(stringResource(R.string.link_remove)) }
+        TextButton(onClose) { Text(stringResource(R.string.cancel)) }
+        TextButton({ done() }, enabled = whole != null) { Text(stringResource(R.string.link_set)) }
     }
 }
 
@@ -319,6 +437,7 @@ private fun Quote(draft: Draft, onRemove: () -> Unit) {
             Text(draft.quoteIntro, Modifier.weight(1f).padding(vertical = 14.dp), palette.faint)
             IconButton(Icons.Close, stringResource(R.string.remove_quote), onRemove)
         }
+        if (draft.quoteFormatted) Text(stringResource(R.string.quote_formatted), Modifier.padding(bottom = 10.dp), palette.faint, fontSize = 13.sp)
         Text(
             draft.quote, Modifier.fillMaxWidth().clickable { whole = !whole }, palette.faint,
             maxLines = if (whole) Int.MAX_VALUE else 6, overflow = TextOverflow.Ellipsis,

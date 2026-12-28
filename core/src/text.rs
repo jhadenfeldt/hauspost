@@ -180,7 +180,7 @@ fn push_words(out: &mut String, text: &str) {
     }
 }
 
-fn entity(text: &str) -> Option<(char, usize)> {
+pub(crate) fn entity(text: &str) -> Option<(char, usize)> {
     let end = text.strip_prefix('&')?.bytes().take(10).position(|b| b == b';')?;
     let name = &text[1..=end];
     let c = match name {

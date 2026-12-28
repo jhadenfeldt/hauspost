@@ -1,5 +1,22 @@
 # What's new
 
+## 0.17.0
+
+**Formatted text.** Write in bold, italic or underlined, make lists, and turn words into links. The buttons are above the keyboard while
+you write. Lists go on by themselves with every new line, and an empty point ends them.
+
+**Forward and answer with the layout.** A newsletter, an invoice or any other designed mail now keeps its layout when you forward it
+or answer it. Until now, only its text went along.
+
+### Also new
+- Drafts keep their formatting on all your devices, and drafts from other apps keep theirs in Hauspost. If one has more than
+  Hauspost can show, such as colors, you see a note before you change it.
+
+### Good to know
+- Messages without formatting still go out as plain text. Formatted ones also carry a plain text version, for mail apps that show no
+  formatting.
+- Pictures inside a mail that are part of it, and not loaded from the web, are not forwarded yet. Their description takes their place.
+
 ## 0.16.3
 
 **Account tabs everywhere.** **Sent**, **Archive**, **Trash**, **Spam**, **Updates** and **Promotions** now have the account tabs at the

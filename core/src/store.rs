@@ -3,6 +3,7 @@
 
 use crate::priority::{Choice, OldChoice, Priority, Understood};
 use crate::backend::*;
+use crate::rich::{Span, tidy};
 use crate::text::{Address, Query};
 use crate::{Error, Result};
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -64,7 +65,7 @@ PRAGMA user_version = 1;
 ";
 
 /// Steps from each released version to the next. Never change one that has been released.
-const MIGRATIONS: [&str; 13] = ["
+const MIGRATIONS: [&str; 14] = ["
 ALTER TABLE email ADD COLUMN possible_spam INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE body ADD COLUMN envelope TEXT; -- null for messages downloaded before this version
 CREATE TABLE identity (
@@ -191,6 +192,10 @@ CREATE TABLE snooze (
     PRIMARY KEY (account, thread)
 ) WITHOUT ROWID;
 PRAGMA user_version = 14;
+", "
+ALTER TABLE draft ADD COLUMN styles TEXT NOT NULL DEFAULT '[]';   -- the formatting of the body
+ALTER TABLE draft ADD COLUMN quote_html TEXT NOT NULL DEFAULT ''; -- the quote and what stands above it, if it has a layout
+PRAGMA user_version = 15;
 "];
 
 /// How many choices to learn from.
@@ -353,16 +358,20 @@ pub struct Draft {
     pub bcc: String,
     pub subject: String,
     pub body: String,
+    /// The formatting of the body.
+    pub styles: Vec<Span>,
     /// Stands above the quoted message, such as "Nora wrote:".
     pub quote_intro: String,
     pub quote: String,
+    /// The quote is sent with its layout, of which `quote` is only the text. Saving the draft does not change this.
+    pub quote_formatted: bool,
     /// The quote is a message passed on, not one being answered. Saving the draft does not change this.
     pub forwarded: bool,
     /// Changed by [`crate::Engine::attach`] and [`crate::Engine::detach`], never by saving the draft.
     pub files: Vec<DraftFile>,
     /// The server has a version of it, which other programs show. Saving does not change this, nor the next.
     pub on_server: bool,
-    /// Another program wrote it with formatting, of which only the text is here.
+    /// Another program wrote it with more formatting than is here.
     pub formatted: bool,
     pub updated_at: i64,
     pub state: DraftState,
@@ -1367,11 +1376,12 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    pub fn add_draft(&self, d: &Draft, source: Option<&Source>, now: i64) -> Result<i64> {
+    /// With a `layout`, the quote is sent as this HTML.
+    pub fn add_draft(&self, d: &Draft, layout: &str, source: Option<&Source>, now: i64) -> Result<i64> {
         self.0.execute(
-            "INSERT INTO draft (account, identity, recipients, cc, bcc, subject, body, quote_intro, quote, source, updated_at, forwarded, revision, message_id)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, lower(hex(randomblob(16))))",
-            params![d.account, d.identity, d.to, d.cc, d.bcc, d.subject, d.body, d.quote_intro, d.quote, source.map(json), now, d.forwarded],
+            "INSERT INTO draft (account, identity, recipients, cc, bcc, subject, body, quote_intro, quote, source, updated_at, forwarded, styles, quote_html, revision, message_id)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, lower(hex(randomblob(16))))",
+            params![d.account, d.identity, d.to, d.cc, d.bcc, d.subject, d.body, d.quote_intro, d.quote, source.map(json), now, d.forwarded, json(&d.styles), layout],
         )?;
         Ok(self.0.last_insert_rowid())
     }
@@ -1385,10 +1395,11 @@ impl Store {
         tx.execute(&format!("UPDATE draft SET remote = NULL, storing = 0 WHERE {moves}"), params![d.id, d.account])?;
         tx.execute(
             "UPDATE draft SET account = ?1, identity = ?2, recipients = ?3, cc = ?4, bcc = ?5, subject = ?6, body = ?7,
-                 quote_intro = ?8, quote = ?9, updated_at = ?10, revision = revision + 1
+                 quote_intro = ?8, quote = ?9, updated_at = ?10, revision = revision + 1, styles = ?12,
+                 quote_html = iif(?8 = '' AND ?9 = '', '', quote_html)
              WHERE id = ?11 AND send_at IS NULL
-                 AND (account, identity, recipients, cc, bcc, subject, body, quote_intro, quote) IS NOT (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![d.account, d.identity, d.to, d.cc, d.bcc, d.subject, d.body, d.quote_intro, d.quote, now, d.id],
+                 AND (account, identity, recipients, cc, bcc, subject, body, quote_intro, quote, styles) IS NOT (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?12)",
+            params![d.account, d.identity, d.to, d.cc, d.bcc, d.subject, d.body, d.quote_intro, d.quote, now, d.id, json(&tidy(&d.body, &d.styles))],
         )?;
         Ok(tx.commit()?)
     }
@@ -1439,13 +1450,13 @@ impl Store {
     }
 
     /// Adds a draft that another program left on the server, unless it is here.
-    pub fn import_draft(&mut self, d: &Draft, source: Option<&Source>, remote: &str, files: &[OutgoingFile]) -> Result<()> {
+    pub fn import_draft(&mut self, d: &Draft, layout: &str, source: Option<&Source>, remote: &str, files: &[OutgoingFile]) -> Result<()> {
         let tx = self.0.transaction()?;
         tx.execute(
-            "INSERT INTO draft (account, identity, recipients, cc, bcc, subject, body, quote_intro, quote, source, updated_at, formatted, remote, stored, message_id)
-             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, '', '', ?8, ?9, ?10, ?11, 1, lower(hex(randomblob(16)))
+            "INSERT INTO draft (account, identity, recipients, cc, bcc, subject, body, quote_intro, quote, source, updated_at, formatted, remote, stored, styles, quote_html, forwarded, message_id)
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, '', ?12, ?8, ?9, ?10, ?11, 1, ?13, ?14, ?15, lower(hex(randomblob(16)))
              WHERE NOT EXISTS (SELECT 1 FROM draft WHERE account = ?1 AND remote = ?11)",
-            params![d.account, d.identity, d.to, d.cc, d.bcc, d.subject, d.body, source.map(json), d.updated_at, d.formatted, remote],
+            params![d.account, d.identity, d.to, d.cc, d.bcc, d.subject, d.body, source.map(json), d.updated_at, d.formatted, remote, d.quote, json(&d.styles), layout, d.forwarded],
         )?;
         if tx.changes() > 0 {
             let id = tx.last_insert_rowid();
@@ -1502,11 +1513,16 @@ impl Store {
         Ok(self.0.execute(sql, params![w.draft.id, w.message_id])? == 1)
     }
 
+    /// The quote of a draft with its layout. Empty if it has none.
+    pub fn quote_html(&self, id: i64) -> Result<String> {
+        Ok(self.0.query_row("SELECT quote_html FROM draft WHERE id = ?", [id], |r| r.get(0))?)
+    }
+
     /// Drafts of all accounts, newest first, with what sending needs.
     pub fn drafts(&self) -> Result<Vec<(Waiting, Option<i64>)>> {
         let mut q = self.0.prepare_cached(
             "SELECT id, account, identity, recipients, cc, bcc, subject, body, quote_intro, quote, updated_at, send_at, error,
-                 message_id, tried, source, forwarded, remote, revision, stored, storing, formatted FROM draft ORDER BY updated_at DESC, id DESC",
+                 message_id, tried, source, forwarded, remote, revision, stored, storing, formatted, styles, quote_html <> '' FROM draft ORDER BY updated_at DESC, id DESC",
         )?;
         let rows = q.query_map([], |r| {
             let send_at: Option<i64> = r.get(11)?;
@@ -1521,7 +1537,9 @@ impl Store {
                 subject: r.get(6)?,
                 body: r.get(7)?,
                 quote_intro: r.get(8)?,
+                styles: from_json(r, 22)?.unwrap_or_default(),
                 quote: r.get(9)?,
+                quote_formatted: r.get(23)?,
                 forwarded: r.get(16)?,
                 files: Vec::new(),
                 on_server: remote.is_some(),

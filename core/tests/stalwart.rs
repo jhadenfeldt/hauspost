@@ -294,7 +294,7 @@ fn writes_and_replies() {
         identity: alice.identities(&own.id).unwrap().into_iter().find(|i| i.email == "alice@example.org").unwrap().id,
         from: Address { name: String::new(), email: "alice@example.org".into() },
         to: vec![Address { name: String::new(), email: "bob@example.org".into() }],
-        cc: vec![], bcc: vec![], subject: "Once".into(), text: "Once".into(), in_reply_to: vec![], references: vec![], answers: None, files: vec![],
+        cc: vec![], bcc: vec![], subject: "Once".into(), text: "Once".into(), html: None, in_reply_to: vec![], references: vec![], answers: None, files: vec![],
     };
     for retry in [false, true, true] {
         assert_eq!(alice.send(&own.id, &mail, &role("drafts"), &role("sent"), retry).unwrap(), Outcome::Done);
@@ -568,7 +568,7 @@ fn drafts_are_the_same_on_two_devices() {
     };
     sync();
 
-    let d = Draft { to: "Alice <alice@example.org>, x@".into(), bcc: "carol@example.org".into(), subject: "Größe".into(), body: "Eins\n\nzwei".into(), ..phone.new_draft(Some(p)).unwrap() };
+    let d = Draft { to: "Alice <alice@example.org>, x@".into(), bcc: "carol@example.org".into(), subject: "Größe".into(), body: "Eins\n\nzwei".into(), styles: vec![Span { start: 6, end: 10, style: Style::Bold }], ..phone.new_draft(Some(p)).unwrap() };
     phone.save_draft(&d).unwrap();
     phone.attach(d.id, "Maße.txt", "text/plain", b"one\r\ntwo").unwrap();
     phone.close_draft(d.id);
@@ -577,7 +577,7 @@ fn drafts_are_the_same_on_two_devices() {
     assert_eq!(there.len(), 1);
     let there = mac.take_back(there[0].id).unwrap().unwrap();
     assert_eq!((there.to.as_str(), there.bcc.as_str(), there.subject.as_str(), there.body.as_str()), ("Alice <alice@example.org>", "carol@example.org", "Größe", "Eins\n\nzwei"));
-    assert_eq!((there.files[0].name.as_str(), there.formatted), ("Maße.txt", false));
+    assert_eq!((there.files[0].name.as_str(), there.formatted, &there.styles), ("Maße.txt", false, &vec![Span { start: 6, end: 10, style: Style::Bold }]));
 
     mac.save_draft(&Draft { body: "Drei".into(), ..there.clone() }).unwrap();
     mac.close_draft(there.id);
@@ -607,7 +607,7 @@ fn drafts_are_the_same_on_two_devices() {
     jmap("bob", json!([["Email/set", { "accountId": account.id, "create": { "w": web } }, "0"]]));
     sync();
     let web = phone.drafts().unwrap().remove(0);
-    assert!(web.formatted && web.body == "Hello you" && web.to.is_empty());
+    assert!(!web.formatted && web.styles.len() == 1 && web.body == "Hello you" && web.to.is_empty());
 
     // Sent from one, it is gone from the other, and there is only the copy in Sent.
     phone.send_later(&Draft { to: "bob@example.org".into(), ..web }, Duration::ZERO).unwrap();

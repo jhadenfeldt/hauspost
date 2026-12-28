@@ -1,6 +1,7 @@
 use crate::backend::*;
 use crate::log::{note, went};
 use crate::profile::{self, Held, hold};
+use crate::rich::{has_layout, quote_to_html};
 use crate::store::{Account, Draft, DraftFile, DraftState, Found, InThread, InboxRow, Message, NEW_ARCHIVE, NewMail, Notice, Section, Sender, Snoozed, Sorting, Source, Store};
 use crate::text::{Address, Query, forward_subject, html_to_text, join, parse_addresses, reply_subject};
 use crate::unsubscribe::{self, Unsubscribe};
@@ -700,7 +701,7 @@ impl Engine {
                 let to_me = |s: &&Sender| envelope.to.iter().chain(&envelope.cc).any(|a| same(&a.email, &s.email));
                 let from = here().find(to_me).or_else(|| here().next());
                 let from = from.ok_or_else(|| Error::Protocol("this account cannot send mail".into()))?;
-                let draft = self.start_draft(from, None, |d| {
+                let draft = self.start_draft(from, None, "", |d| {
                     d.to = to.clone();
                     d.subject = subject.clone();
                     d.body = body.clone();
@@ -740,7 +741,7 @@ impl Engine {
         let from = senders.iter().find(|s| Some(s.account) == account).or(senders.first());
         let from = from.ok_or_else(|| Error::Protocol("no account can send mail".into()))?;
         let signature = self.signature(from.account)?;
-        self.start_draft(from, None, |d| d.body = signature.clone())
+        self.start_draft(from, None, "", |d| d.body = signature.clone())
     }
 
     /// Starts an answer to the newest message of a conversation, or returns the one already begun. An answer to
@@ -818,15 +819,19 @@ impl Engine {
             in_reply_to: envelope.message_id,
             references,
         };
+        let layout = body.html.clone().filter(|html| has_layout(html));
         let quote = readable(body.text, body.html, &message.preview);
         let name = if author.name.is_empty() { &author.email } else { &author.name };
         let signature = self.signature(from.account)?;
-        self.start_draft(from, Some(&source), |d| {
+        let intro = if quote.is_empty() { String::new() } else { intro(name, message.received_at) };
+        // Without text, there is nothing in it that an answer could be about.
+        let layout = layout.filter(|_| !quote.is_empty()).map(|html| quote_to_html(&intro, "", Some(&html), false));
+        self.start_draft(from, Some(&source), &layout.unwrap_or_default(), |d| {
             d.body = signature.clone();
             d.to = join(&to);
             d.cc = join(&cc);
             d.subject = reply_subject(&message.subject);
-            d.quote_intro = if quote.is_empty() { String::new() } else { intro(name, message.received_at) };
+            d.quote_intro = intro.clone();
             d.quote = quote.clone();
         })
     }
@@ -840,10 +845,12 @@ impl Engine {
         let body = message.body.clone().ok_or_else(gone)?;
         let senders = self.senders()?;
         let from = answer_from(&senders, account, &message.from_address, &body.envelope)?;
+        let layout = body.html.clone().filter(|html| has_layout(html));
         let quote = readable(body.text, body.html, &message.preview);
         let intro = intro(&message, &join(&body.envelope.to));
         let signature = self.signature(from.account)?;
-        self.start_draft(from, None, |d| {
+        let layout = layout.map(|html| quote_to_html(&intro, "", Some(&html), true));
+        self.start_draft(from, None, &layout.unwrap_or_default(), |d| {
             d.body = signature.clone();
             d.subject = forward_subject(&message.subject);
             d.quote_intro = intro.clone();
@@ -862,7 +869,7 @@ impl Engine {
         Ok(if signature.is_empty() { signature } else { format!("\n\n{signature}") })
     }
 
-    fn start_draft(&self, from: &Sender, source: Option<&Source>, fill: impl Fn(&mut Draft)) -> Result<Draft> {
+    fn start_draft(&self, from: &Sender, source: Option<&Source>, layout: &str, fill: impl Fn(&mut Draft)) -> Result<Draft> {
         let now = now();
         let mut draft = Draft {
             id: 0,
@@ -873,8 +880,10 @@ impl Engine {
             bcc: String::new(),
             subject: String::new(),
             body: String::new(),
+            styles: Vec::new(),
             quote_intro: String::new(),
             quote: String::new(),
+            quote_formatted: !layout.is_empty(),
             forwarded: false,
             files: Vec::new(),
             on_server: false,
@@ -885,7 +894,7 @@ impl Engine {
             error: None,
         };
         fill(&mut draft);
-        draft.id = self.store().add_draft(&draft, source, now / 1000)?;
+        draft.id = self.store().add_draft(&draft, layout, source, now / 1000)?;
         lock(&self.on_screen).insert(draft.id);
         Ok(draft)
     }

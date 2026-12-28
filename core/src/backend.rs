@@ -167,7 +167,7 @@ impl std::fmt::Debug for OutgoingFile {
     }
 }
 
-/// A plain text message ready to be sent.
+/// A message ready to be sent.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Outgoing {
     /// Chosen here, so that a message can be recognized after a lost connection.
@@ -179,6 +179,8 @@ pub struct Outgoing {
     pub bcc: Vec<Address>,
     pub subject: String,
     pub text: String,
+    /// The same with formatting, if it has any. Programs show one or the other.
+    pub html: Option<String>,
     pub files: Vec<OutgoingFile>,
     pub in_reply_to: Vec<String>,
     pub references: Vec<String>,

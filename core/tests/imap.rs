@@ -464,7 +464,7 @@ fn writes_and_replies() {
         identity: "1".into(),
         from: Address { name: String::new(), email: "alice@example.org".into() },
         to: vec![Address { name: String::new(), email: to.into() }],
-        cc: vec![], bcc: vec![], subject: "again".into(), text: "x".into(),
+        cc: vec![], bcc: vec![], subject: "again".into(), text: "x".into(), html: None,
         in_reply_to: vec![], references: vec![], answers: None, files: vec![],
     };
     let sent = alice.mailboxes("").unwrap().into_iter().find(|m| m.role.as_deref() == Some("sent")).unwrap().id;
@@ -660,7 +660,7 @@ fn drafts_are_kept_on_the_server() {
     sync_all(&engine, b, &bob);
     let d = engine.drafts().unwrap().remove(0);
     assert_eq!((d.to.as_str(), d.bcc.as_str(), d.subject.as_str(), d.body.as_str()), ("x@example.net", "y@example.net", "elsewhere", "Hello you"));
-    assert_eq!((d.files[0].name.as_str(), d.files[0].size, d.formatted), ("a.png", 3, true));
+    assert_eq!((d.files[0].name.as_str(), d.files[0].size, d.formatted), ("a.png", 3, false));
 
     let there = || bobs.all().into_iter().filter(|m| m.1 == "drafts").map(|m| m.0).collect::<Vec<_>>();
     engine.save_draft(&Draft { to: String::new(), bcc: String::new(), subject: "here".into(), ..d.clone() }).unwrap();
@@ -668,7 +668,8 @@ fn drafts_are_kept_on_the_server() {
     assert_eq!(there(), ["here"]);
     sync_all(&engine, b, &bob);
     assert_eq!(engine.drafts().unwrap().len(), 1);
-    engine.send_later(&Draft { to: "bob@example.org".into(), subject: "sent".into(), ..d }, Duration::ZERO).unwrap();
+    engine.send_later(&Draft { to: "bob@example.org".into(), subject: "sent".into(), ..d.clone() }, Duration::ZERO).unwrap();
     engine.send_waiting(b, &bob).unwrap();
+    assert_eq!(d.styles, [Span { start: 6, end: 9, style: Style::Bold }]);
     assert_eq!((there().len(), engine.drafts().unwrap().len()), (0, 0));
 }

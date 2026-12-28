@@ -7,6 +7,7 @@ use crate::backend::*;
 use crate::engine::{MOST_SENT, file_kind, file_name, lock, now, readable, same};
 use crate::log::note;
 use crate::store::{Draft, DraftState, Sender, Source, Waiting};
+use crate::rich::{clean, from_html, page, quote_to_html, split_quote, tidy, to_html, to_plain};
 use crate::text::{Address, join, parse_addresses, with_forwarded, with_quote};
 use crate::{Engine, Error, Result};
 use std::collections::HashSet;
@@ -134,6 +135,12 @@ impl Engine {
             files.push(OutgoingFile { name: file_name(&file.name), kind: file_kind(&file.kind).into(), data });
         }
         let from = senders.iter().find(|s| same(&s.email, &d.from.email)).unwrap_or(&senders[0]);
+        // The message it answers or passes on stays as it is, below what can be edited.
+        let (own, layout) = d.html.as_deref().map_or(("", ""), |html| split_quote(html).unwrap_or((html, "")));
+        let rich = from_html(own).trimmed();
+        let layout = clean(layout, true).trim().to_string();
+        let layout = if layout.is_empty() { layout } else { layout + "\n" };
+        let quote = from_html(&layout).trimmed().text;
         let draft = Draft {
             id: 0,
             account,
@@ -142,13 +149,17 @@ impl Engine {
             cc: join(&d.cc),
             bcc: join(&d.bcc),
             subject: d.subject.clone(),
-            body: readable(d.text.clone(), d.html.clone(), ""),
+            body: if d.html.is_some() { rich.text } else { readable(d.text.clone(), None, "") },
+            styles: rich.spans,
+            // What is empty would count as removed.
             quote_intro: String::new(),
-            quote: String::new(),
-            forwarded: false,
+            quote: if quote.is_empty() && !layout.is_empty() { "…".into() } else { quote },
+            quote_formatted: !layout.is_empty(),
+            // Its text already has the marks of a quote.
+            forwarded: !layout.is_empty(),
             files: Vec::new(),
             on_server: true,
-            formatted: d.html.is_some(),
+            formatted: d.html.is_some() && !rich.complete,
             updated_at: d.saved_at,
             state: DraftState::Writing,
             send_at: None,
@@ -162,7 +173,7 @@ impl Engine {
             in_reply_to: d.in_reply_to.clone(),
             references: d.references.clone(),
         });
-        self.store().import_draft(&draft, source.as_ref(), &d.id, &files)
+        self.store().import_draft(&draft, &layout, source.as_ref(), &d.id, &files)
     }
 
     /// Puts drafts on the server that were written here.
@@ -201,6 +212,17 @@ impl Engine {
     /// What a draft says, without its sender and message id.
     pub(crate) fn outgoing(&self, waiting: &Waiting, read: &dyn Fn(&str) -> Result<Vec<Address>>) -> Result<Outgoing> {
         let (draft, source) = (&waiting.draft, waiting.source.as_ref());
+        let styles = tidy(&draft.body, &draft.styles);
+        let html = if styles.is_empty() && !draft.quote_formatted {
+            None // plain text stays plain
+        } else {
+            let quote = match self.store().quote_html(draft.id)? {
+                quote if !quote.is_empty() => quote,
+                _ if draft.quote.is_empty() && draft.quote_intro.is_empty() => String::new(),
+                _ => quote_to_html(&draft.quote_intro, &draft.quote, None, draft.forwarded),
+            };
+            Some(page(&to_html(&draft.body, &styles), &quote))
+        };
         Ok(Outgoing {
             message_id: String::new(),
             identity: String::new(),
@@ -209,7 +231,8 @@ impl Engine {
             cc: read(&draft.cc)?,
             bcc: read(&draft.bcc)?,
             subject: draft.subject.trim().replace(['\r', '\n'], " "),
-            text: (if draft.forwarded { with_forwarded } else { with_quote })(&draft.body, &draft.quote_intro, &draft.quote),
+            text: (if draft.forwarded { with_forwarded } else { with_quote })(&to_plain(&draft.body, &styles), &draft.quote_intro, &draft.quote),
+            html,
             files: self.store().files_to_send(draft.id)?,
             in_reply_to: source.map(|s| s.in_reply_to.clone()).unwrap_or_default(),
             references: source.map(|s| s.references.clone()).unwrap_or_default(),

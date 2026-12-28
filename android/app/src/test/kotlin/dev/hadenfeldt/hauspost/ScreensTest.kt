@@ -39,6 +39,9 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTextInputSelection
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
@@ -91,6 +94,8 @@ import uniffi.hauspost.Message
 import uniffi.hauspost.NoHandle
 import uniffi.hauspost.OwnFolder
 import uniffi.hauspost.Sender
+import uniffi.hauspost.Span
+import uniffi.hauspost.Style
 import uniffi.hauspost.Snoozed
 import uniffi.hauspost.Sorting
 import uniffi.hauspost.Undo
@@ -736,6 +741,53 @@ class ScreensTest {
 
     @Test fun composeDraftOfAnotherApp() = show("compose-formatted") { Compose(Composing(reply.copy(onServer = true, formatted = true, quoteIntro = "", quote = ""), untouched = false)) }
 
+    private val styled = reply.copy(
+        body = "Around seven on Friday. We bring:\n• firewood\n• the spare keys\n\nThe way is described here.", quoteFormatted = true,
+        styles = listOf(
+            Span(0u, 22u, Style.Bold), Span(36u, 44u, Style.Italic), Span(36u, 44u, Style.Strike), Span(36u, 44u, Style.Underline),
+            Span(84u, 88u, Style.Link("https://cabin.example/way")),
+        ),
+    )
+
+    @Composable
+    private fun Writing(draft: Draft, write: ((Draft) -> Draft) -> Unit = {}) =
+        ComposeScreen(Composing(draft, untouched = false, saved = true), inbox.accounts, inbox.senders, write, {}, {}, {}, {})
+
+    @Test fun composeWithFormatting() = show("compose-styles") { Writing(styled) }
+
+    @Test fun composeWithFormattingLight() = show("compose-styles-light", dark = false) { Writing(styled) }
+
+    @Test fun formattingWithTheButtons() {
+        var draft by mutableStateOf(reply.copy(body = "Hi "))
+        compose.setContent { HauspostTheme { Writing(draft) { draft = it(draft) } } }
+        fun tap(label: String) = compose.onNodeWithContentDescription(label).performClick()
+        fun type(what: String) = compose.onNodeWithContentDescription("Message").performTextInput(what)
+        compose.onNodeWithContentDescription("Message").performTextInputSelection(TextRange(3))
+        tap("Bold")
+        compose.onNodeWithContentDescription("Bold").assertIsOn()
+        type("Nora")
+        compose.onNodeWithContentDescription("Bold").assertIsOn().performClick()
+        type(",\n")
+        tap("List")
+        type("one")
+        type("\n")
+        compose.onRoot().captureRoboImage("build/screens/compose-bar.png")
+        assertEquals("Hi Nora,\n• one\n• ", draft.body)
+        assertEquals(listOf(Span(3u, 7u, Style.Bold)), draft.styles)
+        type("\n")
+        tap("Link")
+        compose.onNodeWithText("Set link").assertIsNotEnabled()
+        compose.onNodeWithContentDescription("Text").performTextInput("The way")
+        compose.onNodeWithContentDescription("Address").performTextInput("cabin.example")
+        compose.onRoot().captureRoboImage("build/screens/compose-link.png")
+        compose.onNodeWithText("Set link").performClick()
+        assertEquals("Hi Nora,\n• one\nThe way", draft.body)
+        assertEquals(Span(15u, 22u, Style.Link("https://cabin.example")), draft.styles.last())
+        compose.onNodeWithContentDescription("Link").assertIsOn().performClick()
+        compose.onNodeWithText("Remove link").performClick()
+        assertEquals(1, draft.styles.size)
+    }
+
     @Test fun discardingSaysWhatHappensElsewhere() {
         var onServer by mutableStateOf(false)
         compose.setContent { HauspostTheme { Compose(Composing(reply.copy(onServer = onServer), untouched = false)) } }
@@ -1113,6 +1165,8 @@ class ScreensTest {
         assertEquals(5, asStudio.beforeSignature(accounts))
         assertEquals("Hello\n\nThe team", asStudio.sentBy(from(team), accounts).body)
         assertEquals(draft, asStudio.sentBy(from(home), accounts))
+        val bold = asStudio.copy(styles = listOf(Span(0u, 9u, Style.Bold), Span(8u, 12u, Style.Italic))).sentBy(from(team), accounts)
+        assertEquals(listOf(Span(0u, 5u, Style.Bold)), bold.styles)
         // What was changed by hand is not touched.
         assertEquals("Hello\n\nA.", asStudio.copy(body = "Hello\n\nA.").sentBy(from(team), accounts).body)
         assertEquals(asStudio.body, asStudio.sentBy(from(signed).copy(identity = "2"), accounts).body)

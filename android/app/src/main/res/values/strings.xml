@@ -88,7 +88,7 @@
     <string name="discard_draft">Discard draft</string>
     <string name="discard_title">Discard this draft?</string>
     <string name="discard_everywhere">It is deleted in your other mail apps too.</string>
-    <string name="draft_formatted">Another app wrote this with formatting. If you change it here, only the text stays.</string>
+    <string name="draft_formatted">Another app wrote this with formatting that Hauspost cannot show. If you change it here, that part is lost.</string>
     <string name="send">Send</string>
     <string name="send_later">Send later</string>
     <string name="send_now">Send now</string>
@@ -103,6 +103,17 @@
     <string name="subject">Subject</string>
     <string name="message">Message</string>
     <string name="remove_quote">Remove quote</string>
+    <string name="quote_formatted">Sent with its original layout</string>
+    <string name="bold">Bold</string>
+    <string name="italic">Italic</string>
+    <string name="underline">Underline</string>
+    <string name="bullets">List</string>
+    <string name="numbers">Numbered list</string>
+    <string name="link">Link</string>
+    <string name="link_words">Text</string>
+    <string name="link_address">Address</string>
+    <string name="link_remove">Remove link</string>
+    <string name="link_set">Set link</string>
     <string name="sending_from">Sending from %1$s</string>
     <string name="file_details">%1$s · %2$s</string>
     <string name="file_all">Show all files</string>

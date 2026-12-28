@@ -12,6 +12,7 @@ mod jmap;
 pub mod log;
 pub mod priority;
 pub mod profile;
+mod rich;
 mod store;
 mod text;
 mod unsubscribe;
@@ -20,6 +21,7 @@ pub use backend::{Attachment, Backend, Body, Category, Change, Email, EmailUpdat
 pub use engine::{Engine, OwnFolder, Undo, file_name};
 pub use imap::{ImapBackend, find_server, with_login};
 pub use jmap::{Credentials, JmapBackend, discover};
+pub use rich::{Span, Style};
 pub use store::{Account, Draft, DraftFile, DraftState, Found, InboxRow, Message, NewMail, Notice, Section, Sender, Snoozed, Sorting};
 pub use text::{Address, Query, parse_addresses};
 pub use unsubscribe::Unsubscribe;
