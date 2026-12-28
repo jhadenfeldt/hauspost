@@ -126,7 +126,18 @@ pub fn message(mail: &Outgoing, date: SystemTime, keep_bcc: bool) -> std::result
         let own = mailbox(&mail.from)?.email;
         m = m.envelope(address::Envelope::new(Some(own.clone()), vec![own]).map_err(|e| e.to_string())?);
     }
-    let both = mail.html.as_ref().map(|html| MultiPart::alternative_plain_html(mail.text.clone(), html.clone()));
+    let both = (mail.html.is_some() || mail.calendar.is_some()).then(|| {
+        let mut forms = MultiPart::alternative().singlepart(SinglePart::plain(mail.text.clone()));
+        if let Some(html) = &mail.html {
+            forms = forms.singlepart(SinglePart::html(html.clone()));
+        }
+        if let Some(calendar) = &mail.calendar {
+            // Some calendars only look at the method in the type.
+            let kind = ContentType::parse("text/calendar; method=REPLY; charset=utf-8").expect("it is one");
+            forms = forms.singlepart(SinglePart::builder().header(kind).body(calendar.clone()));
+        }
+        forms
+    });
     let mut parts = match (both, mail.files.is_empty()) {
         (Some(both), true) => return m.multipart(both).map_err(|e| e.to_string()),
         (None, true) => return m.header(ContentType::TEXT_PLAIN).body(mail.text.clone()).map_err(|e| e.to_string()),
@@ -160,6 +171,7 @@ mod tests {
             subject: "Grüße".into(),
             text: "Hallo\n.\nJörg".into(),
             html: None,
+            calendar: None,
             files: vec![],
             in_reply_to: vec!["0@example.net".into()],
             references: (0..30).map(|n| format!("{n}-a-rather-long-message-id@mail.example.net")).collect(),
@@ -197,6 +209,13 @@ mod tests {
             assert_eq!(read.text_bodies().count(), 1);
             assert!(read.body_text(0).unwrap().starts_with("Hallo"));
         }
+        let raw = message(&Outgoing { calendar: Some("BEGIN:VCALENDAR\r\nSUMMARY:Größe\r\n".into()), ..mail.clone() }, SystemTime::now(), false).unwrap().formatted();
+        let read_back = mail_parser::MessageParser::default().parse(&raw).unwrap();
+        let part = read_back.parts().last().unwrap();
+        let mut calendar = String::new();
+        assert!(part.text_into(&mut calendar));
+        assert_eq!(calendar.trim_end(), "BEGIN:VCALENDAR\r\nSUMMARY:Größe");
+        assert_eq!(part.content_type().unwrap().attribute("method"), Some("REPLY"));
         assert_eq!(read.to().unwrap().mailboxes().nth(1).unwrap().name(), Some("Per, B."));
         assert_eq!(read.body_text(0).unwrap().replace('\r', ""), "Hallo\n.\nJörg");
         assert!(String::from_utf8(message(&mail, SystemTime::now(), true).unwrap().formatted()).unwrap().contains("secret"));

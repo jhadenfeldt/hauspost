@@ -23,6 +23,7 @@ import uniffi.hauspost.Mail
 import uniffi.hauspost.MailException
 import uniffi.hauspost.Secrets
 import uniffi.hauspost.findServer
+import uniffi.hauspost.Answer
 import uniffi.hauspost.Unsubscribe
 import uniffi.hauspost.signIn
 import java.net.HttpURLConnection
@@ -551,6 +552,37 @@ class StalwartTest {
             check(System.nanoTime() < end) { "The message to unsubscribe did not arrive" }
             Thread.sleep(200)
             mail.sync(bob)
+        }
+    }
+
+    @Test fun answersAnInvitation() {
+        assumeTrue(server.isNotEmpty())
+        deleteAllMail()
+        val event = """BEGIN:VCALENDAR\\r\\nMETHOD:REQUEST\\r\\nBEGIN:VEVENT\\r\\nUID:walk3@x\\r\\nDTSTART:29990105T090000Z\\r\\nSUMMARY:Walk\\r\\nORGANIZER:mailto:bob@example.org\\r\\nATTENDEE:mailto:team@example.org\\r\\nEND:VEVENT\\r\\nEND:VCALENDAR"""
+            .replace("\\\\", "\\")
+        jmap("""["Email/set",{"accountId":"${account()}","create":{"m":{"mailboxIds":{"${inbox()}":true},"subject":"Walk","from":[{"name":"Nora","email":"nora@example.net"}],"bodyStructure":{"type":"multipart/alternative","subParts":[{"type":"text/plain","partId":"1"},{"type":"text/calendar","partId":"2"}]},"bodyValues":{"1":{"value":"Come"},"2":{"value":"$event"}}}}},"0"]""")
+        val mail = Mail.open(folder.root.resolve("mail.db").path, Memory())
+        val bob = mail.addAccount(signIn("bob@example.org", findServer("", server), "bob@example.org", "hauspost-bob-pw"), account(), "Work", 1u, true)
+        while (mail.sync(bob)) Unit
+        val model = MailViewModel(ApplicationProvider.getApplicationContext(), Dispatchers.IO) { mail }
+        model.open(model.until("start") { it.ready && it.new.size == 1 }.new.single())
+        // This user organizes it, so there is nothing to answer.
+        val own = model.until("open") { it.open?.messages?.singleOrNull()?.invitation != null }.open!!.messages.single()
+        assertTrue(own.invitation!!.organized && !own.invitation!!.canAnswer)
+
+        deleteAllMail()
+        jmap("""["Email/set",{"accountId":"${account()}","create":{"m":{"mailboxIds":{"${inbox()}":true},"subject":"Walk","from":[{"name":"Nora","email":"nora@example.net"}],"bodyStructure":{"type":"multipart/alternative","subParts":[{"type":"text/plain","partId":"1"},{"type":"text/calendar","partId":"2"}]},"bodyValues":{"1":{"value":"Come"},"2":{"value":"${event.replace("mailto:bob@", "mailto:alice@").replace("walk3", "walk4")}"}}}}},"0"]""")
+        while (mail.sync(bob)) Unit
+        model.open(mail.inbox(emptyList(), false, 0u, 9u).single())
+        val message = model.until("invitation") { it.open?.loading == false && it.open.messages.singleOrNull()?.invitation?.canAnswer == true }.open!!.messages.single()
+        model.answerInvitation(message.id, Answer.MAYBE)
+        val after = model.until("answered") { it.open?.answering?.isEmpty() == true && it.open.messages.first().invitation?.answer == Answer.MAYBE && it.drafts.isEmpty() }
+        assertEquals("Walk", after.open!!.subject)
+        val find = """["Email/query",{"accountId":"${account("alice")}","filter":{"subject":"Tentative"}},"0"]"""
+        val end = System.nanoTime() + 20_000_000_000
+        while (org.json.JSONObject(jmap(find, "alice")).getJSONArray("methodResponses").getJSONArray(0).getJSONObject(1).getJSONArray("ids").length() == 0) {
+            check(System.nanoTime() < end) { "The answer did not arrive" }
+            Thread.sleep(200)
         }
     }
 

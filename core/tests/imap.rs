@@ -464,7 +464,7 @@ fn writes_and_replies() {
         identity: "1".into(),
         from: Address { name: String::new(), email: "alice@example.org".into() },
         to: vec![Address { name: String::new(), email: to.into() }],
-        cc: vec![], bcc: vec![], subject: "again".into(), text: "x".into(), html: None,
+        cc: vec![], bcc: vec![], subject: "again".into(), text: "x".into(), html: None, calendar: None,
         in_reply_to: vec![], references: vec![], answers: None, files: vec![],
     };
     let sent = alice.mailboxes("").unwrap().into_iter().find(|m| m.role.as_deref() == Some("sent")).unwrap().id;
@@ -672,4 +672,41 @@ fn drafts_are_kept_on_the_server() {
     engine.send_waiting(b, &bob).unwrap();
     assert_eq!(d.styles, [Span { start: 6, end: 9, style: Style::Bold }]);
     assert_eq!((there().len(), engine.drafts().unwrap().len()), (0, 0));
+}
+
+#[test]
+#[ignore = "needs dev/stalwart.sh up"]
+fn an_invitation_is_read_and_answered() {
+    let _turn = my_turn();
+    let (alices, bobs) = (Person::start_empty("alice"), Person::start_empty("bob"));
+    bobs.receive("inbox", 1, "From: Alice <alice@example.org>\nTo: bob@example.org\nSubject: Walk\nMessage-ID: <walk@x>\nContent-Type: multipart/alternative; boundary=b\n\n--b\nContent-Type: text/plain\n\nCome along\n--b\nContent-Type: text/calendar; charset=utf-8; method=REQUEST\nContent-Transfer-Encoding: 8bit\n\nBEGIN:VCALENDAR\nMETHOD:REQUEST\nBEGIN:VEVENT\nUID:walk2@x\nDTSTART:29990105T090000Z\nSUMMARY:Frühstück\nORGANIZER:mailto:alice@example.org\nATTENDEE:mailto:bob@example.org\nEND:VEVENT\nEND:VCALENDAR\n--b--\n");
+    let bob = sign_in("bob");
+    let engine = Engine::in_memory().unwrap();
+    let b = add(&engine, &bob);
+    sync_all(&engine, b, &bob);
+    let row = engine.inbox([b], Section::New, 0, 9).unwrap().remove(0);
+    engine.load_conversation(b, &row.thread, &bob).unwrap();
+    let messages = engine.conversation(b, &row.thread).unwrap();
+    assert_eq!(messages[0].body.as_ref().unwrap().text.as_deref().map(str::trim), Some("Come along"));
+    let invitation = engine.invitations(b, &messages).unwrap().remove(0).unwrap();
+    assert!(invitation.can_answer && invitation.event.title == "Frühstück");
+    engine.answer_invitation(b, &row.thread, &messages[0].id, Answer::No, "Declined: Frühstück", "No").unwrap();
+    engine.send_waiting(b, &bob).unwrap();
+    assert_eq!(engine.drafts().unwrap(), []);
+
+    let alice = sign_in("alice");
+    let hers = Engine::in_memory().unwrap();
+    let a = add(&hers, &alice);
+    let start = Instant::now();
+    let got = loop {
+        sync_all(&hers, a, &alice);
+        if let Some(row) = hers.inbox([a], Section::New, 0, 9).unwrap().into_iter().find(|r| r.subject.starts_with("Declined")) {
+            break row;
+        }
+        assert!(start.elapsed() < Duration::from_secs(20) && alices.user == "alice");
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    hers.load_conversation(a, &got.thread, &alice).unwrap();
+    let answer = hers.invitations(a, &hers.conversation(a, &got.thread).unwrap()).unwrap().remove(0).unwrap();
+    assert_eq!((answer.event.purpose, answer.event.people[0].answer, answer.organized, answer.can_answer), (Purpose::Answer, Some(Answer::No), true, false));
 }

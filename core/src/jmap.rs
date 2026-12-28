@@ -179,9 +179,18 @@ impl JmapBackend {
     fn compose(&self, account: &str, mail: &Outgoing, drafts: &str) -> Result<Value> {
         let mut text = json!({ "type": "text/plain", "partId": "1" });
         let mut values = json!({ "1": { "value": mail.text } });
+        let mut forms = vec![text.clone()];
         if let Some(html) = &mail.html {
-            text = json!({ "type": "multipart/alternative", "subParts": [text, { "type": "text/html", "partId": "2" }] });
+            forms.push(json!({ "type": "text/html", "partId": "2" }));
             values["2"] = json!({ "value": html });
+        }
+        if let Some(calendar) = &mail.calendar {
+            // Some calendars only look at the method in the type, which can only be written for an upload.
+            let file = OutgoingFile { name: String::new(), kind: "text/calendar".into(), data: calendar.clone().into_bytes() };
+            forms.push(json!({ "header:Content-Type": " text/calendar; method=REPLY; charset=utf-8", "blobId": self.upload(account, &file)? }));
+        }
+        if forms.len() > 1 {
+            text = json!({ "type": "multipart/alternative", "subParts": forms });
         }
         let content = if mail.files.is_empty() { text } else {
             let mut parts = vec![text];
@@ -595,6 +604,7 @@ impl Backend for JmapBackend {
                         .filter(|a| a["disposition"] == "attachment" || a["cid"].is_null())
                         .filter_map(parse_file)
                         .collect(),
+                    calendar: None,
                 },
             };
             Ok((parse_email(e)?, body))

@@ -223,6 +223,7 @@ impl Engine {
             };
             Some(page(&to_html(&draft.body, &styles), &quote))
         };
+        let calendar = self.store().calendar(draft.id)?;
         Ok(Outgoing {
             message_id: String::new(),
             identity: String::new(),
@@ -233,6 +234,7 @@ impl Engine {
             subject: draft.subject.trim().replace(['\r', '\n'], " "),
             text: (if draft.forwarded { with_forwarded } else { with_quote })(&to_plain(&draft.body, &styles), &draft.quote_intro, &draft.quote),
             html,
+            calendar,
             files: self.store().files_to_send(draft.id)?,
             in_reply_to: source.map(|s| s.in_reply_to.clone()).unwrap_or_default(),
             references: source.map(|s| s.references.clone()).unwrap_or_default(),

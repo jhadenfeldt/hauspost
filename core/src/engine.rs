@@ -1,8 +1,9 @@
 use crate::backend::*;
 use crate::log::{note, went};
 use crate::profile::{self, Held, hold};
+use crate::invitation::{self, Answer, Event, Purpose};
 use crate::rich::{has_layout, quote_to_html};
-use crate::store::{Account, Draft, DraftFile, DraftState, Found, InThread, InboxRow, Message, NEW_ARCHIVE, NewMail, Notice, Section, Sender, Snoozed, Sorting, Source, Store};
+use crate::store::{CalendarMail, Account, Draft, DraftFile, DraftState, Found, InThread, InboxRow, Message, NEW_ARCHIVE, NewMail, Notice, Section, Sender, Snoozed, Sorting, Source, Store};
 use crate::text::{Address, Query, forward_subject, html_to_text, join, parse_addresses, reply_subject};
 use crate::unsubscribe::{self, Unsubscribe};
 use crate::{Error, Result};
@@ -119,6 +120,20 @@ fn own_folders(all: &[(i64, Mailbox)]) -> Vec<OwnFolder> {
     }
     found.sort_by(|(a, _), (b, _)| a.cmp(b));
     found.into_iter().map(|(_, folder)| folder).collect()
+}
+
+/// An event in a message, and where the user stands with it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Invitation {
+    pub event: Event,
+    /// What the user answered.
+    pub answer: Option<Answer>,
+    /// It asks for an answer, and it is not too late.
+    pub can_answer: bool,
+    /// Another message of the conversation changed it.
+    pub outdated: bool,
+    /// The user invited the others.
+    pub organized: bool,
 }
 
 impl Engine {
@@ -405,7 +420,8 @@ impl Engine {
         let _one_at_a_time = lock(&exchange);
         let known = self.store().ids_in(account, thread)?;
         let remote = self.remote_id(account)?;
-        let messages = backend.conversation(&remote, thread, &known)?;
+        let mut messages = backend.conversation(&remote, thread, &known)?;
+        self.fetch_calendars(account, &remote, &mut messages, backend)?;
         // A sync does not notice when these go away.
         let mut gone = backend.unwatched(&remote, &known)?;
         let mut store = self.store();
@@ -712,6 +728,102 @@ impl Engine {
         }
     }
 
+    // ---- Invitations ----
+
+    /// Adds the calendar files to messages just downloaded.
+    fn fetch_calendars(&self, account: i64, remote: &str, messages: &mut [(Email, Body)], backend: &dyn Backend) -> Result<()> {
+        const LARGEST: u64 = 300_000;
+        for (email, body) in messages {
+            let files = || body.envelope.attachments.iter().filter(|a| a.size <= LARGEST);
+            let named = |a: &&Attachment| a.kind.eq_ignore_ascii_case("application/ics") || a.name.to_ascii_lowercase().ends_with(".ics");
+            let Some(file) = files().find(|a| a.kind.eq_ignore_ascii_case("text/calendar")).or_else(|| files().find(named)) else { continue };
+            let known = self.reader().calendar_in(account, &email.id)?;
+            body.envelope.calendar = match known {
+                Some(known) => Some(known),
+                // The message can be read without. Opening it again tries once more.
+                None => backend.attachment(remote, &email.id, file).ok().map(|data| String::from_utf8_lossy(&data).trim_start_matches('\u{feff}').to_string()),
+            };
+        }
+        Ok(())
+    }
+
+    /// The events that messages of one conversation tell of, in the same order.
+    pub fn invitations(&self, account: i64, messages: &[Message]) -> Result<Vec<Option<Invitation>>> {
+        let events: Vec<Option<Event>> = messages.iter().map(|m| invitation::read(m.body.as_ref()?.envelope.calendar.as_deref()?)).collect();
+        if events.iter().all(Option::is_none) {
+            return Ok(events.into_iter().map(|_| None).collect());
+        }
+        let mine = self.mine(account)?;
+        let is_me = |a: &Address| mine.iter().any(|m| same(m, &a.email));
+        let now = now();
+        // An update, a cancellation or an answer has another subject, which makes it a conversation of its own for many servers.
+        let known = self.reader().calendars(account)?.into_iter().filter_map(|m| Some((invitation::read(&m.calendar)?, m)));
+        let known: Vec<(Event, CalendarMail)> = known.collect();
+        let mut invitations = Vec::new();
+        for (message, event) in messages.iter().zip(&events) {
+            let Some(event) = event else {
+                invitations.push(None);
+                continue;
+            };
+            let others = || known.iter().filter(|(e, m)| !e.uid.is_empty() && e.uid == event.uid && m.id != message.id);
+            let outdated = matches!(event.purpose, Purpose::Request | Purpose::Notice)
+                && others().any(|(e, m)| match e.purpose {
+                    // Of this one, or of the whole series.
+                    Purpose::Cancelled => (e.occurrence == event.occurrence || e.occurrence.is_empty()) && (e.sequence, m.received_at) >= (event.sequence, message.received_at),
+                    Purpose::Request | Purpose::Notice => e.occurrence == event.occurrence && e.sequence > event.sequence,
+                    Purpose::Answer | Purpose::Counter => false,
+                });
+            // From here, or sent with another program. The newest counts.
+            let here = self.reader().invitation_answer(account, event)?;
+            let sent = others().filter(|(e, m)| {
+                let from_me = mine.iter().any(|a| same(a, &m.from));
+                e.purpose == Purpose::Answer && from_me && e.occurrence == event.occurrence && e.sequence == event.sequence
+            });
+            let sent = sent.filter_map(|(e, m)| Some((e.people.first()?.answer?, m.received_at)));
+            let noted = event.people.iter().find(|p| is_me(&p.address)).and_then(|p| p.answer);
+            let organized = event.organizer.as_ref().is_some_and(is_me);
+            let asks = event.purpose == Purpose::Request && !organized && event.organizer.is_some() && !event.uid.is_empty();
+            let over = event.end.max(event.start) < now && event.rule.is_empty() && !event.all_day || event.end + 86_400_000 < now && event.rule.is_empty();
+            invitations.push(Some(Invitation {
+                answer: here.into_iter().chain(sent).max_by_key(|(_, at)| *at).map(|(answer, _)| answer).or(noted),
+                can_answer: asks && !outdated && !over,
+                outdated,
+                organized,
+                event: event.clone(),
+            }));
+        }
+        Ok(invitations)
+    }
+
+    /// Tells the one who invited whether the user comes. The message waits to be sent like any other, and the next sync takes it along.
+    pub fn answer_invitation(&self, account: i64, thread: &str, email: &str, answer: Answer, subject: &str, text: &str) -> Result<()> {
+        let message = self.conversation(account, thread)?.into_iter().find(|m| m.id == email);
+        let gone = || Error::Protocol("there is no invitation to answer".into());
+        let envelope = message.and_then(|m| m.body).ok_or_else(gone)?.envelope;
+        let calendar = envelope.calendar.clone().ok_or_else(gone)?;
+        let event = invitation::read(&calendar).ok_or_else(gone)?;
+        let organizer = event.organizer.clone().ok_or_else(gone)?;
+        let senders = self.senders()?;
+        let invited = |s: &&Sender| s.account == account && event.people.iter().any(|p| same(&p.address.email, &s.email));
+        let from = match senders.iter().find(invited) {
+            Some(from) => from,
+            None => answer_from(&senders, account, &organizer.email, &envelope)?,
+        };
+        let me = Address { name: from.name.clone(), email: from.email.clone() };
+        let calendar = invitation::answer(&calendar, &me, answer).ok_or_else(gone)?;
+        let mut references = envelope.references;
+        references.extend(envelope.message_id.iter().cloned());
+        // Without the thread, so that it is not taken for a reply that was begun.
+        let source = Source { account, thread: String::new(), email: email.into(), in_reply_to: envelope.message_id, references };
+        let draft = self.start_draft(from, Some(&source), "", |d| {
+            d.to = join(std::slice::from_ref(&organizer));
+            d.subject = subject.into();
+            d.body = text.into();
+        })?;
+        self.store().answer_invitation(&draft, &event, answer, &calendar, now() / 1000)?;
+        self.send_later(&draft, Duration::ZERO)
+    }
+
     // ---- Writing ----
 
     /// Every address the user can write from. The first one of an account is its own.
@@ -923,7 +1035,9 @@ impl Engine {
     /// Deletes a draft here, and at the next sync on the server.
     pub fn discard_draft(&self, id: i64) -> Result<()> {
         self.close_draft(id);
-        self.store().remove_draft(id)
+        let mut store = self.store();
+        store.withdraw_answer(id)?;
+        store.remove_draft(id)
     }
 
     /// Saves a draft and lets it go out after `delay`, which leaves time for [`Engine::take_back`].

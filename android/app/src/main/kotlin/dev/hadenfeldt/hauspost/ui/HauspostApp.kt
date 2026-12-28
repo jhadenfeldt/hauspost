@@ -156,6 +156,7 @@ fun HauspostApp(model: MailViewModel) {
                         onPriority = { model.choosePriority(open.account, open.thread, it) }, onUnsubscribe = model::unsubscribe,
                         onFile = model::openFile, onSaveFile = model::saveFile, onForward = model::forward,
                         folders = state.folders, onMove = model::move, onImages = model::alwaysShowImages, onSnooze = { model.chooseSnooze(open.account, open.thread) },
+                        onAnswer = model::answerInvitation,
                     )
                 }
                 search != null -> {

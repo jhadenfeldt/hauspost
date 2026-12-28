@@ -26,6 +26,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import uniffi.hauspost.Account
+import uniffi.hauspost.Answer
 import uniffi.hauspost.Attachment
 import uniffi.hauspost.Category
 import uniffi.hauspost.Draft
@@ -198,6 +199,8 @@ data class OpenConversation(
     val files: Map<FileKey, FileState> = emptyMap(),
     /** Downloaded, and to be opened as soon as the app is on screen. */
     val fileToOpen: FileToOpen? = null,
+    /** The invitation being answered, by message, or the one where that failed. */
+    val answering: Map<String, AnswerState> = emptyMap(),
 ) {
     val spam get() = from == Folder.Spam
     /** Only shows what is in Spam or Trash, which is not to be answered or sorted. */
@@ -208,6 +211,8 @@ data class OpenConversation(
 data class FileKey(val message: String, val index: Int)
 
 enum class FileState { Loading, Failed }
+
+enum class AnswerState { Sending, Failed }
 
 data class FileToOpen(val file: File, val kind: String)
 
@@ -626,6 +631,40 @@ class MailViewModel(
                 sync(open.account)
             } catch (_: MailException) {
                 show(Unsubscribing.Failed)
+            }
+        }
+    }
+
+    // ---- Invitations ----
+
+    /** Tells the one who invited whether the user comes. */
+    fun answerInvitation(message: String, answer: Answer) {
+        val open = _state.value.open ?: return
+        val invitation = open.messages.find { it.id == message }?.invitation ?: return
+        if (open.answering[message] == AnswerState.Sending) return
+        fun show(how: AnswerState?) = _state.update { now ->
+            val current = now.open?.takeIf { it.account == open.account && it.thread == open.thread } ?: return@update now
+            now.copy(open = current.copy(answering = if (how == null) current.answering - message else current.answering + (message to how)))
+        }
+        show(AnswerState.Sending)
+        viewModelScope.launch {
+            val app = getApplication<Application>()
+            val title = invitation.title.ifEmpty { app.getString(R.string.event) }
+            // Without a comma or quotes around the title, because other programs look at how it begins.
+            val (subject, text) = when (answer) {
+                Answer.YES -> R.string.accepted_subject to R.string.accepted_text
+                Answer.MAYBE -> R.string.maybe_subject to R.string.maybe_text
+                Answer.NO -> R.string.declined_subject to R.string.declined_text
+            }
+            try {
+                withContext(io) { mail.answerInvitation(open.account, open.thread, message, answer, app.getString(subject, title), app.getString(text, title, eventTime(app, invitation))) }
+                reload()
+                show(null)
+                syncs[open.account]?.join() // a sync that started earlier would miss the message
+                sync(open.account)
+            } catch (e: MailException) {
+                Log.write("an invitation could not be answered: ${e.javaClass.simpleName}")
+                show(AnswerState.Failed)
             }
         }
     }

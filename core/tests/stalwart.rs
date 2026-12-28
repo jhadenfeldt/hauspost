@@ -294,7 +294,7 @@ fn writes_and_replies() {
         identity: alice.identities(&own.id).unwrap().into_iter().find(|i| i.email == "alice@example.org").unwrap().id,
         from: Address { name: String::new(), email: "alice@example.org".into() },
         to: vec![Address { name: String::new(), email: "bob@example.org".into() }],
-        cc: vec![], bcc: vec![], subject: "Once".into(), text: "Once".into(), html: None, in_reply_to: vec![], references: vec![], answers: None, files: vec![],
+        cc: vec![], bcc: vec![], subject: "Once".into(), text: "Once".into(), html: None, calendar: None, in_reply_to: vec![], references: vec![], answers: None, files: vec![],
     };
     for retry in [false, true, true] {
         assert_eq!(alice.send(&own.id, &mail, &role("drafts"), &role("sent"), retry).unwrap(), Outcome::Done);
@@ -616,4 +616,68 @@ fn drafts_are_the_same_on_two_devices() {
     assert_eq!((phone.drafts().unwrap(), mac.drafts().unwrap()), (vec![], vec![]));
     let left = jmap("bob", json!([["Email/query", { "accountId": account.id, "filter": { "hasKeyword": "$draft" } }, "0"]]));
     assert_eq!(left[0][1]["ids"], json!([]));
+}
+
+#[test]
+#[ignore = "needs dev/stalwart.sh up"]
+fn an_invitation_is_answered_for_calendars() {
+    let _turn = my_turn();
+    let (alice, bob) = (sign_in("alice"), sign_in("bob"));
+    let own = |b: &JmapBackend| b.accounts().iter().find(|a| a.personal).unwrap().clone();
+    let (alices, bobs) = (own(&alice), own(&bob));
+    let (hers, his) = (Person::start_empty("alice", &alices.id), Person::start_empty("bob", &bobs.id));
+    let ics = "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:x\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:walk@example.net\r\nDTSTAMP:20260101T000000Z\r\nSEQUENCE:0\r\nDTSTART;TZID=Europe/Berlin:29990105T100000\r\nSUMMARY:Spaziergang\r\nORGANIZER;CN=Alice:mailto:alice@example.org\r\nATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:bob@example.org\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    // Without a name or a disposition, as Google sends it.
+    jmap("bob", json!([["Email/set", { "accountId": his.remote, "create": { "m": {
+        "mailboxIds": { &his.inbox: true }, "subject": "Invitation: Spaziergang", "messageId": ["walk@mail.example.org"], "from": [{ "email": "alice@example.org" }], "to": [{ "email": "bob@example.org" }],
+        "bodyStructure": { "type": "multipart/alternative", "subParts": [{ "type": "text/plain", "partId": "1" }, { "type": "text/calendar", "partId": "2" }] },
+        "bodyValues": { "1": { "value": "Come along" }, "2": { "value": ics } },
+    } } }, "0"]]));
+    let engine = Engine::in_memory().unwrap();
+    let b = engine.add_account(&SERVER, "bob@example.org", &bobs).unwrap();
+    sync_all(&engine, b, &bob);
+    let row = inbox(&engine, Some(b), Section::New).remove(0);
+    let look = || {
+        engine.load_conversation(b, &row.thread, &bob).unwrap();
+        engine.invitations(b, &engine.conversation(b, &row.thread).unwrap()).unwrap()
+    };
+    let invitation = look().remove(0).unwrap();
+    assert!(invitation.can_answer && invitation.event.title == "Spaziergang");
+    let id = engine.conversation(b, &row.thread).unwrap()[0].id.clone();
+    engine.answer_invitation(b, &row.thread, &id, Answer::Yes, "Accepted: Spaziergang", "Bob comes.").unwrap();
+    engine.send_waiting(b, &bob).unwrap();
+    assert_eq!(engine.drafts().unwrap(), []);
+
+    // What arrives has the method in its type, for calendars.
+    let start = Instant::now();
+    let answer = loop {
+        let got = jmap("alice", json!([
+            ["Email/query", { "accountId": hers.remote, "filter": { "subject": "Accepted" } }, "0"],
+            ["Email/get", { "accountId": hers.remote, "#ids": { "resultOf": "0", "name": "Email/query", "path": "/ids" }, "properties": ["bodyStructure", "inReplyTo"],
+                "bodyProperties": ["type", "header:Content-Type", "partId", "subParts"] }, "1"],
+        ]));
+        if let Some(answer) = got[1][1]["list"].as_array().and_then(|l| l.first()) {
+            break answer.clone();
+        }
+        assert!(start.elapsed() < Duration::from_secs(20), "{got}");
+        std::thread::sleep(Duration::from_millis(200));
+    };
+    let parts = answer["bodyStructure"]["subParts"].as_array().unwrap();
+    assert_eq!((answer["bodyStructure"]["type"].as_str(), parts.len()), (Some("multipart/alternative"), 2), "{answer}");
+    let kind = parts[1]["header:Content-Type"].as_str().unwrap().replace(['\r', '\n', ' ', '"'], "").to_lowercase();
+    assert!(kind.starts_with("text/calendar") && kind.contains("method=reply") && kind.contains("charset=utf-8"), "{kind}");
+    assert_eq!(answer["inReplyTo"], json!(["walk@mail.example.org"]));
+
+    // Once a cancellation is seen, which is a conversation of its own here, there is nothing left to answer.
+    jmap("bob", json!([["Email/set", { "accountId": his.remote, "create": { "m": {
+        "mailboxIds": { &his.inbox: true }, "subject": "Cancelled: Spaziergang", "from": [{ "email": "alice@example.org" }], "to": [{ "email": "bob@example.org" }],
+        "bodyStructure": { "type": "text/calendar", "partId": "1" }, "bodyValues": { "1": { "value": ics.replace("REQUEST", "CANCEL") } },
+    } } }, "0"]]));
+    sync_all(&engine, b, &bob);
+    assert!(look()[0].as_ref().unwrap().can_answer);
+    let off = inbox(&engine, Some(b), Section::New).into_iter().find(|r| r.subject.starts_with("Cancelled")).unwrap();
+    assert_ne!(off.thread, row.thread);
+    engine.load_conversation(b, &off.thread, &bob).unwrap();
+    let after = look().remove(0).unwrap();
+    assert_eq!((after.outdated, after.can_answer, after.answer), (true, false, Some(Answer::Yes)));
 }

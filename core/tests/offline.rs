@@ -32,6 +32,8 @@ struct Fake {
     drafts_stored: Mutex<usize>,
     /// The layout of each message.
     html: Option<String>,
+    /// Calendar files, by message.
+    calendars: Mutex<HashMap<String, String>>,
 }
 
 fn mail(n: i64, seen: bool) -> Email {
@@ -102,6 +104,10 @@ impl Backend for Fake {
         Ok(mail.iter().filter(|e| e.thread == thread).map(|e| (e.clone(), body(e))).collect())
     }
     fn attachment(&self, _: &str, email: &str, attachment: &Attachment) -> Result<Vec<u8>> {
+        if attachment.kind == "text/calendar" {
+            let found = self.calendars.lock().unwrap().get(email).cloned();
+            return found.map(String::into_bytes).ok_or_else(|| Error::Offline("lost".into()));
+        }
         self.check()?;
         Ok(format!("{} of {email}", attachment.place).into_bytes())
     }
@@ -451,7 +457,7 @@ fn a_reply_goes_to_the_right_people_from_the_right_address() {
         cc: vec![eve, bob, address("", "sender@example.org")],
         message_id: vec!["m1@x".into()],
         references: vec!["m0@x".into()],
-        unsubscribe: None, attachments: vec![],
+        unsubscribe: None, attachments: vec![], calendar: None,
     });
     let mut d = engine.reply(a, "t1", false, intro).unwrap();
     assert_eq!((d.to.as_str(), d.cc.as_str(), d.subject.as_str()), ("Sender 1 <sender@example.org>", "", "Re: Subject 1"));
@@ -1734,6 +1740,68 @@ fn a_quoted_message_keeps_its_layout() {
     let answer = engine.reply(a, "t1", false, intro).unwrap();
     let sent = send(&Draft { quote_intro: String::new(), quote: String::new(), ..answer });
     assert_eq!((sent.text.as_str(), sent.html), ("See\nbelow\n", None));
+}
+
+const INVITATION: &str = "BEGIN:VCALENDAR\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\nUID:1@x\r\nSEQUENCE:0\r\nDTSTART:29990105T090000Z\r\nSUMMARY:Plan\r\n\
+ORGANIZER;CN=Nora:mailto:nora@x.org\r\nATTENDEE;PARTSTAT=NEEDS-ACTION:mailto:team@example.org\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+
+#[test]
+fn an_invitation_is_answered() {
+    let file = Attachment { place: "ics".into(), kind: "text/calendar".into(), size: 300, ..Default::default() };
+    let engine = Engine::in_memory().unwrap();
+    let envelope = Envelope { message_id: vec!["m1@x".into()], attachments: vec![file], to: vec![address("", "alias@example.org")], ..Default::default() };
+    let again = Email { id: "e2".into(), ..mail(1, true) };
+    let server = Fake { envelope, ..Fake::with(vec![mail(1, true), again]) };
+    let calendar = |id: &str, ics: &str| server.calendars.lock().unwrap().insert(id.into(), ics.into());
+    calendar("e1", INVITATION);
+    let a = add(&engine, "a");
+    sync_all(&engine, a, &server);
+    engine.load_conversation(a, "t1", &server).unwrap(); // the second one is not there
+    let look = |i: usize| engine.invitations(a, &engine.conversation(a, "t1").unwrap()).unwrap()[i].clone();
+    let first = look(0).unwrap();
+    assert_eq!((first.can_answer, first.answer, first.event.title.as_str(), first.organized, look(1)), (true, None, "Plan", false, None));
+
+    engine.answer_invitation(a, "t1", "e1", Answer::Yes, "Accepted: Plan", "Yes").unwrap();
+    assert_eq!(look(0).unwrap().answer, Some(Answer::Yes));
+    // It is not the reply that was begun.
+    let waiting = engine.drafts().unwrap()[0].id;
+    engine.take_back(waiting).unwrap();
+    let reply = engine.reply(a, "t1", false, intro).unwrap();
+    assert_ne!(reply.id, waiting);
+    engine.discard_draft(reply.id).unwrap();
+    // Thrown away, it was never given.
+    engine.discard_draft(waiting).unwrap();
+    assert_eq!(look(0).unwrap().answer, None);
+
+    engine.answer_invitation(a, "t1", "e1", Answer::Maybe, "Tentative: Plan", "Maybe").unwrap();
+    engine.send_waiting(a, &server).unwrap();
+    let sent = server.sent.lock().unwrap().remove(0).0;
+    assert_eq!((sent.to[0].email.as_str(), sent.from.email.as_str(), sent.subject.as_str(), &sent.in_reply_to[..]), ("nora@x.org", "team@example.org", "Tentative: Plan", &["m1@x".to_string()][..]));
+    let answer = sent.calendar.unwrap();
+    assert!(answer.contains("METHOD:REPLY") && answer.contains("PARTSTAT=TENTATIVE") && answer.contains("mailto:team@example.org"));
+    assert_eq!(look(0).unwrap().answer, Some(Answer::Maybe));
+
+    // A change asks again, and the first one is out of date.
+    calendar("e2", &INVITATION.replace("SEQUENCE:0", "SEQUENCE:1"));
+    engine.load_conversation(a, "t1", &server).unwrap();
+    let (old, new) = (look(0).unwrap(), look(1).unwrap());
+    assert_eq!((old.outdated, old.can_answer, new.outdated, new.can_answer, new.answer), (true, false, false, true, None));
+    let show = |ics: &str| {
+        let other = Engine::in_memory().unwrap();
+        let b = add(&other, "a");
+        sync_all(&other, b, &server);
+        calendar("e2", ics);
+        other.load_conversation(b, "t1", &server).unwrap();
+        other.invitations(b, &other.conversation(b, "t1").unwrap()).unwrap().into_iter().map(Option::unwrap).collect::<Vec<_>>()
+    };
+    let cancelled = show(&INVITATION.replace("REQUEST", "CANCEL"));
+    assert_eq!((cancelled[0].can_answer, cancelled[0].outdated, cancelled[1].can_answer, cancelled[1].event.purpose), (false, true, false, Purpose::Cancelled));
+    // Answered on another device: this message is from the user themself.
+    server.mail.lock().unwrap().iter_mut().find(|m| m.id == "e2").unwrap().from_address = "team@example.org".into();
+    assert_eq!(show(&answer)[0].answer, Some(Answer::Maybe));
+    assert!(!show(&INVITATION.replace("2999", "2020"))[1].can_answer);
+    let own = &show(&INVITATION.replace("nora@x.org", "Alias@example.org"))[1];
+    assert!(own.organized && !own.can_answer);
 }
 
 #[test]

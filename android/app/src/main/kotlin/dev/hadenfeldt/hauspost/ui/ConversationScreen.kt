@@ -77,6 +77,7 @@ import dev.hadenfeldt.hauspost.OpenConversation
 import dev.hadenfeldt.hauspost.R
 import dev.hadenfeldt.hauspost.Unsubscribing
 import uniffi.hauspost.Account
+import uniffi.hauspost.Answer
 import uniffi.hauspost.Category
 import uniffi.hauspost.Folder
 import uniffi.hauspost.Message
@@ -108,6 +109,8 @@ fun ConversationScreen(
     onImages: (String, Boolean) -> Unit = { _, _ -> },
     /** Takes it out of the inbox for some time, or changes that. */
     onSnooze: () -> Unit = {},
+    /** Answers the invitation in a message. */
+    onAnswer: (message: String, Answer) -> Unit = { _, _ -> },
 ) {
     val targets = open.targets(folders)
     var moving by rememberSaveable { mutableStateOf(false) }
@@ -156,7 +159,8 @@ fun ConversationScreen(
                 }
                 if (last || expanded) MessageView(message, account, open.loading, open.spam, { onImages(message.address, it) }, unsubscribe) {
                     if (message.unsubscribe != null) UnsubscribeState(leaving)
-                    if (message.attachments.isNotEmpty()) FileList(message, open.files, onFile, onSaveFile)
+                    message.invitation?.let { InvitationCard(it, sender(message, account, open.spam), isMine(message, account), open.answering[message.id]) { answer -> onAnswer(message.id, answer) } }
+                    if (message.files().isNotEmpty()) FileList(message, open.files, onFile, onSaveFile)
                 } else Collapsed(message, account, open.spam) { expanded = true }
             } }
         }
@@ -299,7 +303,7 @@ private fun MoreMenu(choices: List<Pair<Int, () -> Unit>>) {
 }
 
 @Composable
-private fun LineButton(text: Int, onClick: () -> Unit) = Box(Modifier.clickable(role = Role.Button, onClick = onClick).heightIn(min = 48.dp), Alignment.CenterStart) {
+internal fun LineButton(text: Int, onClick: () -> Unit) = Box(Modifier.clickable(role = Role.Button, onClick = onClick).heightIn(min = 48.dp), Alignment.CenterStart) {
     Text(stringResource(text), color = LocalPalette.current.accent, fontWeight = FontWeight.SemiBold)
 }
 
@@ -400,6 +404,9 @@ internal fun MessageView(
     }
 }
 
+/** With their places. A calendar file says nothing that the card for it does not. */
+private fun Message.files() = attachments.withIndex().filter { (_, file) -> invitation == null || !(file.kind.equals("text/calendar", true) || file.name.endsWith(".ics", true)) }
+
 /** The files of a message, above its text, where they are not missed in a long one. */
 @Composable
 private fun FileList(
@@ -407,8 +414,9 @@ private fun FileList(
     onOpen: (String, Int, Attachment) -> Unit, onSave: (String, Int, Attachment, Uri) -> Unit,
 ) = Column(Modifier.padding(bottom = 14.dp), Arrangement.spacedBy(6.dp)) {
     val palette = LocalPalette.current
-    var all by rememberSaveable(message.id) { mutableStateOf(message.attachments.size <= 4) }
-    message.attachments.take(if (all) message.attachments.size else 3).forEachIndexed { index, file ->
+    val files = message.files()
+    var all by rememberSaveable(message.id) { mutableStateOf(files.size <= 4) }
+    files.take(if (all) files.size else 3).forEach { (index, file) ->
         val state = states[FileKey(message.id, index)]
         val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(Files.kind(file))) { to -> if (to != null) onSave(message.id, index, file, to) }
         Row(

@@ -100,6 +100,11 @@ import uniffi.hauspost.Snoozed
 import uniffi.hauspost.Sorting
 import uniffi.hauspost.Undo
 import uniffi.hauspost.Unsubscribe
+import androidx.compose.ui.test.assertIsSelected
+import androidx.test.core.app.ApplicationProvider
+import uniffi.hauspost.Answer
+import uniffi.hauspost.Invitation
+import uniffi.hauspost.Purpose
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
@@ -394,6 +399,55 @@ class ScreensTest {
 
     @Test fun unsubscribingFailed() = show("conversation-unsubscribe-failed") {
         ConversationScreen(newsletter(request, Unsubscribing.Failed), home, {}, {}, {}, {}, {}, {}, {})
+    }
+
+    private val walk = Invitation(
+        Purpose.REQUEST, "Walk to the Winterfeldt market", "Nollendorfplatz, by the fountain", "Bring a bag", 1799136000000, 1799141400000, false, "",
+        "Nora Lindqvist", false, 3u, null, true, false,
+    )
+
+    private fun invited(event: Invitation, state: AnswerState? = null) = parcel.copy(
+        subject = event.title, sorting = null, answering = if (state == null) emptyMap() else mapOf("2" to state),
+        messages = parcel.messages.map {
+            it.copy(
+                sender = "Nora Lindqvist", address = "nora@example.net", text = "Shall we go together on Tuesday?", invitation = event,
+                attachments = listOf(Attachment("", "text/calendar", 900u), Attachment("map.pdf", "application/pdf", 90000u), Attachment("invite.ics", "application/ics", 900u)),
+            )
+        },
+    )
+
+    @Test fun invitation() = show("invitation-dark") { ConversationScreen(invited(walk), home, {}, {}, {}, {}, {}, {}, {}) }
+
+    @Test fun invitationAnswered() = show("invitation-answered-light", dark = false) {
+        ConversationScreen(invited(walk.copy(answer = Answer.YES, rule = "FREQ=WEEKLY;BYDAY=TU", organizer = "Allotment Office"), AnswerState.Failed), home, {}, {}, {}, {}, {}, {}, {})
+    }
+
+    @Test fun invitationCancelled() = show("invitation-cancelled-dark") {
+        ConversationScreen(invited(walk.copy(purpose = Purpose.CANCELLED, canAnswer = false, allDay = true, start = 1799107200000, end = 1799280000000)), home, {}, {}, {}, {}, {}, {}, {})
+    }
+
+    @Test fun invitationAnswer() = show("invitation-answer-light", dark = false) {
+        ConversationScreen(invited(walk.copy(purpose = Purpose.ANSWER, canAnswer = false, answer = Answer.MAYBE)), home, {}, {}, {}, {}, {}, {}, {})
+    }
+
+    @Test fun answeringAnInvitation() {
+        val did = mutableListOf<String>()
+        var event by mutableStateOf(walk)
+        compose.setContent {
+            HauspostTheme(true) { ConversationScreen(invited(event), home, {}, {}, {}, {}, {}, {}, {}, onFile = { _, index, file -> did += "$index ${file.name}" }, onAnswer = { message, answer -> did += "$message $answer"; event = event.copy(answer = answer) }) }
+        }
+        compose.onNodeWithText("Yes").performClick()
+        compose.onNodeWithText("Yes").assertIsSelected().performClick() // not sent again
+        compose.onNodeWithText("No").performClick()
+        // The other files keep their places.
+        compose.onNodeWithText("map.pdf").performClick()
+        compose.onAllNodesWithText("invite.ics").assertCountEquals(0)
+        assertEquals(listOf("2 YES", "2 NO", "1 map.pdf"), did)
+        compose.onNodeWithText("Add to calendar").performClick()
+        val intent = org.robolectric.Shadows.shadowOf(ApplicationProvider.getApplicationContext<android.app.Application>()).nextStartedActivity
+        assertEquals(android.content.Intent.ACTION_INSERT, intent.action)
+        assertEquals(walk.start, intent.getLongExtra(android.provider.CalendarContract.EXTRA_EVENT_BEGIN_TIME, 0))
+        assertEquals(walk.title, intent.getStringExtra(android.provider.CalendarContract.Events.TITLE))
     }
 
     @Test fun unsubscribingAsksFirst() {

@@ -1312,6 +1312,7 @@ impl Session {
                 unsubscribe::find(&header("List-Unsubscribe"), &header("List-Unsubscribe-Post"))
             },
             attachments: Vec::new(),
+            calendar: None,
         });
         let attachments = parts.iter().filter(|p| p.attached).map(Part::attachment).collect();
         Ok(Body { text: text(false), html: text(true), envelope: Envelope { attachments, ..envelope.unwrap_or_default() } })

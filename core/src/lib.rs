@@ -8,6 +8,7 @@ mod category;
 mod drafts;
 mod engine;
 mod imap;
+mod invitation;
 mod jmap;
 pub mod log;
 pub mod priority;
@@ -18,8 +19,9 @@ mod text;
 mod unsubscribe;
 
 pub use backend::{Attachment, Backend, Body, Category, Change, Email, EmailUpdate, Envelope, Folder, Identity, Known, Listen, Mailbox, Outcome, Outgoing, OutgoingFile, Page, RemoteAccount, Role, Server, StoredDraft, Written};
-pub use engine::{Engine, OwnFolder, Undo, file_name};
+pub use engine::{Engine, Invitation, OwnFolder, Undo, file_name};
 pub use imap::{ImapBackend, find_server, with_login};
+pub use invitation::{Answer, Event, Person, Purpose};
 pub use jmap::{Credentials, JmapBackend, discover};
 pub use rich::{Span, Style};
 pub use store::{Account, Draft, DraftFile, DraftState, Found, InboxRow, Message, NewMail, Notice, Section, Sender, Snoozed, Sorting};

@@ -3,6 +3,7 @@
 
 use crate::priority::{Choice, OldChoice, Priority, Understood};
 use crate::backend::*;
+use crate::invitation::{Answer, Event};
 use crate::rich::{Span, tidy};
 use crate::text::{Address, Query};
 use crate::{Error, Result};
@@ -65,7 +66,7 @@ PRAGMA user_version = 1;
 ";
 
 /// Steps from each released version to the next. Never change one that has been released.
-const MIGRATIONS: [&str; 14] = ["
+const MIGRATIONS: [&str; 15] = ["
 ALTER TABLE email ADD COLUMN possible_spam INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE body ADD COLUMN envelope TEXT; -- null for messages downloaded before this version
 CREATE TABLE identity (
@@ -196,6 +197,18 @@ PRAGMA user_version = 14;
 ALTER TABLE draft ADD COLUMN styles TEXT NOT NULL DEFAULT '[]';   -- the formatting of the body
 ALTER TABLE draft ADD COLUMN quote_html TEXT NOT NULL DEFAULT ''; -- the quote and what stands above it, if it has a layout
 PRAGMA user_version = 15;
+", "
+ALTER TABLE draft ADD COLUMN calendar TEXT; -- an answer to an invitation, for calendars
+CREATE TABLE invitation (                   -- what the user answered
+    account INTEGER NOT NULL REFERENCES account ON DELETE CASCADE,
+    uid TEXT NOT NULL, occurrence TEXT NOT NULL,
+    sequence INTEGER NOT NULL, answer TEXT NOT NULL,
+    answered_at INTEGER NOT NULL,           -- in seconds since 1970
+    draft INTEGER,                          -- the message that says so
+    PRIMARY KEY (account, uid, occurrence)
+) WITHOUT ROWID;
+CREATE INDEX body_calendar ON body (account) WHERE json_extract(envelope, '$.calendar') IS NOT NULL;
+PRAGMA user_version = 16;
 "];
 
 /// How many choices to learn from.
@@ -304,6 +317,14 @@ pub struct Sorting {
 }
 
 /// One message of an open conversation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CalendarMail {
+    pub id: String,
+    pub from: String,
+    pub received_at: i64,
+    pub calendar: String,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Message {
     pub id: String,
@@ -1516,6 +1537,53 @@ impl Store {
     /// The quote of a draft with its layout. Empty if it has none.
     pub fn quote_html(&self, id: i64) -> Result<String> {
         Ok(self.0.query_row("SELECT quote_html FROM draft WHERE id = ?", [id], |r| r.get(0))?)
+    }
+
+    /// Makes a draft the answer to an invitation.
+    pub fn answer_invitation(&mut self, d: &Draft, event: &Event, answer: Answer, calendar: &str, now: i64) -> Result<()> {
+        let tx = self.0.transaction()?;
+        tx.execute("UPDATE draft SET calendar = ? WHERE id = ?", params![calendar, d.id])?;
+        // Ids are used again.
+        tx.execute("UPDATE invitation SET draft = NULL WHERE draft = ?", [d.id])?;
+        tx.execute(
+            "INSERT OR REPLACE INTO invitation (account, uid, occurrence, sequence, answer, answered_at, draft) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            params![d.account, event.uid, event.occurrence, event.sequence, answer.as_str(), now, d.id],
+        )?;
+        Ok(tx.commit()?)
+    }
+
+    /// An answer that is not sent was not given.
+    pub fn withdraw_answer(&self, draft: i64) -> Result<()> {
+        self.0.execute("DELETE FROM invitation WHERE draft = ?1 AND EXISTS (SELECT 1 FROM draft WHERE id = ?1 AND calendar IS NOT NULL)", [draft])?;
+        Ok(())
+    }
+
+    /// What the user answered here, and when.
+    pub fn invitation_answer(&self, account: i64, event: &Event) -> Result<Option<(Answer, i64)>> {
+        let mut q = self.0.prepare_cached("SELECT answer, answered_at FROM invitation WHERE account = ? AND uid = ? AND occurrence = ? AND sequence = ?")?;
+        let found: Option<(String, i64)> = q.query_row(params![account, event.uid, event.occurrence, event.sequence], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+        Ok(found.and_then(|(answer, at)| Some((Answer::parse(&answer)?, at))))
+    }
+
+    /// The calendar file that came with a message, if it is here.
+    pub fn calendar_in(&self, account: i64, email: &str) -> Result<Option<String>> {
+        let mut q = self.0.prepare_cached("SELECT envelope FROM body WHERE account = ? AND email = ?")?;
+        let envelope = q.query_row(params![account, email], |r| from_json::<Envelope>(r, 0)).optional()?;
+        Ok(envelope.flatten().and_then(|e| e.calendar))
+    }
+
+    /// The calendar files in mail that is here.
+    pub fn calendars(&self, account: i64) -> Result<Vec<CalendarMail>> {
+        let mut q = self.0.prepare_cached(
+            "SELECT e.id, e.from_address, e.received_at, json_extract(b.envelope, '$.calendar') FROM body b JOIN email e ON e.account = b.account AND e.id = b.email
+             WHERE b.account = ? AND json_extract(b.envelope, '$.calendar') IS NOT NULL",
+        )?;
+        let rows = q.query_map([account], |r| Ok(CalendarMail { id: r.get(0)?, from: r.get(1)?, received_at: r.get(2)?, calendar: r.get(3)? }))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn calendar(&self, draft: i64) -> Result<Option<String>> {
+        Ok(self.0.query_row("SELECT calendar FROM draft WHERE id = ?", [draft], |r| r.get(0))?)
     }
 
     /// Drafts of all accounts, newest first, with what sending needs.

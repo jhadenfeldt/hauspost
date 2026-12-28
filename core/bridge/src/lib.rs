@@ -178,6 +178,106 @@ pub struct Message {
     /// Pictures from this sender are always loaded. Never set for what may be spam.
     #[uniffi(default = false)]
     pub show_images: bool,
+    /// Never set for what may be spam.
+    #[uniffi(default = None)]
+    pub invitation: Option<Invitation>,
+}
+
+/// What the user says to an invitation.
+#[derive(Clone, Copy, uniffi::Enum)]
+pub enum Answer {
+    Yes,
+    Maybe,
+    No,
+}
+
+impl From<core::Answer> for Answer {
+    fn from(a: core::Answer) -> Self {
+        match a {
+            core::Answer::Yes => Answer::Yes,
+            core::Answer::Maybe => Answer::Maybe,
+            core::Answer::No => Answer::No,
+        }
+    }
+}
+
+impl From<Answer> for core::Answer {
+    fn from(a: Answer) -> Self {
+        match a {
+            Answer::Yes => core::Answer::Yes,
+            Answer::Maybe => core::Answer::Maybe,
+            Answer::No => core::Answer::No,
+        }
+    }
+}
+
+/// What a message about an event is for.
+#[derive(Clone, Copy, uniffi::Enum)]
+pub enum Purpose {
+    /// Asks whether the user comes.
+    Request,
+    /// Tells of an event without asking, such as a booking.
+    Notice,
+    Cancelled,
+    /// Somebody answers an invitation. `answer` is theirs.
+    Answer,
+    /// Somebody would like another time.
+    Counter,
+}
+
+/// An event that a message tells of.
+#[derive(uniffi::Record)]
+pub struct Invitation {
+    pub purpose: Purpose,
+    pub title: String,
+    pub place: String,
+    pub notes: String,
+    /// In milliseconds since 1970. For whole days, the first moment in UTC.
+    pub start: i64,
+    /// The moment after its end.
+    pub end: i64,
+    pub all_day: bool,
+    /// How it repeats, as calendars write it, such as `FREQ=WEEKLY`. Empty if it does not.
+    pub rule: String,
+    /// The name of who invited, or the address.
+    pub organizer: String,
+    /// The user is the one.
+    pub organized: bool,
+    pub invited: u32,
+    pub answer: Option<Answer>,
+    /// It asks for an answer, and it is not too late.
+    pub can_answer: bool,
+    /// Another message of the conversation changed it.
+    pub outdated: bool,
+}
+
+impl From<core::Invitation> for Invitation {
+    fn from(i: core::Invitation) -> Self {
+        let e = i.event;
+        let theirs = e.people.first().and_then(|p| p.answer);
+        Invitation {
+            purpose: match e.purpose {
+                core::Purpose::Request => Purpose::Request,
+                core::Purpose::Notice => Purpose::Notice,
+                core::Purpose::Cancelled => Purpose::Cancelled,
+                core::Purpose::Answer => Purpose::Answer,
+                core::Purpose::Counter => Purpose::Counter,
+            },
+            answer: if e.purpose == core::Purpose::Answer { theirs } else { i.answer }.map(Into::into),
+            title: e.title,
+            place: e.place,
+            notes: e.notes,
+            start: e.start,
+            end: e.end,
+            all_day: e.all_day,
+            rule: e.rule,
+            organizer: e.organizer.map(|o| if o.name.is_empty() { o.email } else { o.name }).unwrap_or_default(),
+            organized: i.organized,
+            invited: e.people.len() as u32,
+            can_answer: i.can_answer,
+            outdated: i.outdated,
+        }
+    }
 }
 
 #[derive(uniffi::Record)]
@@ -932,7 +1032,7 @@ impl Mail {
         };
         let senders = self.engine.senders()?;
         let is_mine = |email: &str| senders.iter().any(|s| s.email.eq_ignore_ascii_case(email));
-        let message = |m: core::Message| {
+        let message = |(m, invitation): (core::Message, Option<core::Invitation>)| {
             let loaded = m.body.is_some();
             let body = m.body.unwrap_or_default();
             let everyone = || body.envelope.to.iter().chain(&body.envelope.cc);
@@ -947,6 +1047,7 @@ impl Mail {
             Ok(Message {
                 id: m.id,
                 show_images,
+                invitation: invitation.filter(|_| trusted && set_aside.is_none()).map(Into::into),
                 sender: if m.from_name.is_empty() { m.from_address.clone() } else { m.from_name },
                 address: m.from_address,
                 mine,
@@ -969,7 +1070,13 @@ impl Mail {
             Some(role) => self.engine.conversation_in(account, &thread, role)?,
             None => self.engine.conversation(account, &thread)?,
         };
-        stored.into_iter().map(message).collect()
+        let invitations = self.engine.invitations(account, &stored)?;
+        stored.into_iter().zip(invitations).map(message).collect()
+    }
+
+    /// Answers an invitation. The next sync sends the message, which has this subject and text.
+    pub fn answer_invitation(&self, account: i64, thread: String, message: String, answer: Answer, subject: String, text: String) -> Result<()> {
+        Ok(self.engine.answer_invitation(account, &thread, &message, answer.into(), &subject, &text)?)
     }
 
     /// Always loads the pictures in mail from this address, or no longer.

@@ -56,6 +56,8 @@ fn part(item: &Item, section: String) -> Part {
     let disposition = full.list().first().map(|d| d.text().to_ascii_lowercase()).unwrap_or_default();
     let attached = match disposition.as_str() {
         "attachment" => true,
+        // Not to be read, and often without a disposition.
+        _ if kind == "text/calendar" => true,
         // A picture that the text shows has an id. Some programs call everything inline.
         _ => !kind.starts_with("text/") && *field(3) == Item::Nil,
     };

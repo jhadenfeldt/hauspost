@@ -119,6 +119,9 @@ pub struct Envelope {
     pub unsubscribe: Option<Unsubscribe>,
     #[serde(default)]
     pub attachments: Vec<Attachment>,
+    /// The calendar file of an invitation. The engine fetches it, as the attachment it is.
+    #[serde(default)]
+    pub calendar: Option<String>,
 }
 
 /// A file that came with a message.
@@ -181,6 +184,8 @@ pub struct Outgoing {
     pub text: String,
     /// The same with formatting, if it has any. Programs show one or the other.
     pub html: Option<String>,
+    /// An answer to an invitation, for calendars.
+    pub calendar: Option<String>,
     pub files: Vec<OutgoingFile>,
     pub in_reply_to: Vec<String>,
     pub references: Vec<String>,
