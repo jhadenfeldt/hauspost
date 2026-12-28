@@ -33,6 +33,11 @@ to you, and Other. A small language model on the phone decides, so no mail leave
   begin with, and then whatever arrives. Older mail is in Other.
 - For learning, the app keeps numbers that stand for a mail, not its text. Turning Priority off deletes them.
 
+## Finding your way in a long list
+
+As soon as you scroll, small marks appear at the right edge. Put a finger on them and slide up or down: days, months and years fan
+out around it, and the list follows. In a folder this reaches as far as its mail is loaded.
+
 ## Snooze and send later
 
 **Snooze** takes a mail out of the inbox until a time you choose. You find it in the open mail, in the preview (press and

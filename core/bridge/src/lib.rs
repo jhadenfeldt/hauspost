@@ -918,6 +918,12 @@ impl Mail {
         Ok(self.engine.inbox(accounts, section, offset, limit)?.into_iter().map(Into::into).collect())
     }
 
+    /// When each conversation that `inbox` or `seen_by` lists as read was received, in seconds since 1970, in the same
+    /// order. `priority` is null when mail is not sorted that way.
+    pub fn seen_times(&self, accounts: Vec<i64>, priority: Option<bool>) -> Result<Vec<i64>> {
+        Ok(self.engine.seen_times(&accounts, priority)?)
+    }
+
     /// What has been read in Priority, or everything else that has been read.
     pub fn seen_by(&self, accounts: Vec<i64>, priority: bool, limit: u32) -> Result<Vec<InboxRow>> {
         let section = if priority { core::Section::SeenPriority } else { core::Section::SeenOther };

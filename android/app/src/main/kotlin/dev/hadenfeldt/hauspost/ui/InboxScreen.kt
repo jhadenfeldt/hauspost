@@ -46,6 +46,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -109,6 +110,12 @@ fun InboxScreen(
     /** Shows a preview. Also says whether the conversation has been read. */
     onPeek: (InboxRow, Boolean) -> Unit = { _, _ -> },
     onSearch: () -> Unit = {},
+    /** When everything that could be listed as read was received, also what is not listed yet. */
+    onTimes: suspend () -> List<Long> = { emptyList() },
+    /** Lists at least so many of the read ones. */
+    onNeed: suspend (Int) -> Unit = {},
+    /** The list is at its top again. */
+    onTop: () -> Unit = {},
     list: LazyListState = rememberLazyListState(),
 ) {
     val palette = LocalPalette.current
@@ -131,22 +138,41 @@ fun InboxScreen(
             Problems(state, onAccount)
             PullToRefreshBox(state.refreshing, onRefresh, Modifier.weight(1f)) {
                 val bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+                val scroll = rememberFastScroll(list)
+                val atTop by remember(list) { derivedStateOf { !list.canScrollBackward && !list.isScrollInProgress } }
+                if (atTop && !scroll.held) LaunchedEffect(Unit) { onTop() }
+                val seen = state.pageSeen
+                var times by remember(state.tabs, state.other, state.halves == null) { mutableStateOf(emptyList<Long>()) }
+                if (scroll.visible) LaunchedEffect(seen) { times = onTimes() }
+                // The rows above those that have been read. This has to match the list below.
+                val nothing = state.page.isEmpty() && (state.halves == null || seen.isEmpty() && state.groups.isEmpty())
+                val above = listOf(state.halves != null && state.priority.sorting, nothing, state.page.isNotEmpty(), state.page.size >= MOST_NEW, state.groups.isNotEmpty(), seen.isNotEmpty())
+                    .count { it } + state.page.size
+                val newLabel = stringResource(R.string.section_new)
+                val dateMarks = rememberDateMarks()
+                val marks = if (!scroll.visible || seen.isEmpty()) emptyList() else remember(seen, times, above, state.page.isEmpty()) {
+                    val dates = dateMarks(if (times.size > seen.size) times else seen.map { it.receivedAt }, above)
+                    // The heading belongs to the first one, unless there is new mail above it.
+                    if (state.page.isEmpty()) dates.mapIndexed { i, mark -> if (i == 0) mark.copy(first = 0) else mark }
+                    else listOf(ScrollMark(newLabel, 0)) + dates.mapIndexed { i, mark -> if (i == 0) mark.copy(first = above - 1) else mark }
+                }
+                FastScroll(scroll, marks, end = above + maxOf(times.size, seen.size), loaded = above + seen.size, Modifier.padding(bottom = bottom + 88.dp), { onNeed(it - above + 1) }) {
                 LazyColumn(Modifier.fillMaxSize(), list, PaddingValues(bottom = bottom + 88.dp)) {
                     if (state.halves != null && state.priority.sorting) item("sorting") {
                         Text(stringResource(R.string.sorting_mail), Modifier.padding(horizontal = 16.dp, vertical = 8.dp), palette.faint, fontSize = 13.sp)
                     }
                     if (state.page.isEmpty()) {
                         // The switch above already says that a page has nothing new. Only an empty screen needs words.
-                        if (state.halves == null || state.pageSeen.isEmpty() && state.groups.isEmpty()) item("nothing") {
+                        if (nothing) item("nothing") {
                             Row(Modifier.heightIn(min = 52.dp).padding(horizontal = 16.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
                                 Glyph(Icons.Check, null, tint = palette.faint)
-                                val nothing = when {
+                                val text = when {
                                     state.halves != null -> if (state.halves.run { priority + other } == 0 && state.seen.isEmpty() && state.seenRest.isEmpty()) R.string.empty_inbox else R.string.nothing_new
                                     state.groups.isNotEmpty() -> R.string.nothing_new_in_primary
                                     state.pageSeen.isEmpty() -> R.string.empty_inbox
                                     else -> R.string.nothing_new
                                 }
-                                Text(stringResource(nothing), color = palette.faint)
+                                Text(stringResource(text), color = palette.faint)
                             }
                         }
                     } else {
@@ -174,6 +200,7 @@ fun InboxScreen(
                         }
                         item("more") { LaunchedEffect(state.pageSeen.size) { onMore() } }
                     }
+                }
                 }
             }
         }

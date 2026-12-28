@@ -1285,11 +1285,7 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Goes from the newest message back, and stops as soon as it has enough.
     fn seen(&self, accounts: &[i64], half: Option<bool>, offset: usize, limit: usize) -> Result<Vec<InboxRow>> {
-        let mut q = self.0.prepare_cached(&format!("{SHOWN} SELECT id, cut, (SELECT priority FROM account a WHERE a.id = shown.id) FROM shown"))?;
-        let shown = q.query_map(params![json(&accounts), true], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
-        let shown: Vec<(i64, i64, bool)> = shown.collect::<rusqlite::Result<_>>()?;
         let of_thread = |what: &str| format!(
             "(SELECT {what} FROM email t INDEXED BY email_thread WHERE t.account = h.account AND t.thread = h.thread AND t.received_at >= ?2 AND {})",
             in_inbox("t")
@@ -1298,6 +1294,25 @@ impl Store {
             "h.account, h.thread, h.from_name, h.from_address, h.subject, h.preview, h.received_at, {}, {}, {}, {}, h.id",
             of_thread("max(t.flagged)"), of_thread("max(t.has_attachment)"), of_thread("count(*)"), of_thread("max(t.possible_spam)")
         );
+        let enough = offset.saturating_add(limit).min(i64::MAX as usize) as i64;
+        let mut found = self.seen_heads(accounts, half, &columns, enough, |r| Ok((inbox_row(r)?, r.get::<_, String>(11)?)))?;
+        found.sort_by(|(a, x), (b, y)| b.received_at.cmp(&a.received_at).then(a.account.cmp(&b.account)).then_with(|| x.cmp(y)));
+        Ok(found.into_iter().skip(offset).take(limit).map(|(row, _)| row).collect())
+    }
+
+    /// When each conversation that has been read was received, newest first. `half` is the part that matters, or the rest.
+    pub fn seen_times(&self, accounts: &[i64], half: Option<bool>) -> Result<Vec<i64>> {
+        let mut times: Vec<i64> = self.seen_heads(accounts, half, "h.received_at", i64::MAX, |r| r.get(0))?;
+        times.sort_by_key(|t| std::cmp::Reverse(*t));
+        Ok(times)
+    }
+
+    /// These columns of the newest message of each conversation that has been read, by account. Goes from the newest
+    /// message back, and stops as soon as it has enough.
+    fn seen_heads<T>(&self, accounts: &[i64], half: Option<bool>, columns: &str, enough: i64, read: impl Fn(&rusqlite::Row) -> rusqlite::Result<T>) -> Result<Vec<T>> {
+        let mut q = self.0.prepare_cached(&format!("{SHOWN} SELECT id, cut, (SELECT priority FROM account a WHERE a.id = shown.id) FROM shown"))?;
+        let shown = q.query_map(params![json(&accounts), true], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        let shown: Vec<(i64, i64, bool)> = shown.collect::<rusqlite::Result<_>>()?;
         let is_head = format!(
             "h.received_at >= ?2 AND h.seen = 1 AND {} AND NOT {} AND NOT EXISTS (
                  SELECT 1 FROM email n INDEXED BY email_thread WHERE n.account = h.account AND n.thread = h.thread AND n.received_at >= ?2
@@ -1315,15 +1330,13 @@ impl Store {
                  UNION SELECT thread FROM priority_choice WHERE account = ?1 AND priority = 1)
              SELECT {columns} FROM wanted CROSS JOIN email h INDEXED BY email_thread ON h.account = ?1 AND h.thread = wanted.thread WHERE {is_head}"
         );
-        let enough = offset.saturating_add(limit).min(i64::MAX as usize) as i64;
-        let mut found: Vec<(InboxRow, String)> = Vec::new();
+        let mut found = Vec::new();
         for (account, cut, sorted) in shown {
             let mut q = self.0.prepare_cached(if half == Some(true) && sorted { &few } else { &all })?;
-            let rows = q.query_map(params![account, cut, enough, half], |r| Ok((inbox_row(r)?, r.get(11)?)))?;
-            found.extend(rows.collect::<rusqlite::Result<Vec<_>>>()?);
+            let rows = q.query_map(params![account, cut, enough, half], &read)?;
+            found.extend(rows.collect::<rusqlite::Result<Vec<T>>>()?);
         }
-        found.sort_by(|(a, x), (b, y)| b.received_at.cmp(&a.received_at).then(a.account.cmp(&b.account)).then_with(|| x.cmp(y)));
-        Ok(found.into_iter().skip(offset).take(limit).map(|(row, _)| row).collect())
+        Ok(found)
     }
 
     /// Every mailbox of every account.

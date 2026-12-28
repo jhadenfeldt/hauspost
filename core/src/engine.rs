@@ -223,6 +223,11 @@ impl Engine {
         self.store().remove_account(id)
     }
 
+    /// When each conversation that has been read was received, in seconds since 1970, in the order of `inbox`.
+    pub fn seen_times(&self, accounts: &[i64], half: Option<bool>) -> Result<Vec<i64>> {
+        self.reader().seen_times(accounts, half)
+    }
+
     /// Conversations in the inboxes of these accounts, or in the unified inbox when there are none.
     pub fn inbox(&self, accounts: impl IntoIterator<Item = i64>, section: Section, offset: u32, limit: u32) -> Result<Vec<InboxRow>> {
         self.reader().inbox(&accounts.into_iter().collect::<Vec<_>>(), section, offset, limit)

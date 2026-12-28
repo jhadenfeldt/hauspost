@@ -20,6 +20,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
@@ -88,7 +89,10 @@ fun FolderScreen(
         if (open.folder !is Folder.Own) ListTabs(state, null, onTab, onToggle)
         Problems(state)
         val rows = open.rows.filter { open.folder is Folder.Own || state.lists(it.row.account) } // at once, before they are read again
-        LazyColumn(state = list, contentPadding = PaddingValues(bottom = 72.dp)) { // room for the message about what was done
+        val scroll = rememberFastScroll(list)
+        val dateMarks = rememberDateMarks()
+        val marks = if (!scroll.visible) emptyList() else remember(rows) { dateMarks(rows.map { it.row.receivedAt }, 0) }
+        FastScroll(scroll, marks, end = rows.size, loaded = rows.size) { LazyColumn(state = list, contentPadding = PaddingValues(bottom = 72.dp)) { // room for the message about what was done
             items(rows, key = { "${it.row.account} ${it.row.thread}" }) { (row, seen) ->
                 val account = accounts[row.account] ?: return@items
                 // Every row in Spam is that, so there is no need to say it on each.
@@ -107,7 +111,7 @@ fun FolderScreen(
                     rows.isEmpty() -> Text(stringResource(if (isSpam) R.string.no_spam else R.string.folder_empty), Modifier.padding(16.dp), faint)
                 }
             }
-        }
+        } }
     }
 }
 

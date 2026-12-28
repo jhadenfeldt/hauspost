@@ -765,6 +765,30 @@ class MailViewModel(
         viewModelScope.launch { reload() }
     }
 
+    /** Lists at least so many of the read ones, for a jump far down. Returns when they are there. */
+    suspend fun loadSeen(count: Int) {
+        if (count <= seenLimit) return
+        seenLimit = count + PAGE
+        viewModelScope.launch { reload() }.join()
+    }
+
+    /** Back at the top there is no need for thousands of rows, which every change reads again. */
+    fun seenAtTop() {
+        if (seenLimit <= MOST_KEPT) return
+        seenLimit = PAGE
+        viewModelScope.launch { reload() }
+    }
+
+    /** When everything that is or could be listed as read was received, newest first, in seconds since 1970. */
+    suspend fun seenTimes(): List<Long> = with(_state.value) {
+        try {
+            withContext(io) { Log.timed("inbox: times for the fast scroll") { mail.seenTimes(tabs.toList(), if (halves == null) null else !other) } }
+        } catch (e: MailException) {
+            Log.write("the times could not be read: ${e.javaClass.simpleName}")
+            emptyList()
+        }
+    }
+
     fun markSeen(row: InboxRow, seen: Boolean = true) = act(row.account) { mail.markSeen(row.account, row.thread, seen) }
 
     fun swipe(row: InboxRow, swipe: Swipe, seen: Boolean) = when (swipe) {
@@ -1602,6 +1626,7 @@ class MailViewModel(
 
     companion object {
         private const val PAGE = 200
+        private const val MOST_KEPT = 1000
         private const val SORTED_AT_ONCE = 10u
 
         /** Time to press Undo. A little longer than the button is there. */

@@ -102,6 +102,9 @@ import uniffi.hauspost.Undo
 import uniffi.hauspost.Unsubscribe
 import androidx.compose.ui.test.assertIsSelected
 import androidx.test.core.app.ApplicationProvider
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.swipe
 import uniffi.hauspost.Answer
 import uniffi.hauspost.Invitation
 import uniffi.hauspost.Purpose
@@ -958,6 +961,54 @@ class ScreensTest {
         with(Places.Saver) { SaverScope { true }.save(places) }.let { saved -> assertEquals(0, Places.Saver.restore(saved!!)!!.at("search", "b").firstVisibleItemIndex) }
         shown = "a" // and back, as between Priority and Other
         compose.onNodeWithText("Subject 1").assertExists()
+    }
+
+    @Test fun marksForDates() {
+        val zone = java.time.ZoneId.of("Europe/Berlin")
+        val today = java.time.LocalDate.of(2026, 3, 11) // a Wednesday
+        fun at(date: String) = java.time.LocalDateTime.parse(date).atZone(zone).toEpochSecond()
+        val times = listOf("2026-03-12T01:00", "2026-03-11T00:00", "2026-03-10T23:59", "2026-03-09T10:00", "2026-03-05T00:00", "2026-03-04T23:59", "2026-02-28T10:00", "2025-04-01T00:00", "2025-03-31T23:59", "2023-07-01T10:00").map(::at)
+        fun marks(times: List<Long>) = dev.hadenfeldt.hauspost.ui.dateMarks(times, 5, today, "Today", "Yesterday", zone).map { it.label to it.first }
+        assertEquals(listOf("Today" to 5, "Yesterday" to 7, "Mon" to 8, "Thu" to 9, "Mar" to 10, "Feb" to 11, "Apr" to 12, "2025" to 13, "2023" to 14), marks(times))
+        assertEquals(emptyList<Any>(), marks(emptyList()))
+        assertEquals(listOf("2023" to 5), marks(times.takeLast(1)))
+    }
+
+    @Test fun fastScroll() {
+        val start = System.currentTimeMillis() / 1000
+        val times = (0 until 3000L).map { start - it * it * 25 } // years
+        fun rows(count: Int) = times.take(count).mapIndexed { i, at -> inbox.seen.first().copy(thread = "$i", subject = "Subject $i", receivedAt = at) }
+        var state by mutableStateOf(inbox.copy(seen = rows(200)))
+        val did = mutableListOf<String>()
+        compose.setContent {
+            HauspostTheme(true) {
+                InboxScreen(
+                    state, {}, {}, {}, {}, { did += "open" }, { _, _, _ -> did += "swipe" }, {}, {}, {}, {},
+                    onTimes = { times }, onNeed = { did += "need"; state = state.copy(seen = rows(it + 200)) },
+                )
+            }
+        }
+        val list = compose.onAllNodes(hasScrollToIndexAction()).onLast()
+        // Unless it has been scrolled, the edge is like the rest of the list.
+        list.performTouchInput { swipe(Offset(width - 10f, height * .8f), Offset(width - 10f, height * .6f), 2000) }
+        fun first() = compose.onAllNodesWithText("Subject", substring = true).fetchSemanticsNodes().first().config[androidx.compose.ui.semantics.SemanticsProperties.Text].first { "Subject" in it.text }.text.removePrefix("Subject ").toInt()
+        assertTrue("${first()}", first() in 0..30)
+        compose.onRoot().captureRoboImage("build/screens/fast-scroll-marks.png")
+        list.performTouchInput { down(Offset(width - 10f, height * .1f)); moveBy(Offset(0f, 60f)); moveTo(Offset(width - 10f, height * .2f)) }
+        compose.onRoot().captureRoboImage("build/screens/fast-scroll-near.png")
+        assertEquals(emptyList<String>(), did)
+        list.performTouchInput { moveTo(Offset(width - 10f, height * .8f)) }
+        compose.waitUntil(3000) { first() > 1000 }
+        compose.onRoot().captureRoboImage("build/screens/fast-scroll-far.png")
+        assertEquals(listOf("need"), did)
+        list.performTouchInput { moveTo(Offset(width - 10f, 0f)) }
+        compose.onNodeWithText("Subject 0").assertExists()
+        list.performTouchInput { up() }
+        // A tap there still opens the mail.
+        did.clear()
+        compose.onNodeWithText("Subject 1").performTouchInput { click(Offset(width - 2f, height / 2f)) }
+        list.performTouchInput { click(Offset(width - 10f, height * .7f)) }
+        assertEquals(listOf("open", "open"), did)
     }
 
     @Test fun searchSaysWhatIsMissing() {

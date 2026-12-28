@@ -23,6 +23,7 @@
     </plurals>
     <string name="always_put_in">Always put this sender in</string>
     <string name="sort_automatically">Decide automatically</string>
+    <string name="today">Today</string>
     <string name="yesterday">Yesterday</string>
     <string name="tomorrow">tomorrow</string>
     <string name="day_and_time">%1$s, %2$s</string>

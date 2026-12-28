@@ -1164,6 +1164,15 @@ fn pages_of_a_large_archive_open_quickly() {
     assert_eq!(engine.inbox(None, Section::SeenOther, 0, 100).unwrap().len(), 100);
     println!("both pages: {:?}", start.elapsed());
     assert!(start.elapsed() < Duration::from_secs(1), "{:?}", start.elapsed());
+    // The times go with the rows, also with those that are not listed yet.
+    for (half, section) in [(None, Section::Seen), (Some(true), Section::SeenPriority), (Some(false), Section::SeenOther)] {
+        let rows = engine.inbox(None, section, 0, 1_000_000).unwrap();
+        let start = std::time::Instant::now();
+        let times = engine.seen_times(&[], half).unwrap();
+        println!("times: {:?}", start.elapsed());
+        assert!(start.elapsed() < Duration::from_secs(1), "{:?}", start.elapsed());
+        assert_eq!(times, rows.iter().map(|r| r.received_at).collect::<Vec<_>>());
+    }
     let start = std::time::Instant::now();
     assert!(!engine.authors("", None, &[]).unwrap().is_empty());
     println!("authors: {:?}", start.elapsed());

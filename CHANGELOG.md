@@ -1,5 +1,11 @@
 # What's new
 
+## 0.19.0
+
+**Fast scroll.** Scroll a little, and small marks appear at the right edge of the inbox. Slide your finger along them: the days,
+months and years fan out around it, and the list goes there with you, back to your oldest mail. It works in folders too, for the
+mail that is loaded.
+
 ## 0.18.1
 
 - Switching between Priority and Other now always starts at the top of the list. Coming back from a mail still keeps your place.
