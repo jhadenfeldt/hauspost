@@ -709,15 +709,15 @@ class StalwartTest {
 
         receive("One")
         receive("Two")
-        until("both") { shown().keys == setOf("One", "Two") }
+        // Their group comes after them.
+        fun group() = manager.activeNotifications.find { it.tag == "$bob" }?.notification?.extras?.getString("android.title")
+        until("both") { shown().keys == setOf("One", "Two") && group() == "2 new messages" }
         val one = shown().getValue("One")
         assertEquals("Nora", one.notification.extras.getString("android.title"))
         assertEquals("One\nText of One", one.notification.extras.getCharSequence("android.bigText").toString())
         assertEquals(Notifier.channel(bob), one.notification.channelId)
         assertEquals(listOf("Archive", "Mark as read"), one.notification.actions.map { it.title })
         assertEquals("Work", manager.getNotificationChannel(Notifier.channel(bob)).name)
-        val group = manager.activeNotifications.single { it.tag == "$bob" }.notification
-        assertEquals("2 new messages", group.extras.getString("android.title"))
 
         // The buttons, which find the conversation by the link.
         val (account, thread) = Notifier.conversation(shadowOf(one.notification.actions[0].actionIntent).savedIntent.data)!!
