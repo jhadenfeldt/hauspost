@@ -1,5 +1,15 @@
 # What's new
 
+## 0.18.0
+
+**Answer invitations.** A mail that invites you to something now shows what, when and where above its text, in your own time zone.
+
+- **Yes**, **Maybe** and **No** tell the organizer, in the form that calendars understand. You can change your mind later.
+- **Add to calendar** opens your calendar app with everything filled in. Hauspost needs no access to your calendar for this.
+- When an event is cancelled or changed, or somebody answers yours, the mail says so at the top. Once you have opened that mail,
+  the old invitation can no longer be answered by mistake.
+- Nothing of this is shown for mail that may be spam.
+
 ## 0.17.1
 
 **Check where your download was built.** Hauspost's repository is now public, and from this version on, GitHub confirms that each

@@ -47,6 +47,15 @@ change the time, send it now, or stop and edit it. Your phone sends it, so the p
 If it is not, the message goes out as soon as it is. If you change, send or delete the same draft in another mail app
 before that, Hauspost does not send it and tells you.
 
+## Invitations
+
+A mail that invites you to something shows what, when and where above its text. **Yes**, **Maybe** and **No** send your answer to
+the organizer right away, in the form that calendars such as Google's and Outlook's understand. You can change your mind, which sends
+another answer.
+
+**Add to calendar** opens your calendar app with everything filled in, and you save it there. Hauspost does not read your calendar,
+so it cannot say whether you are free, and it does not change the event there when it is moved or cancelled.
+
 ## Unsubscribing
 
 Newsletters and mailing lists that say how to leave them get an **Unsubscribe** button in the open mail.

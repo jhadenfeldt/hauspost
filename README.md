@@ -28,8 +28,8 @@ itself, and talks to your mail server directly. No account with us, no ads, no t
   an Unsubscribe button. Your contacts stay on the phone.
 - **Feels like yours.** Eight themes, including the colors of your wallpaper and pure black. Swipes do what you choose.
 
-And what you expect from a mail app: attachments, folders, formatted text, forwarding, signatures, snooze, send later, undo, spam
-reports, drafts that are kept on the server, and sharing from other apps.
+And what you expect from a mail app: attachments, folders, formatted text, calendar invitations, forwarding, signatures, snooze, send
+later, undo, spam reports, drafts that are kept on the server, and sharing from other apps.
 
 ## Install
 
@@ -91,7 +91,7 @@ Your mail servers. Apart from them:
 
 ## Good to know
 
-Hauspost is young and changes often. Not there yet: calendar invitations,
+Hauspost is young and changes often. Not there yet:
 Exchange, and signing in with Google instead of an app password. A Mac app that shares the same mail engine is planned.
 
 Something wrong? **Settings > Log** shows what the app did, without passwords, addresses or mail. Look through it,
