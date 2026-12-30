@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="start_material_you_light">@android:color/system_surface_light</color>
+    <color name="start_material_you_light">@android:color/system_surface_container_light</color>
     <color name="start_material_you_light_mark">@android:color/system_primary_light</color>
-    <color name="start_material_you_dark">@android:color/system_surface_dark</color>
+    <color name="start_material_you_dark">@android:color/system_surface_container_lowest_dark</color>
     <color name="start_material_you_dark_mark">@android:color/system_primary_dark</color>
 </resources>

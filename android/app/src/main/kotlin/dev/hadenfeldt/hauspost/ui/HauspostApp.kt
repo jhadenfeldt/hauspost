@@ -35,12 +35,19 @@ import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDrawerState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.key
+import dev.hadenfeldt.hauspost.OpenConversation
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -142,82 +149,8 @@ fun HauspostApp(model: MailViewModel) {
                         attaching = composing.draft.id in model.attaching, model::attach, model::detach, onSendAt = model::send,
                     )
                 }
-                open != null -> {
-                    BackHandler(onBack = model::closeConversation)
-                    val context = LocalContext.current
-                    open.fileToOpen?.let { LaunchedEffect(it) { model.fileOpened(Files.open(context, it.file, it.kind)) } }
-                    ConversationScreen(
-                        open, state.accounts.first { it.id == open.account }, model::closeConversation,
-                        onReply = model::reply.takeIf { state.senders.isNotEmpty() && !open.setAside },
-                        onSpam = { model.markSpam(open.account, open.thread, open.from) },
-                        onNotSpam = { model.markNotSpam(open.account, open.thread) },
-                        onArchive = { model.archive(open.account, open.thread) },
-                        onDelete = { model.delete(open.account, open.thread, open.from) },
-                        onSort = model::sortSender, state.categories,
-                        onPriority = { model.choosePriority(open.account, open.thread, it) }, onUnsubscribe = model::unsubscribe,
-                        onFile = model::openFile, onSaveFile = model::saveFile, onForward = model::forward,
-                        folders = state.folders, onMove = model::move, onImages = model::alwaysShowImages, onSnooze = { model.chooseSnooze(open.account, open.thread) },
-                        onAnswer = model::answerInvitation,
-                    )
-                }
-                search != null -> {
-                    BackHandler(onBack = model::closeSearch)
-                    SearchScreen(
-                        state, search, model.searchText, model::search, model::searchIn, onBack = model::closeSearch, model::open, model::peek,
-                        onAgain = model::searchAgain, places.at("search", "${search.words} ${search.attached} ${search.account}"),
-                    )
-                }
-                folder != null -> {
-                    BackHandler(onBack = model::closeFolder)
-                    FolderScreen(state, folder, onBack = model::closeFolder, model::open, onMore = model::loadMoreOfFolder, places.at("folder", "${state.listTabs.sorted()}"), model::showListTab, model::toggleListTab)
-                }
-                state.accounts.any { it.id == state.editing } -> {
-                    val account = state.accounts.first { it.id == state.editing }
-                    AccountScreen(account, onBack = { model.editAccount(null) }, model::saveAccount, onRemove = { model.removeAccount(account.id) }, canSort = state.categories.isNotEmpty(), hasPriority = state.priority.ready, sentAs = state.senders.firstOrNull { it.account == account.id }?.name, refused = state.problems[account.id] is MailException.AuthFailed)
-                }
-                state.delivery != null -> {
-                    BackHandler { model.showNotifications(false) }
-                    Notifications(state, model)
-                }
-                state.log != null -> {
-                    BackHandler { model.showLog(false) }
-                    LogScreen(state.log.orEmpty(), onBack = { model.showLog(false) }, model::shareLog, model::clearLog, state.measuring, model::measure)
-                }
-                state.showInboxSettings -> {
-                    BackHandler { model.showInboxSettings(false) }
-                    InboxSettingsScreen(state.swipes, state.categories, state.priority, onBack = { model.showInboxSettings(false) }, model::choose, model::showCategory, model::downloadModel, model::removeModel)
-                }
-                state.showAppearance -> {
-                    BackHandler { model.showAppearance(false) }
-                    AppearanceScreen(state.look, onBack = { model.showAppearance(false) }, model::choose)
-                }
-                state.showSettings -> {
-                    BackHandler { model.showSettings(false) }
-                    SettingsScreen(
-                        Delivery.of(LocalContext.current), state.accounts, state.contacts != null, useContacts.refused, onBack = { model.showSettings(false) },
-                        onInbox = { model.showInboxSettings(true) }, onNotifications = { model.showNotifications(true) }, theme = state.look.theme, onAppearance = { model.showAppearance(true) },
-                        onContacts = { if (it) useContacts.ask() else model.useContacts(false) },
-                        onAccount = { model.editAccount(it.id) }, onLog = { model.showLog(true) },
-                    )
-                }
-                state.showDrafts -> {
-                    BackHandler { model.showDrafts(false) }
-                    DraftsScreen(state, onBack = { model.showDrafts(false) }, model::openDraft, model::reschedule, model::showListTab, model::toggleListTab)
-                }
-                state.showSnoozed -> {
-                    BackHandler { model.showSnoozed(false) }
-                    SnoozedScreen(state, onBack = { model.showSnoozed(false) }, model::open, model::peek, model::showListTab, model::toggleListTab)
-                }
-                group != null -> {
-                    BackHandler { model.showGroup(null) }
-                    GroupScreen(
-                        state, group, onBack = { model.showGroup(null) }, model::open, model::swipe,
-                        onAllSeen = model::markGroupSeen, onArchiveAll = model::archiveGroup, onPeek = model::peek, places.at("group", "${state.tabs.sorted()}"), model::showTab, model::toggleTab,
-                    )
-                }
-                else -> {
-                    AskOnce()
-                    Home(state, model, places)
+                else -> Pages(open) { shown ->
+                    if (shown != null) OpenMail(shown, state, model) else Lists(state, model, places, useContacts)
                 }
             }
             state.peek?.takeIf { open == null && composing == null }?.let { peek ->
@@ -240,6 +173,125 @@ fun HauspostApp(model: MailViewModel) {
                 ToastBar(it, onUndo = { model.undo(it) }, onGone = { model.dismiss(it) }, Modifier.align(Alignment.BottomCenter).padding(bottom = aboveReply))
             }
         } }
+    }
+}
+
+/** The lists, or the [open] conversation over them. Null stands for the lists. */
+@Composable
+internal fun Pages(open: OpenConversation?, page: @Composable (OpenConversation?) -> Unit) {
+    val rows = remember { Rows() }
+    val progress = remember { Animatable(if (open != null) 1f else 0f) }
+    // Still there while it goes back to its row.
+    var last by remember { mutableStateOf(open) }
+    if (open != null) SideEffect { last = open }
+    LaunchedEffect(open != null) {
+        if (open != null) progress.animateTo(1f, tween(360, easing = CubicBezierEasing(.2f, 0f, 0f, 1f)))
+        else {
+            progress.animateTo(0f, tween(320, easing = CubicBezierEasing(.45f, 0f, .15f, 1f)))
+            last = null
+        }
+    }
+    val moving by remember { derivedStateOf { progress.value < 1f } }
+    val shown = open ?: last
+    val closing = rememberUpdatedState(open == null)
+    val opening = remember(shown?.account, shown?.thread) {
+        // Opening marks it as read, which moves its row at once. It still comes from where it was tapped.
+        val tapped = shown?.let { rows.find(it.account, it.thread) }
+        Opening({ progress.value }) { if (closing.value) shown?.let { rows.find(it.account, it.thread) } else tapped }
+    }
+    CompositionLocalProvider(LocalRows provides rows, LocalOpening provides opening) {
+        if (open == null || moving) key("lists") { Layer(open == null) { page(null) } }
+        if (shown != null) key("mail") { Layer(open != null) { page(shown) } }
+    }
+}
+
+@Composable
+private fun OpenMail(open: OpenConversation, state: UiState, model: MailViewModel) {
+    BackHandler(enabled = state.open != null, onBack = model::closeConversation)
+    val account = state.accounts.find { it.id == open.account } ?: return
+    val context = LocalContext.current
+    open.fileToOpen?.let { LaunchedEffect(it) { model.fileOpened(Files.open(context, it.file, it.kind)) } }
+    ConversationScreen(
+        open, account, model::closeConversation,
+        onReply = model::reply.takeIf { state.senders.isNotEmpty() && !open.setAside },
+        onSpam = { model.markSpam(open.account, open.thread, open.from) },
+        onNotSpam = { model.markNotSpam(open.account, open.thread) },
+        onArchive = { model.archive(open.account, open.thread) },
+        onDelete = { model.delete(open.account, open.thread, open.from) },
+        onSort = model::sortSender, state.categories,
+        onPriority = { model.choosePriority(open.account, open.thread, it) }, onUnsubscribe = model::unsubscribe,
+        onFile = model::openFile, onSaveFile = model::saveFile, onForward = model::forward,
+        folders = state.folders, onMove = model::move, onImages = model::alwaysShowImages, onSnooze = { model.chooseSnooze(open.account, open.thread) },
+        onAnswer = model::answerInvitation,
+    )
+}
+
+/** Whatever is under an open conversation. */
+@Composable
+private fun Lists(state: UiState, model: MailViewModel, places: Places, useContacts: AskForContacts) {
+    val folder = state.folder
+    val group = state.group
+    val search = state.search
+    when {
+        search != null -> {
+            BackHandler(onBack = model::closeSearch)
+            SearchScreen(
+                state, search, model.searchText, model::search, model::searchIn, onBack = model::closeSearch, model::open, model::peek,
+                onAgain = model::searchAgain, places.at("search", "${search.words} ${search.attached} ${search.account}"),
+            )
+        }
+        folder != null -> {
+            BackHandler(onBack = model::closeFolder)
+            FolderScreen(state, folder, onBack = model::closeFolder, model::open, onMore = model::loadMoreOfFolder, places.at("folder", "${state.listTabs.sorted()}"), model::showListTab, model::toggleListTab)
+        }
+        state.accounts.any { it.id == state.editing } -> {
+            val account = state.accounts.first { it.id == state.editing }
+            AccountScreen(account, onBack = { model.editAccount(null) }, model::saveAccount, onRemove = { model.removeAccount(account.id) }, canSort = state.categories.isNotEmpty(), hasPriority = state.priority.ready, sentAs = state.senders.firstOrNull { it.account == account.id }?.name, refused = state.problems[account.id] is MailException.AuthFailed)
+        }
+        state.delivery != null -> {
+            BackHandler { model.showNotifications(false) }
+            Notifications(state, model)
+        }
+        state.log != null -> {
+            BackHandler { model.showLog(false) }
+            LogScreen(state.log.orEmpty(), onBack = { model.showLog(false) }, model::shareLog, model::clearLog, state.measuring, model::measure)
+        }
+        state.showInboxSettings -> {
+            BackHandler { model.showInboxSettings(false) }
+            InboxSettingsScreen(state.swipes, state.categories, state.priority, onBack = { model.showInboxSettings(false) }, model::choose, model::showCategory, model::downloadModel, model::removeModel)
+        }
+        state.showAppearance -> {
+            BackHandler { model.showAppearance(false) }
+            AppearanceScreen(state.look, onBack = { model.showAppearance(false) }, model::choose)
+        }
+        state.showSettings -> {
+            BackHandler { model.showSettings(false) }
+            SettingsScreen(
+                Delivery.of(LocalContext.current), state.accounts, state.contacts != null, useContacts.refused, onBack = { model.showSettings(false) },
+                onInbox = { model.showInboxSettings(true) }, onNotifications = { model.showNotifications(true) }, theme = state.look.theme, onAppearance = { model.showAppearance(true) },
+                onContacts = { if (it) useContacts.ask() else model.useContacts(false) },
+                onAccount = { model.editAccount(it.id) }, onLog = { model.showLog(true) },
+            )
+        }
+        state.showDrafts -> {
+            BackHandler { model.showDrafts(false) }
+            DraftsScreen(state, onBack = { model.showDrafts(false) }, model::openDraft, model::reschedule, model::showListTab, model::toggleListTab)
+        }
+        state.showSnoozed -> {
+            BackHandler { model.showSnoozed(false) }
+            SnoozedScreen(state, onBack = { model.showSnoozed(false) }, model::open, model::peek, model::showListTab, model::toggleListTab)
+        }
+        group != null -> {
+            BackHandler { model.showGroup(null) }
+            GroupScreen(
+                state, group, onBack = { model.showGroup(null) }, model::open, model::swipe,
+                onAllSeen = model::markGroupSeen, onArchiveAll = model::archiveGroup, onPeek = model::peek, places.at("group", "${state.tabs.sorted()}"), model::showTab, model::toggleTab,
+            )
+        }
+        else -> {
+            AskOnce()
+            Home(state, model, places)
+        }
     }
 }
 
@@ -427,7 +479,7 @@ private fun DrawerRow(modifier: Modifier = Modifier, end: Dp = 10.dp, content: @
 /** The colored mark that says which account something belongs to. */
 @Composable
 fun AccountBar(color: Color, modifier: Modifier = Modifier) =
-    Spacer(modifier.width(5.dp).clip(RoundedCornerShape(3.dp)).background(color))
+    Spacer(modifier.width(4.dp).clip(RoundedCornerShape(2.dp)).background(color))
 
 @Composable
 fun ToastBar(toast: Toast, onUndo: () -> Unit, onGone: () -> Unit, modifier: Modifier = Modifier) {
@@ -437,7 +489,7 @@ fun ToastBar(toast: Toast, onUndo: () -> Unit, onGone: () -> Unit, modifier: Mod
         onGone()
     }
     Row(
-        modifier.navigationBarsPadding().padding(16.dp).widthIn(max = 480.dp).fillMaxWidth().clip(RoundedCornerShape(10.dp))
+        modifier.navigationBarsPadding().padding(horizontal = Rim, vertical = 12.dp).widthIn(max = 480.dp).fillMaxWidth().clip(RoundedCornerShape(16.dp))
             .background(palette.ink).padding(start = 16.dp, end = 6.dp).semantics { liveRegion = LiveRegionMode.Polite },
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -471,7 +523,7 @@ fun IconButton(icon: androidx.compose.ui.graphics.vector.ImageVector, label: Str
 
 /** At the top left. What is drawn of the icon begins at [edge], in line with what is below, and not the larger space that can be touched. */
 @Composable
-fun FirstButton(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, edge: Dp = 16.dp, onClick: () -> Unit) {
+fun FirstButton(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, edge: Dp = Edge, onClick: () -> Unit) {
     val drawn = when (icon) {
         Icons.Back -> 20.dp
         Icons.Close -> 18.5.dp

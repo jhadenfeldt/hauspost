@@ -65,19 +65,19 @@ fun NotificationsScreen(
         }
         if (delivery != Delivery.Off) {
             if (accounts.any { it.sorting }) {
-                Box(Modifier.padding(horizontal = 16.dp)) {
+                Box(Modifier.padding(horizontal = Edge)) {
                     SwitchRow(stringResource(R.string.only_primary), stringResource(R.string.only_primary_text), onlyPrimary, onOnlyPrimary)
                 }
             }
             if (onlyPriority != null) {
-                Box(Modifier.padding(horizontal = 16.dp)) {
+                Box(Modifier.padding(horizontal = Edge)) {
                     SwitchRow(stringResource(R.string.only_priority), stringResource(R.string.only_priority_text), onlyPriority, onOnlyPriority)
                 }
             }
             Heading(R.string.sound_by_account)
             accounts.forEach { account ->
                 Row(
-                    Modifier.fillMaxWidth().clickable(role = Role.Button) { onAccount(account) }.heightIn(min = 52.dp).padding(horizontal = 16.dp),
+                    Modifier.fillMaxWidth().clickable(role = Role.Button) { onAccount(account) }.heightIn(min = 52.dp).padding(horizontal = Edge),
                     horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically,
                 ) {
                     AccountBar(palette.account(account.color.toInt()), Modifier.height(24.dp))
@@ -91,7 +91,7 @@ fun NotificationsScreen(
 
 @Composable
 private fun Choice(title: Int, text: Int, on: Boolean, onChoose: () -> Unit) = Row(
-    Modifier.fillMaxWidth().selectable(on, role = Role.RadioButton, onClick = onChoose).padding(horizontal = 16.dp, vertical = 12.dp),
+    Modifier.fillMaxWidth().selectable(on, role = Role.RadioButton, onClick = onChoose).padding(horizontal = Edge, vertical = 12.dp),
     horizontalArrangement = Arrangement.spacedBy(14.dp),
 ) {
     RadioButton(on, null)
@@ -105,7 +105,7 @@ private fun Choice(title: Int, text: Int, on: Boolean, onChoose: () -> Unit) = R
 private fun Warning(text: Int, button: Int, onClick: () -> Unit) {
     val palette = LocalPalette.current
     Row(
-        Modifier.fillMaxWidth().background(palette.button).padding(start = 16.dp, top = 8.dp, end = 8.dp, bottom = 8.dp),
+        Modifier.fillMaxWidth().background(palette.button).padding(start = Edge, top = 8.dp, end = 8.dp, bottom = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(stringResource(text), Modifier.weight(1f))

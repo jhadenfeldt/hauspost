@@ -771,6 +771,9 @@ pub struct NewMail {
     pub other_count: u32,
     pub updates: u32,
     pub promotions: u32,
+    /// The newest few who wrote there.
+    pub updates_from: Vec<String>,
+    pub promotions_from: Vec<String>,
     pub group: Vec<InboxRow>,
 }
 
@@ -973,6 +976,17 @@ impl Mail {
         for n in self.engine.new_mail(&accounts)? {
             if group == Some(n.category) {
                 new.group.push(n.row.clone().into());
+            }
+            let from = match n.category {
+                core::Category::Updates => Some(&mut new.updates_from),
+                core::Category::Promotions => Some(&mut new.promotions_from),
+                core::Category::Primary => None,
+            };
+            if let Some(from) = from.filter(|f| f.len() < 4) {
+                let sender = InboxRow::from(n.row.clone()).sender;
+                if !from.contains(&sender) {
+                    from.push(sender);
+                }
             }
             let (count, rows) = match n.category {
                 core::Category::Updates => (&mut new.updates, None),

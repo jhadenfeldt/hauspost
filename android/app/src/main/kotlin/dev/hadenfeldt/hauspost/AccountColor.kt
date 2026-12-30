@@ -6,7 +6,7 @@ package dev.hadenfeldt.hauspost
  */
 enum class AccountColor(val label: Int, val notification: Long) {
     Blue(R.string.color_blue, 0xFF1F5FBF),
-    Orange(R.string.color_orange, 0xFFB4500B),
+    Orange(R.string.color_orange, 0xFFAB4B08),
     Teal(R.string.color_teal, 0xFF0C7566),
     Pink(R.string.color_pink, 0xFFA83268),
     Green(R.string.color_green, 0xFF256F2A),

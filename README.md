@@ -109,3 +109,4 @@ Hauspost is free software under the [GNU General Public License, version 3](LICE
 share it. If you distribute it, changed or not, pass on the source code under the same license. It comes without any warranty.
 
 The language model for Priority is not part of the app and has [its own license](docs/guide.md#priority-and-other) (MIT).
+The typeface is [Geist](https://github.com/vercel/geist-font), under the [SIL Open Font License](android/app/src/main/assets/geist-license.txt).

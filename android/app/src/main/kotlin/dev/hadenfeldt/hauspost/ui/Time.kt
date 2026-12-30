@@ -16,16 +16,27 @@ import java.util.Locale
 
 private fun format(skeleton: String) = DateTimeFormatter.ofPattern(DateFormat.getBestDateTimePattern(Locale.getDefault(), skeleton))
 
-/** 9:42 today, then Yesterday, then a date. */
+/** 9:42 today, then Tue for a week, then a date. */
 fun shortTime(context: Context, seconds: Long, today: LocalDate = LocalDate.now()): String {
     val time = Instant.ofEpochSecond(seconds).atZone(ZoneId.systemDefault())
     val day = time.toLocalDate()
     return when {
         day == today -> time.format(format(if (DateFormat.is24HourFormat(context)) "Hm" else "hm"))
-        day == today.minusDays(1) -> context.getString(R.string.yesterday)
+        day < today && day > today.minusDays(7) -> time.format(format("EEE"))
         day.year == today.year -> time.format(format("dMMM"))
         else -> time.format(format("dMMMy"))
     }
+}
+
+/** With the time of day: "Today, 9:42", "Yesterday, 16:20" and then a date. */
+fun longTime(context: Context, seconds: Long, today: LocalDate = LocalDate.now()): String {
+    val time = Instant.ofEpochSecond(seconds).atZone(ZoneId.systemDefault())
+    val day = when (time.toLocalDate()) {
+        today -> context.getString(R.string.today)
+        today.minusDays(1) -> context.getString(R.string.yesterday)
+        else -> time.format(format(if (time.year == today.year) "dMMM" else "dMMMy"))
+    }
+    return context.getString(R.string.day_and_time, day, time.format(format(if (DateFormat.is24HourFormat(context)) "Hm" else "hm")))
 }
 
 /** When something will happen: 15:00 today, then "tomorrow, 8:00", "Mon, 8:00" within a week, and later a date and time. */

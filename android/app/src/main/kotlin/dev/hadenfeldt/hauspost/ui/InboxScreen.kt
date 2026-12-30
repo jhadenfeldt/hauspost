@@ -38,6 +38,25 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.semantics.selected
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
@@ -82,6 +101,9 @@ import dev.hadenfeldt.hauspost.UiState
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
 import uniffi.hauspost.Account
 import uniffi.hauspost.Category
 import uniffi.hauspost.InboxRow
@@ -126,9 +148,9 @@ fun InboxScreen(
     }
     Box(Modifier.fillMaxSize().background(palette.background)) {
         Column(Modifier.fillMaxSize().statusBarsPadding()) {
-            Row(Modifier.padding(top = 8.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.padding(top = 6.dp, end = 3.dp), verticalAlignment = Alignment.CenterVertically) {
                 FirstButton(Icons.Menu, stringResource(R.string.menu), onClick = onMenu)
-                Text(stringResource(R.string.inbox), Modifier.weight(1f).semantics { heading() }, fontSize = 20.sp, fontWeight = Strong)
+                Text(stringResource(R.string.inbox), Modifier.weight(1f).semantics { heading() }, fontSize = 24.sp, lineHeight = 30.sp, letterSpacing = (-.5).sp, fontWeight = Strong)
                 IconButton(Icons.Search, stringResource(R.string.search), onSearch)
             }
             if (state.accounts.size > 1) Tabs(state, onTab, onToggle)
@@ -145,8 +167,7 @@ fun InboxScreen(
                 var times by remember(state.tabs, state.other, state.halves == null) { mutableStateOf(emptyList<Long>()) }
                 if (scroll.visible) LaunchedEffect(seen) { times = onTimes() }
                 // The rows above those that have been read. This has to match the list below.
-                val nothing = state.page.isEmpty() && (state.halves == null || seen.isEmpty() && state.groups.isEmpty())
-                val above = listOf(state.halves != null && state.priority.sorting, nothing, state.page.isNotEmpty(), state.page.size >= MOST_NEW, state.groups.isNotEmpty(), seen.isNotEmpty())
+                val above = 1 + listOf(state.halves != null && state.priority.sorting, state.page.size >= MOST_NEW, state.groups.isNotEmpty(), seen.isNotEmpty())
                     .count { it } + state.page.size
                 val newLabel = stringResource(R.string.section_new)
                 val dateMarks = rememberDateMarks()
@@ -159,37 +180,40 @@ fun InboxScreen(
                 FastScroll(scroll, marks, end = above + maxOf(times.size, seen.size), loaded = above + seen.size, Modifier.padding(bottom = bottom + 88.dp), { onNeed(it - above + 1) }) {
                 LazyColumn(Modifier.fillMaxSize(), list, PaddingValues(bottom = bottom + 88.dp)) {
                     if (state.halves != null && state.priority.sorting) item("sorting") {
-                        Text(stringResource(R.string.sorting_mail), Modifier.padding(horizontal = 16.dp, vertical = 8.dp), palette.faint, fontSize = 13.sp)
+                        Text(stringResource(R.string.sorting_mail), Modifier.padding(horizontal = Edge, vertical = 8.dp), palette.faint, fontSize = 13.sp)
                     }
-                    if (state.page.isEmpty()) {
-                        // The switch above already says that a page has nothing new. Only an empty screen needs words.
-                        if (nothing) item("nothing") {
-                            Row(Modifier.heightIn(min = 52.dp).padding(horizontal = 16.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-                                Glyph(Icons.Check, null, tint = palette.faint)
-                                val text = when {
-                                    state.halves != null -> if (state.halves.run { priority + other } == 0 && state.seen.isEmpty() && state.seenRest.isEmpty()) R.string.empty_inbox else R.string.nothing_new
-                                    state.groups.isNotEmpty() -> R.string.nothing_new_in_primary
-                                    state.pageSeen.isEmpty() -> R.string.empty_inbox
-                                    else -> R.string.nothing_new
-                                }
-                                Text(stringResource(text), color = palette.faint)
-                            }
-                        }
+                    if (state.page.isEmpty()) item("nothing") {
+                        val none = state.pageSeen.isEmpty() && state.groups.isEmpty() && (state.halves == null || state.halves.run { priority + other } == 0 && state.seen.isEmpty() && state.seenRest.isEmpty())
+                        Nothing(if (none) R.string.empty_inbox else if (state.halves == null && state.groups.isNotEmpty()) R.string.nothing_new_in_primary else R.string.nothing_new, state.checked)
                     } else {
+                        // One sheet, in pieces.
+                        val older = state.page.size >= MOST_NEW
                         item("new") {
-                            Section(stringResource(R.string.section_new)) { SmallButton(R.string.mark_all_read, onAllSeen) }
-                        }
-                        items(state.page, key = { "n${it.account} ${it.thread}" }) { row ->
-                            val account = accounts[row.account] ?: return@items
-                            Swipeable(state.swipes, seen = false, onSwipe = { onSwipe(row, it, false) }, Modifier.animateItem()) {
-                                NewRow(row, account, showAccount = state.tabs.size != 1 && accounts.size > 1, { onPeek(row, false) }) { onOpen(row) }
+                            Box(Modifier.padding(top = 6.dp).sheet(last = false)) {
+                                Section(stringResource(R.string.section_new), inSheet = true) { SmallButton(R.string.mark_all_read, Icons.AllRead, onAllSeen) }
                             }
                         }
+                        itemsIndexed(state.page, key = { _, it -> "n${it.account} ${it.thread}" }) { i, row ->
+                            val account = accounts[row.account] ?: return@itemsIndexed
+                            val last = i == state.page.lastIndex && !older && state.groups.isEmpty()
+                            Box(Modifier.animateItem().sheet(first = false, last).padding(bottom = if (last) 4.dp else 0.dp)) {
+                                Swipeable(state.swipes, seen = false, onSwipe = { onSwipe(row, it, false) }) {
+                                    NewRow(row, account, showAccount = state.tabs.size != 1 && accounts.size > 1, { onPeek(row, false) }, inSheet = true) { onOpen(row) }
+                                }
+                            }
+                        }
+                        if (older) item("older") {
+                            Text(
+                                stringResource(R.string.newest_only, MOST_NEW), Modifier.sheet(first = false, last = state.groups.isEmpty()).fillMaxWidth().padding(12.dp), palette.faint, fontSize = 13.sp,
+                            )
+                        }
                     }
-                    if (state.page.size >= MOST_NEW) item("older") {
-                        Text(stringResource(R.string.newest_only, MOST_NEW), Modifier.padding(horizontal = 16.dp, vertical = 12.dp), palette.faint, fontSize = 13.sp)
+                    if (state.groups.isNotEmpty()) item("groups") {
+                        Column(Modifier.sheet(first = state.page.isEmpty()).padding(vertical = 4.dp)) {
+                            if (state.page.isNotEmpty()) HorizontalDivider(Modifier.padding(horizontal = Edge - Rim), color = palette.line)
+                            state.groups.forEach { (group, count) -> GroupLine(group, count, state.groupSenders[group].orEmpty(), alone = state.page.isEmpty()) { onGroup(group) } }
+                        }
                     }
-                    if (state.groups.isNotEmpty()) item("groups") { Groups(state.groups, onGroup) }
                     if (state.pageSeen.isNotEmpty()) {
                         item("seen") { Section(stringResource(R.string.section_seen)) }
                         items(state.pageSeen, key = { "s${it.account} ${it.thread}" }) { row ->
@@ -204,14 +228,28 @@ fun InboxScreen(
                 }
             }
         }
+        // The list goes out below, rather than being cut off.
+        val fade = 40.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+        Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(fade).background(Brush.verticalGradient(listOf(palette.background.copy(alpha = 0f), palette.background))))
         if (state.senders.isNotEmpty()) {
+            val bottom by animateDpAsState(if (state.toast == null) 20.dp else 88.dp, label = "write")
+            val shape = RoundedCornerShape(SheetCorner)
             Box(
-                Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(end = 18.dp, bottom = if (state.toast == null) 22.dp else 88.dp).size(56.dp)
-                    .clip(RoundedCornerShape(16.dp)).background(palette.accent).clickable(role = Role.Button, onClick = onCompose),
+                Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(end = 16.dp).offset { IntOffset(0, -bottom.roundToPx()) }.size(60.dp)
+                    .shadow(10.dp, shape).clip(shape).background(palette.accent).clickable(role = Role.Button, onClick = onCompose),
                 Alignment.Center,
-            ) { Glyph(Icons.Pen, stringResource(R.string.new_message), Modifier.size(24.dp), palette.onAccent) }
+            ) { Glyph(Icons.Pen, stringResource(R.string.new_message), Modifier.size(26.dp), palette.onAccent) }
         }
     }
+}
+
+/** Where the new mail would be. */
+@Composable
+private fun Nothing(text: Int, checked: Long?) = Column(Modifier.padding(start = Edge, end = Edge, top = 26.dp, bottom = 16.dp)) {
+    Text(stringResource(text), Modifier.semantics { heading() }, fontSize = 34.sp, lineHeight = 40.sp, letterSpacing = (-1.1).sp, fontWeight = Strong)
+    val context = LocalContext.current
+    val today = checked != null && Instant.ofEpochSecond(checked).atZone(ZoneId.systemDefault()).toLocalDate() == LocalDate.now()
+    if (checked != null) Text(if (today) stringResource(R.string.checked_at, shortTime(context, checked)) else stringResource(R.string.last_checked, longTime(context, checked)), Modifier.padding(top = 4.dp), LocalPalette.current.faint)
 }
 
 val Category.title
@@ -221,28 +259,22 @@ val Category.title
         Category.PROMOTIONS -> R.string.promotions
     }
 
-/** Says which other groups have new mail. */
+/** Another group with new mail, and who wrote it. In the same columns as mail that has been read. */
 @Composable
-private fun Groups(groups: Map<Category, Int>, onGroup: (Category) -> Unit) {
+private fun GroupLine(group: Category, count: Int, senders: List<String>, alone: Boolean, onOpen: () -> Unit) = Row(
+    Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onOpen).heightIn(min = 48.dp).padding(start = Edge - Rim + if (alone) 0.dp else 16.dp, end = Edge - Rim),
+    verticalAlignment = Alignment.CenterVertically,
+) {
     val palette = LocalPalette.current
-    Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp).clip(RoundedCornerShape(10.dp)).background(palette.button)) {
-        groups.entries.forEachIndexed { i, (group, count) ->
-            if (i > 0) HorizontalDivider(Modifier.padding(horizontal = 14.dp), color = palette.background)
-            GroupLine(group, count) { onGroup(group) }
-        }
-    }
+    Text(stringResource(group.title), Modifier.width(nameWidth()), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    Text(senders.joinToString(), Modifier.weight(1f), palette.faint, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    Text("$count", Modifier.padding(start = 10.dp, end = 4.dp), palette.soft, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+    Glyph(Icons.Forward, null, Modifier.size(16.dp).offset(x = 3.dp), palette.faint)
 }
 
+/** Of the names in a list with one line for each mail. The same in every row, so that the subjects line up. Large text gets more, but not all of it. */
 @Composable
-private fun GroupLine(group: Category, count: Int, onOpen: () -> Unit) = Row(
-    Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onOpen).heightIn(min = 48.dp).padding(horizontal = 14.dp),
-    horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
-) {
-    val faint = LocalPalette.current.faint
-    Text(stringResource(group.title), fontWeight = FontWeight.SemiBold)
-    Text("$count", Modifier.weight(1f), faint)
-    Glyph(Icons.Forward, null, Modifier.size(16.dp), faint)
-}
+private fun nameWidth() = with(LocalDensity.current) { 14.sp.toDp() * 8.1f }.coerceAtMost(160.dp)
 
 /** What is new in Updates or Promotions, of the tab the inbox is on. */
 @Composable
@@ -259,22 +291,36 @@ fun GroupScreen(
         if (accounts.size > 1) Tabs(state.copy(counts = emptyMap()), onTab, onToggle)
         Problems(state)
         if (state.grouped.isEmpty()) {
-            Text(stringResource(if (state.loadingList) R.string.loading_message else R.string.nothing_new), Modifier.padding(16.dp), LocalPalette.current.faint)
+            Text(stringResource(if (state.loadingList) R.string.loading_message else R.string.nothing_new), Modifier.padding(Edge), LocalPalette.current.faint)
         } else {
-            Section(stringResource(R.string.section_new)) {
-                SmallButton(R.string.mark_all_read, onAllSeen)
-                SmallButton(R.string.archive_all, onArchiveAll)
-            }
-        }
-        LazyColumn(state = list, contentPadding = PaddingValues(bottom = 72.dp)) { // room for the message about what was done
-            items(state.grouped, key = { "${it.account} ${it.thread}" }) { row ->
-                val account = accounts[row.account] ?: return@items
-                Swipeable(state.swipes, seen = false, onSwipe = { onSwipe(row, it, false) }, Modifier.animateItem()) {
-                    NewRow(row, account, showAccount = state.tabs.size != 1 && accounts.size > 1, { onPeek(row, false) }) { onOpen(row) }
+            LazyColumn(state = list, contentPadding = PaddingValues(bottom = 72.dp)) { // room for the message about what was done
+                item("new") {
+                    Box(Modifier.padding(top = 6.dp).sheet(last = false)) {
+                        Section(stringResource(R.string.section_new), inSheet = true) {
+                            SmallButton(R.string.mark_all_read, Icons.AllRead, onAllSeen)
+                            SmallButton(R.string.archive_all, null, onArchiveAll)
+                        }
+                    }
+                }
+                itemsIndexed(state.grouped, key = { _, it -> "${it.account} ${it.thread}" }) { i, row ->
+                    val account = accounts[row.account] ?: return@itemsIndexed
+                    val last = i == state.grouped.lastIndex
+                    Box(Modifier.animateItem().sheet(first = false, last).padding(bottom = if (last) 4.dp else 0.dp)) {
+                        Swipeable(state.swipes, seen = false, onSwipe = { onSwipe(row, it, false) }) {
+                            NewRow(row, account, showAccount = state.tabs.size != 1 && accounts.size > 1, { onPeek(row, false) }, inSheet = true) { onOpen(row) }
+                        }
+                    }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun SmallButton(text: Int, icon: ImageVector?, onClick: () -> Unit) = TextButton(onClick) {
+    val color = LocalPalette.current.soft
+    if (icon != null) Glyph(icon, null, Modifier.padding(end = 6.dp).size(18.dp), color)
+    Text(stringResource(text), color = color, fontSize = 13.5.sp, fontWeight = Firm)
 }
 
 @Composable
@@ -288,24 +334,24 @@ internal fun Tabs(state: UiState, onTab: (Long?) -> Unit, onToggle: ((Long) -> U
     val together = stringResource(R.string.show_together)
     val tabs = listOf(Triple(null, stringResource(R.string.tab_all), null)) +
         state.accounts.map { Triple(it.id, it.name, palette.account(it.color.toInt())) }
-    Row(
-        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = Rim)) {
         tabs.forEach { (id, name, color) ->
             val on = if (id == null) state.tabs.isEmpty() else id in state.tabs
-            // Looks lower than the space that can be touched.
             Row(
-                Modifier.clip(RoundedCornerShape(8.dp)).semantics { selected = on }
+                Modifier.clip(RoundedCornerShape(12.dp)).semantics { selected = on }
                     .combinedClickable(role = Role.Tab, onLongClickLabel = together.takeIf { id != null && onToggle != null }, onLongClick = if (id != null && onToggle != null) ({ onToggle(id) }) else null) { onTab(id) }
-                    .heightIn(min = 48.dp).padding(vertical = 6.dp)
-                    .clip(RoundedCornerShape(8.dp)).background(if (on) palette.selected else palette.background)
-                    .heightIn(min = 36.dp).padding(horizontal = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
+                    .heightIn(min = 48.dp).widthIn(min = 48.dp)
+                    // A line in the color of the account says that it is shown.
+                    .drawBehind {
+                        if (!on) return@drawBehind
+                        val height = 2.5.dp.toPx()
+                        drawRoundRect(color ?: palette.ink, Offset(12.dp.toPx(), size.height - 4.dp.toPx() - height), Size(size.width - 24.dp.toPx(), height), CornerRadius(height / 2))
+                    }.padding(horizontal = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically,
             ) {
-                if (color != null) AccountBar(color, Modifier.height(16.dp))
-                Text(name, fontWeight = if (on) Strong else FontWeight.Medium, maxLines = 1)
-                state.counts[id]?.takeIf { it > 0 }?.let { Text("$it", color = palette.faint, fontSize = 12.sp) }
+                if (color != null) AccountBar(color, Modifier.height(14.dp))
+                Text(name, color = if (on) palette.ink else palette.faint, fontWeight = if (on) Strong else Firm, maxLines = 1)
+                state.counts[id]?.takeIf { it > 0 }?.let { Text("$it", color = palette.faint, fontSize = 12.5.sp, fontWeight = FontWeight.Medium) }
             }
         }
     }
@@ -323,22 +369,39 @@ internal fun UiState.lists(account: Long) = listTabs.isEmpty() || account in lis
 
 /** Priority and Other are two pages. The number of the other one is always in sight, so that it is not forgotten. */
 @Composable
-private fun HalfSwitch(halves: Halves, other: Boolean, onOther: (Boolean) -> Unit) {
+private fun HalfSwitch(halves: Halves, other: Boolean, onOther: (Boolean) -> Unit) =
+    Choices(if (other) 1 else 0, 2, Modifier.padding(horizontal = Rim), Role.Tab, { onOther(it == 1) }) { i, on ->
+        val palette = LocalPalette.current
+        val count = if (i == 0) halves.priority else halves.other
+        ChoiceText(stringResource(if (i == 0) R.string.priority else R.string.other), on)
+        if (count > 0) Text("$count", color = if (on) palette.soft else palette.faint, fontSize = 12.5.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+    }
+
+@Composable
+internal fun ChoiceText(text: String, on: Boolean) =
+    Text(text, color = if (on) LocalPalette.current.ink else LocalPalette.current.faint, fontWeight = if (on) Strong else Firm, maxLines = 1, overflow = TextOverflow.Ellipsis)
+
+/** One of a few, side by side. A thumb slides to the one that is chosen. Neutral, because the colors say other things. */
+@Composable
+internal fun Choices(chosen: Int, count: Int, modifier: Modifier = Modifier, role: Role, onChoose: (Int) -> Unit, content: @Composable RowScope.(Int, Boolean) -> Unit) {
     val palette = LocalPalette.current
+    val at by animateFloatAsState(chosen.toFloat(), tween(220, easing = FastOutSlowInEasing), label = "thumb")
     Row(
-        Modifier.padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 6.dp).fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(palette.button)
-            .selectableGroup().padding(3.dp),
+        modifier.fillMaxWidth().selectableGroup().drawBehind {
+            val (track, gap) = 3.dp.toPx() to 3.dp.toPx()
+            val corner = 14.dp.toPx()
+            drawRoundRect(palette.well, Offset(0f, track), Size(size.width, size.height - 2 * track), CornerRadius(corner))
+            val width = size.width / count
+            val x = if (layoutDirection == LayoutDirection.Rtl) size.width - (at + 1) * width else at * width
+            drawRoundRect(palette.thumb, Offset(x + gap, track + gap), Size(width - 2 * gap, size.height - 2 * (track + gap)), CornerRadius(corner - gap))
+        },
     ) {
-        for ((isOther, name, count) in listOf(Triple(false, R.string.priority, halves.priority), Triple(true, R.string.other, halves.other))) {
-            val on = other == isOther
+        repeat(count) { i ->
+            val on = i == chosen
             Row(
-                Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).background(if (on) palette.selected else palette.button)
-                    .selectable(on, role = Role.Tab) { onOther(isOther) }.heightIn(min = 44.dp).padding(horizontal = 8.dp),
-                Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), Alignment.CenterVertically,
-            ) {
-                Text(stringResource(name), color = if (on) palette.ink else palette.faint, fontWeight = if (on) Strong else FontWeight.Medium, maxLines = 1)
-                if (count > 0) Text("$count", color = palette.faint, fontSize = 13.sp, maxLines = 1)
-            }
+                Modifier.weight(1f).clip(RoundedCornerShape(14.dp)).selectable(on, role = role) { onChoose(i) }.heightIn(min = 48.dp).padding(horizontal = 8.dp),
+                Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally), Alignment.CenterVertically,
+            ) { content(i, on) }
         }
     }
 }
@@ -357,7 +420,7 @@ internal fun Problems(state: UiState, onAccount: ((Long) -> Unit)? = null) {
     val offline = state.accounts.filter { state.problems[it.id] is MailException.Offline }
     if (offline.isNotEmpty()) {
         Text(
-            if (offline.size == state.accounts.size) stringResource(R.string.status_offline) else stringResource(R.string.status_offline_some, offline.joinToString { it.name }), Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+            if (offline.size == state.accounts.size) stringResource(R.string.status_offline) else stringResource(R.string.status_offline_some, offline.joinToString { it.name }), Modifier.fillMaxWidth().padding(horizontal = Edge, vertical = 6.dp),
             LocalPalette.current.faint, fontSize = 13.sp,
         )
     }
@@ -368,57 +431,78 @@ internal fun Problems(state: UiState, onAccount: ((Long) -> Unit)? = null) {
 private fun Notice(text: String, onOpen: (() -> Unit)? = null) {
     val palette = LocalPalette.current
     Row(
-        Modifier.fillMaxWidth().background(palette.button).then(if (onOpen != null) Modifier.clickable(role = Role.Button, onClick = onOpen) else Modifier)
-            .heightIn(min = 52.dp).padding(horizontal = 16.dp, vertical = 8.dp),
+        Modifier.padding(horizontal = Rim, vertical = 3.dp).fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(palette.button).then(if (onOpen != null) Modifier.clickable(role = Role.Button, onClick = onOpen) else Modifier)
+            .heightIn(min = 52.dp).padding(horizontal = Edge - Rim, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically,
     ) {
         Glyph(Icons.Warning, null, tint = palette.danger)
         Text(text, Modifier.weight(1f), fontWeight = FontWeight.SemiBold, maxLines = 3, overflow = TextOverflow.Ellipsis)
         if (onOpen != null) Text(stringResource(R.string.open), color = palette.accent, fontWeight = FontWeight.SemiBold)
     }
-    HorizontalDivider(color = palette.background)
 }
 
 @Composable
-internal fun Section(title: String, action: @Composable () -> Unit = {}) =
-    Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(title, Modifier.weight(1f).semantics { heading() }, LocalPalette.current.faint, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+internal fun Section(title: String, inSheet: Boolean = false, action: @Composable () -> Unit = {}) {
+    val palette = LocalPalette.current
+    Row(Modifier.fillMaxWidth().heightIn(min = if (inSheet) 44.dp else 40.dp).padding(start = if (inSheet) Edge - Rim else Edge), verticalAlignment = Alignment.CenterVertically) {
+        Text(title, Modifier.weight(1f).semantics { heading() }, if (inSheet) palette.ink else palette.faint, fontSize = 13.5.sp, fontWeight = Strong)
         action()
     }
+}
 
 /** [seen] is for lists where read and unread are mixed. [due] stands in place of the time when the mail came. */
 @Composable
-internal fun NewRow(row: InboxRow, account: Account, showAccount: Boolean, onPeek: (() -> Unit)? = null, seen: Boolean? = null, sent: Boolean = false, due: String? = null, onOpen: () -> Unit) {
+internal fun NewRow(
+    row: InboxRow, account: Account, showAccount: Boolean, onPeek: (() -> Unit)? = null, seen: Boolean? = null, sent: Boolean = false, due: String? = null, inSheet: Boolean = false, onOpen: () -> Unit,
+) {
     val palette = LocalPalette.current
     val unread = stringResource(R.string.unread)
     Row(
-        Modifier.fillMaxWidth().background(palette.background).semantics { if (seen == false) stateDescription = unread }.opens(onPeek, onOpen)
-            .height(IntrinsicSize.Min).padding(horizontal = 16.dp, vertical = 11.dp),
+        Modifier.fillMaxWidth().isRow(row).background(if (inSheet) palette.raised else palette.background).semantics { if (seen == false) stateDescription = unread }.opens(onPeek, onOpen)
+            .height(IntrinsicSize.Min).padding(horizontal = if (inSheet) Edge - Rim else Edge).padding(top = 8.dp, bottom = 10.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         val sender = knownName(row.sender, row.address, row.possibleSpam)
-        AccountBar(palette.account(account.color.toInt()), Modifier.fillMaxHeight())
+        val color = palette.account(account.color.toInt())
+        AccountBar(color, Modifier.fillMaxHeight().padding(vertical = 3.dp))
         Picture(sender, row.address, 40.dp, row.possibleSpam)
-        Column(Modifier.weight(1f), Arrangement.spacedBy(1.dp)) {
+        Column(Modifier.weight(1f)) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Row(Modifier.weight(1f), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-                    Text(if (sent) stringResource(R.string.to_whom, sender) else sender, Modifier.weight(1f, fill = false), fontSize = 16.sp, fontWeight = if (seen == true) FontWeight.Normal else Strong, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (row.messages > 1u) Small("${row.messages}")
+                    Text(
+                        if (sent) stringResource(R.string.to_whom, sender) else sender, Modifier.weight(1f, fill = false), if (seen == true) palette.soft else palette.ink,
+                        fontSize = 16.sp, fontWeight = if (seen == true) Firm else Strongest, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                    if (row.messages > 1u) Messages(row.messages)
                 }
                 if (row.hasAttachment) Clip()
-                if (showAccount) Small(account.name)
+                if (showAccount) Text(account.name, color = color, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                 if (due != null) Text(due, color = palette.accent, fontSize = 12.sp, maxLines = 1) else Small(shortTime(LocalContext.current, row.receivedAt))
             }
-            Line(row.subject.ifEmpty { stringResource(R.string.no_subject) }, faint = seen == true)
+            Text(
+                row.subject.ifEmpty { stringResource(R.string.no_subject) }, color = if (seen == true) palette.faint else palette.ink,
+                lineHeight = 20.sp, fontWeight = if (seen == true) FontWeight.Normal else FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (row.possibleSpam) {
                     Glyph(Icons.Spam, null, Modifier.size(16.dp))
                     Line(stringResource(R.string.possible_spam))
                 }
-                Text(row.preview, Modifier.weight(1f), palette.faint, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(row.preview, Modifier.weight(1f), palette.faint, fontSize = 14.sp, lineHeight = 19.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }
+}
+
+/** How many there are in a conversation. Framed, so that it does not look like how many are unread. */
+@Composable
+private fun Messages(count: UInt) {
+    val palette = LocalPalette.current
+    val words = pluralStringResource(R.plurals.messages, count.toInt(), count.toInt())
+    Text(
+        "$count", Modifier.semantics { contentDescription = words }.border(1.dp, palette.faint.copy(alpha = .55f), RoundedCornerShape(5.dp)).widthIn(min = 16.dp).padding(horizontal = 4.dp),
+        palette.soft, fontSize = 11.sp, lineHeight = 15.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, maxLines = 1,
+    )
 }
 
 /** One line. */
@@ -426,15 +510,17 @@ internal fun NewRow(row: InboxRow, account: Account, showAccount: Boolean, onPee
 internal fun SeenRow(row: InboxRow, account: Account, suspicious: Boolean = row.possibleSpam, onPeek: (() -> Unit)? = null, onOpen: () -> Unit) {
     val palette = LocalPalette.current
     Row(
-        Modifier.fillMaxWidth().background(palette.background).opens(onPeek, onOpen).heightIn(min = 48.dp).padding(horizontal = 16.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically,
+        Modifier.fillMaxWidth().isRow(row).background(palette.background).opens(onPeek, onOpen).heightIn(min = 48.dp).padding(horizontal = Edge),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        AccountBar(palette.account(account.color.toInt()), Modifier.height(21.dp))
-        // The same width in every row, so that the subjects line up. Large text gets more, but not all of it.
-        Line(knownName(row.sender, row.address, suspicious), Modifier.width(with(LocalDensity.current) { 14.sp.toDp() * 8 }.coerceAtMost(160.dp)))
-        if (row.possibleSpam) Glyph(Icons.Spam, stringResource(R.string.possible_spam), Modifier.size(16.dp))
-        Line(row.subject.ifEmpty { stringResource(R.string.no_subject) }, Modifier.weight(1f), faint = true)
-        if (row.hasAttachment) Clip()
+        AccountBar(palette.account(account.color.toInt()), Modifier.height(12.dp).alpha(.85f))
+        Text(
+            knownName(row.sender, row.address, suspicious), Modifier.padding(start = 12.dp).width(nameWidth()).padding(end = 8.dp), palette.soft,
+            fontSize = 14.sp, fontWeight = Firm, maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
+        if (row.possibleSpam) Glyph(Icons.Spam, stringResource(R.string.possible_spam), Modifier.padding(end = 6.dp).size(16.dp))
+        Text(row.subject.ifEmpty { stringResource(R.string.no_subject) }, Modifier.weight(1f).padding(end = 8.dp), palette.faint, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (row.hasAttachment) Box(Modifier.padding(end = 8.dp)) { Clip() }
         Small(shortTime(LocalContext.current, row.receivedAt))
     }
 }

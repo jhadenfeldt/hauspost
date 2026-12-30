@@ -71,6 +71,9 @@ import dev.hadenfeldt.hauspost.ui.ToastBar
 import dev.hadenfeldt.hauspost.ui.WhenDialog
 import dev.hadenfeldt.hauspost.ui.dueTime
 import dev.hadenfeldt.hauspost.ui.timesToChoose
+import androidx.compose.ui.graphics.luminance
+import dev.hadenfeldt.hauspost.ui.soft
+import dev.hadenfeldt.hauspost.ui.blackened
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -143,7 +146,8 @@ class ScreensTest {
     )
     private val inbox = UiState(
         ready = true, accounts = listOf(home, studio, team), new = new, seen = seen,
-        counts = mapOf(null to 3, 1L to 1, 2L to 1, 3L to 1),
+        counts = mapOf(null to 3, 1L to 1, 2L to 1, 3L to 1), checked = at("09:41"),
+        groupSenders = mapOf(Category.UPDATES to listOf("Parcel Post", "Northlight Bank"), Category.PROMOTIONS to listOf("Oat & Barrel", "Fjord Bikes", "Lumen")),
         senders = listOf(Sender(1, "a", home.username), Sender(2, "a", studio.username), Sender(3, "a", team.username)),
     )
     private val folders = listOf(
@@ -172,6 +176,72 @@ class ScreensTest {
     @Composable
     private fun Inbox(state: UiState, onOpen: (InboxRow) -> Unit = {}, onSwipe: (InboxRow, Swipe, Boolean) -> Unit = { _, _, _ -> }, onCompose: () -> Unit = {}) =
         InboxScreen(state, {}, {}, {}, {}, onOpen, onSwipe, {}, {}, onCompose, {})
+
+    /** Words have to be legible in every theme, wherever they stand. */
+    @Test fun everyThemeIsLegible() {
+        fun light(c: androidx.compose.ui.graphics.Color) = androidx.compose.ui.graphics.Color(c.red, c.green, c.blue).luminance()
+        fun contrast(a: androidx.compose.ui.graphics.Color, b: androidx.compose.ui.graphics.Color) = listOf(light(a), light(b)).let { (it.max() + .05f) / (it.min() + .05f) }
+        val poor = mutableListOf<String>()
+        for (theme in Theme.entries) for (brightness in listOf(Brightness.Light, Brightness.Dark)) for (black in setOf(false, brightness == Brightness.Dark)) {
+            val dark = brightness == Brightness.Dark
+            val p = dev.hadenfeldt.hauspost.ui.paletteOf(theme, dark, ApplicationProvider.getApplicationContext()).let { if (black) it.blackened() else it }
+            fun check(what: String, on: String, ink: androidx.compose.ui.graphics.Color, ground: androidx.compose.ui.graphics.Color) {
+                val found = contrast(ink, ground)
+                if (found < 4.5f) poor += "$theme dark=$dark black=$black: $what on $on %.2f".format(found)
+            }
+            for ((on, ground) in listOf("background" to p.background, "raised" to p.raised)) {
+                check("ink", on, p.ink, ground); check("faint", on, p.faint, ground); check("accent", on, p.accent, ground)
+                p.accounts.forEachIndexed { i, color -> check("account $i", on, color, ground) }
+            }
+            check("faint", "well", p.faint, p.well); check("ink", "thumb", p.ink, p.thumb); check("soft", "thumb", p.soft, p.thumb); check("faint", "button", p.faint, p.button)
+            check("ink", "selected", p.ink, p.selected); check("onAccent", "accent", p.onAccent, p.accent)
+        }
+        assertEquals("", poor.joinToString("\n"))
+    }
+
+    /** The mail grows out of its row, and goes back to where that is by then. */
+    @Test fun openingGrowsOutOfTheRow() {
+        var open by mutableStateOf<OpenConversation?>(null)
+        var archived = 0
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            HauspostTheme(true) {
+                Box(Modifier.fillMaxSize().background(LocalPalette.current.background)) {
+                    dev.hadenfeldt.hauspost.ui.Pages(open) { shown ->
+                        if (shown == null) Inbox(if (open == null) inbox else inbox.copy(new = new.drop(1), seen = listOf(new[0]) + seen))
+                        else ConversationScreen(shown, home, onBack = {}, onReply = {}, onSpam = {}, onNotSpam = {}, onArchive = { archived++ }, onDelete = {}, onSort = {})
+                    }
+                }
+            }
+        }
+        compose.mainClock.advanceTimeBy(500)
+        open = conversation.copy(thread = new[0].thread)
+        compose.mainClock.advanceTimeBy(32)
+        for (step in 1..3) {
+            compose.mainClock.advanceTimeBy(80)
+            compose.onRoot().captureRoboImage("build/screens/opening-$step.png")
+        }
+        compose.mainClock.advanceTimeBy(500)
+        compose.onNodeWithText("Inbox").assertDoesNotExist()
+        compose.onNodeWithText("Reply").assertIsDisplayed()
+        val archive = compose.onNodeWithContentDescription("Archive").fetchSemanticsNode().boundsInRoot.center
+        compose.onRoot().performTouchInput { click(archive) }
+        assertEquals(1, archived)
+        compose.runOnUiThread { open = null; androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications() }
+        compose.mainClock.advanceTimeBy(32)
+        compose.onNodeWithText("Reply").assertDoesNotExist()
+        // A second tap does not reach the mail that is leaving.
+        compose.onRoot().performTouchInput { click(archive) }
+        assertEquals(1, archived)
+        for (step in 1..3) {
+            compose.mainClock.advanceTimeBy(90)
+            compose.onRoot().captureRoboImage("build/screens/closing-$step.png")
+        }
+        // Only the list can be read out, even while the mail is still in sight.
+        compose.onNodeWithText("Reply").assertDoesNotExist()
+        compose.mainClock.advanceTimeBy(500)
+        compose.onNodeWithText("Inbox").assertIsDisplayed()
+    }
 
     @Test fun inboxDark() = show("inbox-dark") { Inbox(inbox) }
 
@@ -464,6 +534,11 @@ class ScreensTest {
         assertEquals(listOf("priority true"), did)
         compose.onNode(androidx.compose.ui.test.hasText("Unsubscribe") and androidx.compose.ui.test.hasAnyAncestor(isDialog())).performClick()
         assertEquals(listOf("priority true", "unsubscribe 2"), did)
+    }
+
+    @Test fun nothingNewSinceYesterday() {
+        compose.setContent { HauspostTheme { Inbox(halves.copy(new = emptyList(), checked = System.currentTimeMillis() / 1000 - 86_400)) } }
+        compose.onNodeWithText("Last checked: Yesterday", substring = true).assertIsDisplayed()
     }
 
     @Test fun nothingNew() = show("nothing-new") {
@@ -1416,14 +1491,18 @@ class ScreensTest {
     private fun startsInTheColorsOfTheApp() {
         val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
         val night = context.resources.configuration.isNightModeActive
+        val wanted = mutableListOf<String>()
+        val found = mutableListOf<String>()
         for (theme in Theme.entries) for (brightness in Brightness.entries) for (black in listOf(false, true)) {
             val dark = if (brightness == Brightness.System) night else brightness == Brightness.Dark
             val themed = android.view.ContextThemeWrapper(context, Start.style(Look(theme, brightness, black)))
             val read = themed.obtainStyledAttributes(intArrayOf(R.attr.startBackground, R.attr.startMark))
             val palette = paletteOf(theme, dark, context)
             val back = if (dark && black) android.graphics.Color.BLACK else palette.background.toArgb()
-            assertEquals("$theme $brightness $black", listOf(back, palette.accent.toArgb()).map(Integer::toHexString), listOf(read.getColor(0, 0), read.getColor(1, 0)).map(Integer::toHexString))
+            wanted += "$theme $brightness $black " + listOf(back, palette.accent.toArgb()).map(Integer::toHexString)
+            found += "$theme $brightness $black " + listOf(read.getColor(0, 0), read.getColor(1, 0)).map(Integer::toHexString)
         }
+        assertEquals((wanted - found.toSet()).joinToString("\n"), (found - wanted.toSet()).joinToString("\n"))
     }
 
     @Test fun startLight() = startsInTheColorsOfTheApp()

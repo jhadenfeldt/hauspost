@@ -31,10 +31,10 @@ fun LogScreen(text: String, onBack: () -> Unit, onShare: () -> Unit, onClear: ()
     val palette = LocalPalette.current
     val lines = remember(text) { text.lines().filter { it.isNotBlank() }.asReversed() }
     TopBar(R.string.log, onBack)
-    Text(stringResource(R.string.log_about), Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = palette.faint)
-    Column(Modifier.padding(horizontal = 16.dp)) { SwitchRow(stringResource(R.string.measure), stringResource(R.string.measure_text), measuring, onMeasure) }
-    if (lines.isEmpty()) Text(stringResource(R.string.log_empty), Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
-    LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp), reverseLayout = true) {
+    Text(stringResource(R.string.log_about), Modifier.padding(horizontal = Edge, vertical = 8.dp), color = palette.faint)
+    Column(Modifier.padding(horizontal = Edge)) { SwitchRow(stringResource(R.string.measure), stringResource(R.string.measure_text), measuring, onMeasure) }
+    if (lines.isEmpty()) Text(stringResource(R.string.log_empty), Modifier.padding(horizontal = Edge, vertical = 8.dp))
+    LazyColumn(Modifier.weight(1f).fillMaxWidth().padding(horizontal = Edge), reverseLayout = true) {
         items(lines) { Text(it, Modifier.padding(vertical = 2.dp), fontFamily = FontFamily.Monospace, fontSize = 11.sp, lineHeight = 15.sp) }
     }
     Row(Modifier.fillMaxWidth().padding(16.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {

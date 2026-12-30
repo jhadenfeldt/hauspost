@@ -119,7 +119,8 @@ fun ComposeScreen(
     var choosingTime by rememberSaveable { mutableStateOf(false) }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.GetMultipleContents(), onAttach)
     val busy = composing.sending || attaching
-    Column(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
+    // All of it is the sheet that is written on.
+    Column(Modifier.fillMaxSize().background(palette.raised).systemBarsPadding().imePadding()) {
         Row(Modifier.padding(top = 8.dp, end = 20.dp, bottom = 6.dp), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
             FirstButton(Icons.Close, stringResource(R.string.close_keep), 20.dp, onClose)
             Text(if (composing.saved) stringResource(R.string.draft_saved) else "", Modifier.weight(1f), palette.faint, maxLines = 1)
@@ -338,7 +339,7 @@ private fun FromRow(draft: Draft, accounts: List<Account>, senders: List<Sender>
         senders.forEach { sender ->
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 10.dp).clip(RoundedCornerShape(8.dp))
-                    .background(if (sender == from) palette.selected else palette.background)
+                    .background(if (sender == from) palette.selected else Color.Transparent)
                     .clickable { open = false; write { it.sentBy(sender, accounts) } }
                     .heightIn(min = 48.dp).padding(horizontal = 10.dp),
                 Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
@@ -462,15 +463,15 @@ fun DraftsScreen(
     Column(Modifier.fillMaxSize().systemBarsPadding()) {
         Row(Modifier.padding(top = 8.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             FirstButton(Icons.Back, stringResource(R.string.back), onClick = onBack)
-            Text(stringResource(R.string.drafts), Modifier.semantics { heading() }, fontSize = 20.sp, fontWeight = Strong)
+            Text(stringResource(R.string.drafts), Modifier.semantics { heading() }, fontSize = 22.sp, lineHeight = 28.sp, letterSpacing = (-.4).sp, fontWeight = Strong)
         }
         ListTabs(state, state.drafts.map { it.account }, onTab, onToggle)
         val drafts = state.drafts.filter { state.lists(it.account) }
-        if (drafts.isEmpty()) Text(stringResource(R.string.no_drafts), Modifier.padding(16.dp), palette.faint)
+        if (drafts.isEmpty()) Text(stringResource(R.string.no_drafts), Modifier.padding(Edge), palette.faint)
         LazyColumn {
             items(drafts, key = { it.id }) { draft ->
                 Row(
-                    Modifier.fillMaxWidth().clickable { if (draft.scheduled != null) scheduled = draft else onOpen(draft.id) }.padding(horizontal = 16.dp, vertical = 9.dp),
+                    Modifier.fillMaxWidth().clickable { if (draft.scheduled != null) scheduled = draft else onOpen(draft.id) }.padding(horizontal = Edge, vertical = 9.dp),
                     Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
                 ) {
                     AccountBar(palette.account(accounts[draft.account]?.color?.toInt() ?: 0), Modifier.height(48.dp))

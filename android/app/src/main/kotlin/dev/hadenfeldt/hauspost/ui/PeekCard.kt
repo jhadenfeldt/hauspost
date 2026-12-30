@@ -47,11 +47,11 @@ fun PeekCard(
 ) = Dialog(onClose, DialogProperties(usePlatformDefaultWidth = false)) {
     val palette = LocalPalette.current
     val row = peek.row
-    Column(Modifier.padding(16.dp).widthIn(max = 520.dp).fillMaxWidth().fillMaxHeight(0.85f).clip(RoundedCornerShape(16.dp)).background(palette.background)) {
-        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 18.dp, end = 18.dp, top = 18.dp, bottom = 8.dp)) {
+    Column(Modifier.padding(16.dp).widthIn(max = 520.dp).fillMaxWidth().fillMaxHeight(0.85f).clip(RoundedCornerShape(SheetCorner)).background(palette.raised)) {
+        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = Edge, end = Edge, top = Edge, bottom = 8.dp)) {
             Text(
                 row.subject.ifEmpty { stringResource(R.string.no_subject) }, Modifier.semantics { heading() },
-                fontSize = 18.sp, lineHeight = 24.sp, fontWeight = Strong, maxLines = 4, overflow = TextOverflow.Ellipsis,
+                fontSize = 20.sp, lineHeight = 26.sp, letterSpacing = (-.3).sp, fontWeight = Strongest, maxLines = 4, overflow = TextOverflow.Ellipsis,
             )
             if (row.possibleSpam) {
                 Row(Modifier.padding(top = 8.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {

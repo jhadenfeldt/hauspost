@@ -32,11 +32,11 @@ fun SnoozedScreen(
     Column(Modifier.fillMaxSize().systemBarsPadding()) {
         Row(Modifier.padding(top = 8.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             FirstButton(Icons.Back, stringResource(R.string.back), onClick = onBack)
-            Text(stringResource(R.string.snoozed), Modifier.semantics { heading() }, fontSize = 20.sp, fontWeight = Strong)
+            Text(stringResource(R.string.snoozed), Modifier.semantics { heading() }, fontSize = 22.sp, lineHeight = 28.sp, letterSpacing = (-.4).sp, fontWeight = Strong)
         }
         ListTabs(state, state.snoozed.map { it.row.account }, onTab, onToggle)
         val snoozed = state.snoozed.filter { state.lists(it.row.account) }
-        Text(stringResource(if (snoozed.isEmpty()) R.string.nothing_snoozed else R.string.snoozed_text), Modifier.padding(horizontal = 16.dp, vertical = 8.dp), LocalPalette.current.faint, fontSize = 13.sp)
+        Text(stringResource(if (snoozed.isEmpty()) R.string.nothing_snoozed else R.string.snoozed_text), Modifier.padding(horizontal = Edge, vertical = 8.dp), LocalPalette.current.faint, fontSize = 13.sp)
         LazyColumn(contentPadding = PaddingValues(bottom = 72.dp)) { // room for the message about what was done
             items(snoozed, key = { "${it.row.account} ${it.row.thread}" }) { (row, seen, until) ->
                 val account = accounts[row.account] ?: return@items

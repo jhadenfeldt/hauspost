@@ -83,7 +83,7 @@ fun SearchScreen(
     if (typed.text != text) typed = TextFieldValue(text, TextRange(text.length))
     LaunchedEffect(Unit) { if (text.isEmpty() && !search.attached) field.requestFocus() } // not when coming back from a result
     Column(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
-        Row(Modifier.padding(top = 8.dp, end = 16.dp, bottom = 4.dp), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
+        Row(Modifier.padding(top = 8.dp, end = Edge, bottom = 4.dp), Arrangement.spacedBy(4.dp), Alignment.CenterVertically) {
             FirstButton(Icons.Back, stringResource(R.string.search_close), onClick = onBack)
             Row(
                 Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).background(palette.button).heightIn(min = 48.dp).padding(start = 12.dp),
@@ -112,7 +112,7 @@ fun SearchScreen(
             val counts = search.rows.groupingBy { it.row.account }.eachCount() + (null to search.rows.size)
             Tabs(state.copy(tabs = setOfNotNull(search.account), counts = counts), onAccount, onToggle = null)
         }
-        Row(Modifier.padding(start = 16.dp, top = 2.dp, end = 16.dp, bottom = 4.dp), Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.padding(start = Edge, top = 2.dp, end = Edge, bottom = 4.dp), Arrangement.spacedBy(8.dp)) {
             val chip = Modifier.clip(RoundedCornerShape(8.dp))
             Choice(if (search.attached) Icons.Check else Icons.Clip, R.string.with_attachment, chip.background(if (search.attached) palette.selected else palette.button)
                 .toggleable(search.attached, role = Role.Checkbox) { onSearch(text, it) })
@@ -124,7 +124,7 @@ fun SearchScreen(
         if (focused && search.people.isNotEmpty()) {
             search.people.forEach { person ->
                 Row(
-                    Modifier.fillMaxWidth().clickable { onSearch(withSender(text, person), search.attached) }.heightIn(min = 48.dp).padding(horizontal = 16.dp),
+                    Modifier.fillMaxWidth().clickable { onSearch(withSender(text, person), search.attached) }.heightIn(min = 48.dp).padding(horizontal = Edge),
                     Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
                 ) {
                     Picture(person, bareAddress(person), 32.dp)
@@ -145,12 +145,12 @@ fun SearchScreen(
                 },
             ) }
             val failed = state.accounts.filter { it.id in search.failed && (search.account == null || it.id == search.account) }
-            if (failed.isNotEmpty()) Row(Modifier.padding(start = 16.dp, end = 4.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (failed.isNotEmpty()) Row(Modifier.padding(start = Edge, end = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(stringResource(R.string.search_failed, failed.joinToString { it.name }), Modifier.weight(1f), palette.faint, fontSize = 13.sp)
                 if (!search.busy) SmallButton(R.string.try_again, onAgain)
             }
         } else {
-            Text(stringResource(R.string.search_hint), Modifier.padding(16.dp), palette.faint)
+            Text(stringResource(R.string.search_hint), Modifier.padding(Edge), palette.faint)
         }
         if (search.asked) LazyColumn(Modifier.weight(1f), list, contentPadding = PaddingValues(bottom = 24.dp)) {
             items(shown, key = { "${it.row.account} ${it.row.thread}" }) { found ->

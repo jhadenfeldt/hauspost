@@ -8,6 +8,8 @@
     <string name="section_seen">Seen</string>
     <string name="nothing_new">Nothing new</string>
     <string name="nothing_new_in_primary">Nothing new in Primary</string>
+    <string name="checked_at">Checked at %s</string>
+    <string name="last_checked">Last checked: %s</string>
     <string name="empty_inbox">No mail here</string>
     <string name="mark_all_read">Mark all read</string>
     <string name="marked_read">Marked as read</string>
@@ -397,4 +399,8 @@
     <string name="status_auth">%1$s: sign-in was refused</string>
     <string name="refused_text">Sign-in was refused, so no new mail arrives. If the password has changed, add the account again with the new one. Its mail and drafts stay.</string>
     <string name="status_other">%1$s could not be updated: %2$s</string>
+    <plurals name="messages">
+        <item quantity="one">%d message</item>
+        <item quantity="other">%d messages</item>
+    </plurals>
 </resources>

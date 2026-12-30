@@ -4,11 +4,15 @@ import android.content.Context
 import android.os.Build
 import androidx.annotation.RequiresApi
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
@@ -19,20 +23,32 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.ExperimentalTextApi
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.hadenfeldt.hauspost.Brightness
 import dev.hadenfeldt.hauspost.Look
+import dev.hadenfeldt.hauspost.R
 import dev.hadenfeldt.hauspost.Theme
 
 /** The colors of the design in `design/screens/App-*.dc.html`. */
@@ -40,6 +56,14 @@ import dev.hadenfeldt.hauspost.Theme
 data class Palette(
     val dark: Boolean,
     val background: Color,
+    /** Lies on the background: new mail, and the message that is read. */
+    val raised: Color,
+    /** The rim of what is raised. */
+    val rim: Color,
+    /** Lies in the background: what a switch slides in. */
+    val well: Color,
+    /** Slides in it. */
+    val thumb: Color,
     val drawer: Color,
     val ink: Color,
     val faint: Color,
@@ -54,9 +78,9 @@ data class Palette(
 
 internal val Graphite = Palette(
     dark = true,
-    background = Color(0xFF1C1E22), drawer = Color(0xFF15171A),
-    ink = Color(0xFFE8EAED), faint = Color(0xFFA3A9B3), line = Color(0xFF2E3137),
-    selected = Color(0xFF2B3547), button = Color(0xFF2A2D33),
+    background = Color(0xFF131518), raised = Color(0xFF212429), rim = Color(0xFF282B31), well = Color(0xFF1D2024), thumb = Color(0xFF343941), drawer = Color(0xFF1B1D21),
+    ink = Color(0xFFECEEF1), faint = Color(0xFFA3A9B3), line = Color(0xFF30343B),
+    selected = Color(0xFF343941), button = Color(0xFF2A2E34),
     accent = Color(0xFF8AB4F8), onAccent = Color(0xFF0F2342),
     accounts = listOf(
         Color(0xFF8AB4F8), Color(0xFFF0A562), Color(0xFF5CC9B4), Color(0xFFF19AC0),
@@ -67,12 +91,12 @@ internal val Graphite = Palette(
 
 internal val Light = Palette(
     dark = false,
-    background = Color(0xFFFFFFFF), drawer = Color(0xFFF1F3F7),
-    ink = Color(0xFF1B1D21), faint = Color(0xFF5F6570), line = Color(0xFFE3E5E9),
-    selected = Color(0xFFE2EAF7), button = Color(0xFFEDEFF2),
+    background = Color(0xFFECEFF3), raised = Color(0xFFFFFFFF), rim = Color(0xFFE3E6EB), well = Color(0xFFDFE3E9), thumb = Color(0xFFFFFFFF), drawer = Color(0xFFF8F9FB),
+    ink = Color(0xFF1B1D21), faint = Color(0xFF59606B), line = Color(0xFFE0E3E9),
+    selected = Color(0xFFD5DBE4), button = Color(0xFFE1E5EB),
     accent = Color(0xFF1F5FBF), onAccent = Color(0xFFFFFFFF),
     accounts = listOf(
-        Color(0xFF1F5FBF), Color(0xFFB4500B), Color(0xFF0C7566), Color(0xFFA83268),
+        Color(0xFF1F5FBF), Color(0xFFAB4B08), Color(0xFF0C7566), Color(0xFFA83268),
         Color(0xFF256F2A), Color(0xFF7B3FC4), Color(0xFFC5221F), Color(0xFF7D5B00),
         Color(0xFF096C83), Color(0xFF526800), Color(0xFF7A5540), Color(0xFF5A6270),
     ),
@@ -83,11 +107,33 @@ val LocalPalette = staticCompositionLocalOf { Graphite }
 /** For what takes mail or an account away. */
 val Palette.danger get() = if (dark) Color(0xFFF28B82) else Color(0xFFB3261E)
 
+/** Between ink and faint, for names in mail that has been read. */
+val Palette.soft get() = lerp(ink, faint, .4f)
+
+/** Gives a palette that has only one ground its raised and its sunken one. */
+private fun Palette.layered() =
+    if (dark) copy(
+        background = lerp(background, Color.Black, .28f), raised = lerp(background, ink, .03f), rim = lerp(background, ink, .065f), well = lerp(background, Color.Black, .1f), thumb = lerp(background, ink, .13f),
+    ) else copy(
+        background = lerp(background, button, .6f), raised = lerp(background, Color.White, .6f), rim = line, well = lerp(button, ink, .035f), thumb = lerp(background, Color.White, .6f), button = lerp(button, ink, .03f),
+    )
+
 fun Palette.account(index: Int) = accounts[index % accounts.size]
 
 /** The accounts keep their colors in every theme, so that they stay easy to tell. */
-internal fun paletteOf(theme: Theme, dark: Boolean, context: Context): Palette = when (theme) {
-    Theme.MaterialYou -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) fromWallpaper(dark, context) else paletteOf(Theme.Graphite, dark, context)
+internal fun paletteOf(theme: Theme, dark: Boolean, context: Context): Palette {
+    val palette = ownPalette(theme, dark, context)
+    return when (theme) {
+        Theme.Graphite -> palette
+        Theme.MaterialYou -> palette // Android has shades for all of them.
+        // Lines instead of shades.
+        Theme.HighContrast -> palette.copy(raised = palette.background, rim = palette.line, well = palette.button, thumb = palette.selected)
+        else -> palette.layered()
+    }
+}
+
+private fun ownPalette(theme: Theme, dark: Boolean, context: Context): Palette = when (theme) {
+    Theme.MaterialYou -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) fromWallpaper(dark, context) else ownPalette(Theme.Graphite, dark, context)
     Theme.Graphite -> if (dark) Graphite else Light
     Theme.Paper -> if (dark) Graphite.copy(
         background = Color(0xFF221D17), drawer = Color(0xFF1A1611), ink = Color(0xFFEFE6D6), faint = Color(0xFFB3A690), line = Color(0xFF3A3228),
@@ -137,9 +183,11 @@ internal fun paletteOf(theme: Theme, dark: Boolean, context: Context): Palette =
 private fun fromWallpaper(dark: Boolean, context: Context): Palette {
     val colors = if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
     return (if (dark) Graphite else Light).copy(
-        background = colors.surface, drawer = if (dark) colors.surfaceContainerLowest else colors.surfaceContainer,
+        background = if (dark) colors.surfaceContainerLowest else colors.surfaceContainer, drawer = colors.surfaceContainerLow,
+        raised = if (dark) colors.surfaceContainer else colors.surfaceContainerLowest, rim = if (dark) colors.surfaceContainerHigh else colors.surfaceContainerHighest,
+        well = if (dark) colors.surfaceContainerLow else colors.surfaceContainerHighest, thumb = if (dark) colors.surfaceContainerHighest else colors.surfaceContainerLowest,
         ink = colors.onSurface, faint = colors.onSurfaceVariant, line = colors.outlineVariant,
-        selected = colors.secondaryContainer, button = colors.surfaceContainerHigh, accent = colors.primary, onAccent = colors.onPrimary,
+        selected = colors.secondaryContainer, button = if (dark) colors.surfaceContainerHigh else colors.surfaceContainerHighest, accent = colors.primary, onAccent = colors.onPrimary,
     )
 }
 
@@ -150,13 +198,16 @@ fun Look.isDark() = when (brightness) {
     Brightness.Dark -> true
 }
 
+/** Black where there is nothing. What lies on it stays in sight. */
+internal fun Palette.blackened() = copy(background = Color.Black, drawer = Color.Black, raised = lerp(Color.Black, raised, .75f), well = lerp(Color.Black, raised, .85f))
+
 /** Read again when Android changes something, such as the wallpaper. */
 @Composable
 fun Look.palette(): Palette {
     val dark = isDark()
     val context = LocalContext.current
     return remember(this, dark, LocalConfiguration.current) {
-        paletteOf(theme, dark, context).let { if (dark && black) it.copy(background = Color.Black, drawer = Color.Black) else it }
+        paletteOf(theme, dark, context).let { if (dark && black) it.blackened() else it }
     }
 }
 
@@ -178,17 +229,66 @@ fun HauspostTheme(look: Look, content: @Composable () -> Unit) {
         primaryContainer = palette.selected, onPrimaryContainer = palette.ink, tertiaryContainer = palette.selected, onTertiaryContainer = palette.ink,
         outline = palette.faint, outlineVariant = palette.line,
     )
-    MaterialTheme(scheme) {
+    MaterialTheme(scheme, typography = Letters) {
         CompositionLocalProvider(
             LocalPalette provides palette,
             LocalContentColor provides palette.ink,
-            LocalTextStyle provides TextStyle(fontSize = 15.sp, lineHeight = 21.sp),
+            LocalTextStyle provides TextStyle(fontFamily = Geist, fontSize = 15.sp, lineHeight = 21.sp, fontFeatureSettings = EvenFigures),
             content = content,
         )
     }
 }
 
 val Strong = FontWeight(650)
+
+/** For the sender and the subject of what is new or open. */
+val Strongest = FontWeight(680)
+
+/** For names, and for words that can be tapped. */
+val Firm = FontWeight(550)
+
+/** One file with every weight. Letters it does not have come from the phone's own font. */
+@OptIn(ExperimentalTextApi::class)
+private val Geist = FontFamily(listOf(400, 500, 550, 600, 650, 680, 700).map { Font(R.font.geist, FontWeight(it), variationSettings = FontVariation.Settings(FontVariation.weight(it))) })
+
+private val Letters = Typography().run {
+    fun TextStyle.own() = copy(fontFamily = Geist)
+    Typography(
+        displayLarge.own(), displayMedium.own(), displaySmall.own(), headlineLarge.own(), headlineMedium.own(), headlineSmall.own(), titleLarge.own(), titleMedium.own(),
+        titleSmall.own(), bodyLarge.own(), bodyMedium.own(), bodySmall.own(), labelLarge.own(), labelMedium.own(), labelSmall.own(),
+    )
+}
+
+/** Figures of equal width, so that times and numbers stand in straight columns. */
+const val EvenFigures = "tnum"
+
+/** Where everything that is read begins and ends. */
+val Edge = 20.dp
+
+/** Where sheets, switches and buttons that go across the screen begin and end. */
+val Rim = 8.dp
+
+val SheetCorner = 20.dp
+
+/** A piece of a raised sheet that goes on in the pieces above and below, unless it is the [first] or the [last]. */
+@Composable
+fun Modifier.sheet(first: Boolean = true, last: Boolean = true): Modifier {
+    val palette = LocalPalette.current
+    val top = if (first) SheetCorner else 0.dp
+    val bottom = if (last) SheetCorner else 0.dp
+    return padding(horizontal = Rim).clip(RoundedCornerShape(top, top, bottom, bottom)).background(palette.raised).drawWithContent {
+        drawContent()
+        // The whole outline, of which only this piece is seen.
+        val corner = SheetCorner.toPx()
+        val line = 1.dp.toPx()
+        val above = if (first) 0f else corner * 2
+        val below = if (last) 0f else corner * 2
+        drawRoundRect(
+            palette.rim, Offset(line / 2, line / 2 - above), Size(size.width - line, size.height - line + above + below),
+            CornerRadius(corner - line / 2), Stroke(line),
+        )
+    }
+}
 
 object Icons {
     val Menu = icon("M4 7h16M4 12h16M4 17h16")
@@ -197,9 +297,10 @@ object Icons {
     val Delete = icon("M5 7h14M9 7V4.5h6V7M7 7l1 13h8l1-13")
     val Inbox = icon("M4 13l2.5-8h11L20 13v6H4zM4 13h5l1 2.5h4l1-2.5h5")
     val Check = icon("M5 12.5l4.5 4.5L19 7.5")
+    val AllRead = icon("M2.500 12.500l4.500 4.500L16 8M12.500 16l1 1L22 8.500")
     val Plus = icon("M12 5v14M5 12h14")
     val Close = icon("M6 6l12 12M18 6L6 18")
-    val Pen = icon("M4 20l1-4.5L16 4.5l3.5 3.5L8.5 19zM13.5 7l3.5 3.5")
+    val Pen = icon("M4 20l1-4.5L16 4.5l3.5 3.5L8.5 19zM13.5 7l3.5 3.5", 2f)
     val Reply = icon("M10 6l-6 5.5 6 5.5v-3.5c5 0 8 1.5 10 5 0-6-3.5-9.5-10-9.5z")
     val ReplyAll = icon("M13 6l-6 5.5 6 5.5v-3.5c4 0 6.5 1.5 8 5 0-6-2.5-9.5-8-9.5zM8 6l-6 5.5 6 5.5")
     val PassOn = icon("M14 6l6 5.5-6 5.5v-3.5c-5 0-8 1.5-10 5 0-6 3.5-9.5 10-9.5z")

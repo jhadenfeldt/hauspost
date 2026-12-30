@@ -72,6 +72,10 @@ data class UiState(
     val peek: Peek? = null,
     /** How much is new in the other groups of the chosen tab. Those without new mail are not in it. */
     val groups: Map<Category, Int> = emptyMap(),
+    /** The newest few who wrote there. */
+    val groupSenders: Map<Category, List<String>> = emptyMap(),
+    /** When mail was last fetched without a problem, in seconds since 1970. */
+    val checked: Long? = null,
     /** The group whose list is open, and what is new in it. */
     val group: Category? = null,
     val grouped: List<InboxRow> = emptyList(),
@@ -428,6 +432,7 @@ class MailViewModel(
                 rest = new.other,
                 halves = if (sorted) Halves(new.count.toInt(), new.otherCount.toInt()) else null,
                 groups = mapOf(Category.UPDATES to new.updates.toInt(), Category.PROMOTIONS to new.promotions.toInt()).filterValues { it > 0 },
+                groupSenders = mapOf(Category.UPDATES to new.updatesFrom, Category.PROMOTIONS to new.promotionsFrom),
                 grouped = new.group,
                 seen = Log.timed("inbox: seen") { if (sorted) mail.seenBy(shown, true, limit.toUInt()) else mail.inbox(shown, true, 0u, limit.toUInt()) },
                 seenRest = if (sorted) Log.timed("inbox: seen in Other") { mail.seenBy(shown, false, limit.toUInt()) } else emptyList(),
@@ -470,6 +475,7 @@ class MailViewModel(
                 rest = if (now.tabs == tabs) inbox.rest else now.rest,
                 halves = if (now.tabs == tabs) inbox.halves else now.halves,
                 groups = if (now.tabs == tabs) inbox.groups else now.groups,
+                groupSenders = if (now.tabs == tabs) inbox.groupSenders else now.groupSenders,
                 grouped = if (now.tabs == tabs && now.group == group) inbox.grouped else now.grouped,
                 seen = if (now.tabs == tabs) inbox.seen else now.seen,
                 seenRest = if (now.tabs == tabs) inbox.seenRest else now.seenRest,
@@ -718,7 +724,9 @@ class MailViewModel(
             } catch (e: MailException) {
                 e
             }
-            _state.update { it.copy(problems = if (problem == null) it.problems - account else it.problems + (account to problem)) }
+            _state.update {
+                if (problem == null) it.copy(problems = it.problems - account, checked = System.currentTimeMillis() / 1000) else it.copy(problems = it.problems + (account to problem))
+            }
             // An answer that came in while the conversation is open has no text yet.
             _state.value.open?.takeIf { open -> problem == null && open.account == account && !open.loading && open.messages.any { !it.loaded } }?.let { load(it.account, it.thread) }
         }.also { syncs[account] = it }

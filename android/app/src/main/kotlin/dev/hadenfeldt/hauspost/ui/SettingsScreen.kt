@@ -86,7 +86,7 @@ fun SettingsScreen(
             Delivery.Off -> R.string.never
         }
         SettingRow(stringResource(R.string.notifications), stringResource(how), Icons.Bell, onClick = onNotifications)
-        Row(Modifier.padding(horizontal = 16.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
+        Row(Modifier.padding(horizontal = Edge), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
             Glyph(Icons.Person, null)
             SwitchRow(stringResource(R.string.contacts), stringResource(R.string.contacts_text), contacts, onContacts)
         }
@@ -123,14 +123,14 @@ fun InboxSettingsScreen(
         SettingRow(stringResource(R.string.swipe_right), stringResource(swipes.right.title)) { choosing = true }
         SettingRow(stringResource(R.string.swipe_left), stringResource(swipes.left.title)) { choosing = false }
         Heading(R.string.categories)
-        Column(Modifier.padding(horizontal = 16.dp)) {
+        Column(Modifier.padding(horizontal = Edge)) {
             for ((category, title, text) in listOf(
                 Triple(Category.UPDATES, R.string.updates, R.string.updates_text), Triple(Category.PROMOTIONS, R.string.promotions, R.string.promotions_text),
             )) SwitchRow(stringResource(title), stringResource(text), category in categories) { onCategory(category, it) }
             Text(stringResource(R.string.categories_text), Modifier.padding(top = 4.dp), color = LocalPalette.current.faint)
         }
         Heading(R.string.priority)
-        Column(Modifier.padding(horizontal = 16.dp), Arrangement.spacedBy(12.dp)) { PrioritySettings(priority, onDownload, onRemove) }
+        Column(Modifier.padding(horizontal = Edge), Arrangement.spacedBy(12.dp)) { PrioritySettings(priority, onDownload, onRemove) }
     }
     choosing?.let { right ->
         val title = stringResource(if (right) R.string.swipe_right else R.string.swipe_left)
@@ -228,7 +228,7 @@ fun AccountScreen(
     Column(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
         TopBar(R.string.account, leave)
         Column(
-            Modifier.widthIn(max = 520.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp),
+            Modifier.widthIn(max = 520.dp).fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = Edge, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
             Text(account.username, color = LocalPalette.current.faint)
@@ -270,18 +270,18 @@ fun AccountScreen(
 internal fun TopBar(title: Int, onBack: () -> Unit) =
     Row(Modifier.padding(top = 8.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         FirstButton(Icons.Back, stringResource(R.string.back), onClick = onBack)
-        Text(stringResource(title), Modifier.semantics { heading() }, fontSize = 20.sp, fontWeight = Strong)
+        Text(stringResource(title), Modifier.semantics { heading() }, fontSize = 22.sp, lineHeight = 28.sp, letterSpacing = (-.4).sp, fontWeight = Strong)
     }
 
 @Composable
 internal fun Heading(text: Int) = Text(
-    stringResource(text), Modifier.padding(start = 16.dp, top = 22.dp, bottom = 6.dp).semantics { heading() },
+    stringResource(text), Modifier.padding(start = Edge, top = 22.dp, bottom = 6.dp).semantics { heading() },
     color = LocalPalette.current.faint, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
 )
 
 @Composable
 private fun SettingRow(title: String, value: String, icon: ImageVector? = null, account: Account? = null, onClick: () -> Unit) = Row(
-    Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onClick).heightIn(min = 60.dp).padding(horizontal = 16.dp, vertical = 8.dp),
+    Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onClick).heightIn(min = 60.dp).padding(horizontal = Edge, vertical = 8.dp),
     horizontalArrangement = Arrangement.spacedBy(if (icon == null) 12.dp else 16.dp), verticalAlignment = Alignment.CenterVertically,
 ) {
     icon?.let { Glyph(it, null) }

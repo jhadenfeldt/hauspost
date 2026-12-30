@@ -125,17 +125,9 @@ fun AppearanceScreen(look: Look, onBack: () -> Unit, onLook: (Look) -> Unit) = C
         Row(Modifier.padding(bottom = 18.dp).clearAndSetSemantics {}, Arrangement.spacedBy(7.dp)) {
             repeat(themes.size) { Box(Modifier.size(if (it == pager.currentPage) 18.dp else 7.dp, 7.dp).background(if (it == pager.currentPage) palette.accent else palette.line, CircleShape)) }
         }
-        Column(Modifier.widthIn(max = 520.dp).padding(horizontal = 16.dp), Arrangement.spacedBy(8.dp)) {
-            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(palette.button).selectableGroup().padding(3.dp)) {
-                for ((brightness, title) in listOf(Brightness.System to R.string.brightness_system, Brightness.Light to R.string.brightness_light, Brightness.Dark to R.string.brightness_dark)) {
-                    val on = brightness == look.brightness
-                    Box(
-                        Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).background(if (on) palette.selected else palette.button)
-                            .selectable(on, role = Role.RadioButton) { onLook(look.copy(brightness = brightness)) }.heightIn(min = 44.dp).padding(horizontal = 6.dp),
-                        Alignment.Center,
-                    ) { Text(stringResource(title), color = if (on) palette.ink else palette.faint, fontWeight = if (on) Strong else FontWeight.Medium, maxLines = 1) }
-                }
-            }
+        Column(Modifier.widthIn(max = 520.dp).padding(horizontal = Edge), Arrangement.spacedBy(8.dp)) {
+            val all = listOf(Brightness.System to R.string.brightness_system, Brightness.Light to R.string.brightness_light, Brightness.Dark to R.string.brightness_dark)
+            Choices(all.indexOfFirst { it.first == look.brightness }, all.size, role = Role.RadioButton, onChoose = { onLook(look.copy(brightness = all[it].first)) }) { i, on -> ChoiceText(stringResource(all[i].second), on) }
             SwitchRow(stringResource(R.string.black), stringResource(R.string.black_text), look.black) { onLook(look.copy(black = it)) }
         }
     }
@@ -148,37 +140,38 @@ private fun SmallInbox() = BoxWithConstraints(Modifier.fillMaxSize().clearAndSet
     val small = Density(LocalDensity.current.density * (maxWidth / 330.dp), 1f)
     CompositionLocalProvider(LocalDensity provides small) {
         Column(Modifier.fillMaxSize()) {
-            Row(Modifier.padding(horizontal = 16.dp, vertical = 14.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
+            Row(Modifier.padding(start = Edge, end = Edge, top = 16.dp, bottom = 10.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
                 Glyph(Icons.Menu, null)
-                Text(stringResource(R.string.inbox), Modifier.weight(1f), fontSize = 20.sp, fontWeight = Strong)
+                Text(stringResource(R.string.inbox), Modifier.weight(1f), fontSize = 24.sp, fontWeight = Strong)
                 Glyph(Icons.Search, null)
             }
-            Row(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 8.dp).fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(palette.button).padding(3.dp)) {
+            Row(Modifier.padding(horizontal = Rim).fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(palette.well).padding(3.dp)) {
                 for ((on, title) in listOf(true to R.string.priority, false to R.string.other)) Box(
-                    Modifier.weight(1f).height(38.dp).clip(RoundedCornerShape(8.dp)).background(if (on) palette.selected else palette.button), Alignment.Center,
-                ) { Text(stringResource(title), color = if (on) palette.ink else palette.faint, fontWeight = if (on) Strong else FontWeight.Medium) }
+                    Modifier.weight(1f).height(36.dp).clip(RoundedCornerShape(11.dp)).background(if (on) palette.thumb else palette.well), Alignment.Center,
+                ) { ChoiceText(stringResource(title), on) }
             }
-            New(0, "Nora Lindqvist", "Cabin keys for the weekend", "The spare set is in the blue tin", "9:42")
-            New(1, "Tomás Rey", "Revised floor plan", "I moved the door as you asked", "8:55")
-            New(0, "Dad", "Photos from the allotment", "The beans are up already", "7:30")
-            HorizontalDivider(Modifier.padding(top = 10.dp, bottom = 6.dp), color = palette.line)
+            Column(Modifier.padding(top = 8.dp, bottom = 6.dp).sheet().padding(vertical = 5.dp)) {
+                New(0, "Nora Lindqvist", "Cabin keys for the weekend", "The spare set is in the blue tin", "9:42")
+                New(1, "Tomás Rey", "Revised floor plan", "I moved the door as you asked", "8:55")
+                New(0, "Dad", "Photos from the allotment", "The beans are up already", "7:30")
+            }
             Seen(0, "Harbour Library", "Two holds are ready", "6:10")
             Seen(2, "Lars Behn", "Access for the new van", "5:48")
             Seen(1, "Per Dahl", "Lunch on Friday?", "")
         }
-        Box(Modifier.align(Alignment.BottomEnd).padding(18.dp).size(56.dp).background(palette.accent, RoundedCornerShape(16.dp)), Alignment.Center) {
+        Box(Modifier.align(Alignment.BottomEnd).padding(16.dp).size(60.dp).background(palette.accent, RoundedCornerShape(SheetCorner)), Alignment.Center) {
             Glyph(Icons.Pen, null, tint = palette.onAccent)
         }
     }
 }
 
 @Composable
-private fun New(account: Int, sender: String, subject: String, text: String, time: String) = Row(Modifier.padding(horizontal = 16.dp, vertical = 9.dp), Arrangement.spacedBy(12.dp)) {
+private fun New(account: Int, sender: String, subject: String, text: String, time: String) = Row(Modifier.padding(horizontal = Edge - Rim, vertical = 8.dp), Arrangement.spacedBy(12.dp)) {
     val palette = LocalPalette.current
-    AccountBar(palette.account(account), Modifier.height(62.dp))
+    AccountBar(palette.account(account), Modifier.padding(top = 3.dp).height(56.dp))
     Column {
         Row {
-            Text(sender, Modifier.weight(1f), fontWeight = Strong, maxLines = 1)
+            Text(sender, Modifier.weight(1f), fontSize = 16.sp, fontWeight = Strongest, maxLines = 1)
             Text(time, color = palette.faint, fontSize = 13.sp)
         }
         Text(subject, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -188,10 +181,10 @@ private fun New(account: Int, sender: String, subject: String, text: String, tim
 
 @Composable
 private fun Seen(account: Int, sender: String, subject: String, time: String) =
-    Row(Modifier.padding(horizontal = 16.dp, vertical = 9.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+    Row(Modifier.padding(horizontal = Edge, vertical = 9.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
         val palette = LocalPalette.current
-        AccountBar(palette.account(account), Modifier.height(24.dp))
-        Text(sender, maxLines = 1)
+        AccountBar(palette.account(account), Modifier.height(12.dp))
+        Text(sender, color = palette.soft, fontWeight = Firm, maxLines = 1)
         Text(subject, Modifier.weight(1f), palette.faint, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(time, color = palette.faint, fontSize = 13.sp)
     }

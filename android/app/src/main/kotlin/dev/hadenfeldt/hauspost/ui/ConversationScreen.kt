@@ -118,9 +118,11 @@ fun ConversationScreen(
         moving = false
         onMove(to, name)
     }
-    Column(Modifier.fillMaxSize().systemBarsPadding()) {
-        Row(Modifier.padding(top = 8.dp, end = 2.dp, bottom = 8.dp)) {
-            FirstButton(Icons.Back, stringResource(R.string.back), 20.dp, onBack)
+    val opening = LocalOpening.current
+    val palette = LocalPalette.current
+    Column(Modifier.fillMaxSize().pageGround(opening, palette).systemBarsPadding()) {
+        Row(Modifier.padding(top = 4.dp, end = 3.dp).onPage(opening)) {
+            FirstButton(Icons.Back, stringResource(R.string.back), onClick = onBack)
             Spacer(Modifier.weight(1f))
             if (!open.setAside) {
                 if (open.messages.isEmpty() || open.messages.any { !isMine(it, account) }) IconButton(Icons.Spam, stringResource(R.string.mark_spam), onSpam)
@@ -134,10 +136,13 @@ fun ConversationScreen(
         }
         if (open.spam || !open.setAside && open.messages.any { it.possibleSpam }) SpamNotice(open.spam, onNotSpam)
         open.snoozedUntil?.takeIf { open.inInbox && !open.setAside }?.let { SnoozedLine(it, onSnooze) }
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 20.dp, top = 14.dp, bottom = 28.dp)) {
+        Column(
+            Modifier.weight(1f).padding(horizontal = Rim).padding(top = 2.dp).growingSheet(opening, palette).onPage(opening, moves = true).clip(RoundedCornerShape(SheetCorner))
+                .verticalScroll(rememberScrollState()).padding(start = Edge - Rim, end = Edge - Rim, top = 18.dp, bottom = 24.dp),
+        ) {
             Text(
-                open.subject.ifEmpty { stringResource(R.string.no_subject) }, Modifier.padding(bottom = if (open.sorting == null && open.priority == null) 18.dp else 0.dp).semantics { heading() },
-                fontSize = 22.sp, lineHeight = 28.sp, fontWeight = Strong,
+                open.subject.ifEmpty { stringResource(R.string.no_subject) }, Modifier.padding(bottom = if (open.sorting == null && open.priority == null) 8.dp else 0.dp).semantics { heading() },
+                fontSize = 25.sp, lineHeight = 31.sp, letterSpacing = (-.5).sp, fontWeight = Strongest,
             )
             if (open.sorting != null || open.priority != null) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
@@ -148,7 +153,7 @@ fun ConversationScreen(
             if (open.messages.isEmpty() && !open.loading) Text(stringResource(R.string.mail_gone), color = LocalPalette.current.faint)
             // By message, so that what was chosen for one, such as showing its pictures, never moves to another.
             open.messages.forEachIndexed { i, message -> key(message.id) {
-                HorizontalDivider(color = LocalPalette.current.line)
+                if (i > 0) HorizontalDivider(color = palette.line)
                 val last = i == open.messages.lastIndex
                 var expanded by rememberSaveable { mutableStateOf(false) }
                 // It stays open when an answer comes in below.
@@ -170,7 +175,7 @@ fun ConversationScreen(
 
 @Composable
 private fun SnoozedLine(until: Long, onChange: () -> Unit) = Row(
-    Modifier.fillMaxWidth().background(LocalPalette.current.button).clickable(role = Role.Button, onClick = onChange).heightIn(min = 48.dp).padding(horizontal = 20.dp),
+    Modifier.onPage(LocalOpening.current).padding(horizontal = Rim, vertical = 4.dp).fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(LocalPalette.current.button).clickable(role = Role.Button, onClick = onChange).heightIn(min = 48.dp).padding(horizontal = Edge - Rim),
     Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
 ) {
     Glyph(Icons.Clock, null)
@@ -178,28 +183,32 @@ private fun SnoozedLine(until: Long, onChange: () -> Unit) = Row(
     Text(stringResource(R.string.change), color = LocalPalette.current.accent, fontWeight = FontWeight.SemiBold)
 }
 
-internal val ReplyBarHeight = 65.dp
+internal val ReplyBarHeight = 68.dp
 
 /** At the bottom, where the thumb is. The text is needed first: it says whom to answer, and what to quote. */
 @Composable
 private fun ReplyBar(toOthers: Boolean, ready: Boolean, onReply: (all: Boolean) -> Unit, onForward: () -> Unit) {
-    HorizontalDivider(color = LocalPalette.current.line)
-    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), Arrangement.spacedBy(8.dp)) {
-        BarButton(Icons.Reply, R.string.reply, Modifier.weight(1f), ready) { onReply(false) }
+    Row(Modifier.fillMaxWidth().onPage(LocalOpening.current, moves = true).padding(horizontal = Rim, vertical = 8.dp), Arrangement.spacedBy(4.dp)) {
+        BarButton(Icons.Reply, R.string.reply, Modifier.weight(1f), ready, main = true) { onReply(false) }
         if (toOthers) BarButton(Icons.ReplyAll, R.string.reply_all, Modifier.weight(1f), ready) { onReply(true) }
         // Next to two others there is only room for its icon.
-        BarButton(Icons.PassOn, R.string.forward, if (toOthers) Modifier.width(56.dp) else Modifier.weight(1f), ready, short = toOthers, onForward)
+        BarButton(Icons.PassOn, R.string.forward, if (toOthers) Modifier.width(56.dp) else Modifier.weight(1f), ready, short = toOthers, onClick = onForward)
     }
 }
 
+/** The [main] one is filled, so that it is found without reading. */
 @Composable
-private fun BarButton(icon: ImageVector, text: Int, modifier: Modifier, enabled: Boolean, short: Boolean = false, onClick: () -> Unit) = Row(
-    modifier.clip(RoundedCornerShape(8.dp)).background(LocalPalette.current.button).clickable(enabled, role = Role.Button, onClick = onClick)
-        .alpha(if (enabled) 1f else .4f).heightIn(min = 48.dp).padding(horizontal = 8.dp),
-    Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), Alignment.CenterVertically,
-) {
-    Glyph(icon, if (short) stringResource(text) else null)
-    if (!short) Text(stringResource(text), fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+private fun BarButton(icon: ImageVector, text: Int, modifier: Modifier, enabled: Boolean, short: Boolean = false, main: Boolean = false, onClick: () -> Unit) {
+    val palette = LocalPalette.current
+    val color = if (main) palette.onAccent else palette.soft
+    Row(
+        modifier.alpha(if (enabled) 1f else .4f).clip(RoundedCornerShape(17.dp)).then(if (main) Modifier.background(palette.accent) else Modifier).clickable(enabled, role = Role.Button, onClick = onClick)
+            .heightIn(min = 52.dp).padding(horizontal = 8.dp),
+        Arrangement.spacedBy(9.dp, Alignment.CenterHorizontally), Alignment.CenterVertically,
+    ) {
+        Glyph(icon, if (short) stringResource(text) else null, Modifier.size(22.dp), color)
+        if (!short) Text(stringResource(text), color = color, fontWeight = if (main) Strongest else FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
 }
 
 /** Shows the group of the conversation, and changes it for the sender. */
@@ -320,7 +329,7 @@ private fun browse(context: Context, page: String) {
 private fun SpamNotice(isSpam: Boolean, onNotSpam: () -> Unit) {
     val palette = LocalPalette.current
     Row(
-        Modifier.fillMaxWidth().background(palette.button).heightIn(min = 52.dp).padding(start = 20.dp, end = 8.dp),
+        Modifier.onPage(LocalOpening.current).padding(horizontal = Rim, vertical = 4.dp).fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(palette.button).heightIn(min = 52.dp).padding(start = Edge - Rim),
         horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically,
     ) {
         Glyph(Icons.Spam, null)
@@ -338,14 +347,14 @@ private fun sender(message: Message, account: Account, spam: Boolean) =
 
 @Composable
 private fun Collapsed(message: Message, account: Account, spam: Boolean, onOpen: () -> Unit) = Row(
-    Modifier.fillMaxWidth().clickable(onClick = onOpen).heightIn(min = 68.dp),
+    Modifier.fillMaxWidth().clickable(onClick = onOpen).heightIn(min = 48.dp),
     horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically,
 ) {
     val faint = LocalPalette.current.faint
-    Text(sender(message, account, spam), fontWeight = FontWeight.SemiBold, maxLines = 1)
+    Text(sender(message, account, spam), color = LocalPalette.current.soft, fontWeight = FontWeight.SemiBold, maxLines = 1)
     Text(message.preview, Modifier.weight(1f), faint, maxLines = 1, overflow = TextOverflow.Ellipsis)
     if (message.hasAttachment) Clip()
-    Text(shortTime(LocalContext.current, message.receivedAt), color = faint, maxLines = 1)
+    Text(shortTime(LocalContext.current, message.receivedAt), color = faint, fontSize = 12.sp, maxLines = 1)
 }
 
 @Composable
@@ -355,7 +364,7 @@ internal fun MessageView(
     onImages: ((Boolean) -> Unit)? = null,
     /** A button for it, if there is anything to press. */
     unsubscribe: (@Composable () -> Unit)? = null, belowSender: @Composable () -> Unit = {},
-) = Column(Modifier.padding(vertical = 12.dp)) {
+) = Column(Modifier.padding(vertical = 14.dp)) {
     val palette = LocalPalette.current
     val text = message.text
     val html = message.html?.takeIf { message.loaded && (text == null || isDesigned(it)) }
@@ -371,16 +380,16 @@ internal fun MessageView(
         else -> stringResource(R.string.address_to, message.address, account.name)
     }
     Row(Modifier.height(IntrinsicSize.Min).padding(bottom = 14.dp), Arrangement.spacedBy(12.dp)) {
-        AccountBar(palette.account(account.color.toInt()), Modifier.fillMaxHeight())
+        AccountBar(palette.account(account.color.toInt()), Modifier.fillMaxHeight().padding(vertical = 3.dp))
         if (!isMine(message, account)) Picture(knownName(message.sender, message.address, message.possibleSpam || spam), message.address, 40.dp, message.possibleSpam || spam)
         Column(Modifier.weight(1f)) {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(sender(message, account, spam), Modifier.weight(1f), fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(sender(message, account, spam), Modifier.weight(1f), fontSize = 16.sp, fontWeight = Strongest, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (message.hasAttachment) Clip()
-                Text(shortTime(LocalContext.current, message.receivedAt), color = palette.faint)
+                Text(longTime(LocalContext.current, message.receivedAt), color = palette.faint, fontSize = 12.sp, maxLines = 1)
             }
             // Wraps, so that the end of a long address, its domain, is never cut off.
-            if (details != null) Text(details, color = palette.faint, maxLines = 8, overflow = TextOverflow.Ellipsis)
+            if (details != null) Text(details, color = palette.faint, fontSize = 13.5.sp, lineHeight = 19.sp, maxLines = 8, overflow = TextOverflow.Ellipsis)
         }
         val choices = listOfNotNull(
             onAlways?.let { (if (always) R.string.images_not_always else R.string.images_always_long) to { once = false; it(!always) } },
@@ -399,7 +408,7 @@ internal fun MessageView(
         !message.loaded -> Text(stringResource(if (loading) R.string.loading_message else R.string.message_unavailable), color = palette.faint)
         html != null -> HtmlBody(html, once || always, dark)
         else -> SelectionContainer {
-            Text(withLinks(text.orEmpty().replace("\r", "").trim(), palette.accent), fontSize = 16.sp, lineHeight = 25.sp)
+            Text(withLinks(text.orEmpty().replace("\r", "").trim(), palette.accent), fontSize = 16.5.sp, lineHeight = 26.sp)
         }
     }
 }

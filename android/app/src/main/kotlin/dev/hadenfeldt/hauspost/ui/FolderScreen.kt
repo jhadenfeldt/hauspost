@@ -79,10 +79,10 @@ fun FolderScreen(
     val accounts = state.accounts.associateBy { it.id }
     val isSpam = open.folder == Folder.Spam
     Column(Modifier.fillMaxSize().systemBarsPadding()) {
-        Row(Modifier.padding(top = 8.dp, end = 16.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.padding(top = 8.dp, end = Edge, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             FirstButton(Icons.Back, stringResource(R.string.back), onClick = onBack)
             Text(
-                open.folder.title(state.folders), Modifier.weight(1f, fill = false).semantics { heading() }, fontSize = 20.sp, fontWeight = Strong,
+                open.folder.title(state.folders), Modifier.weight(1f, fill = false).semantics { heading() }, fontSize = 22.sp, lineHeight = 28.sp, letterSpacing = (-.4).sp, fontWeight = Strong,
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }
@@ -102,13 +102,13 @@ fun FolderScreen(
             item("end") {
                 val faint = LocalPalette.current.faint
                 when {
-                    open.loading -> Text(stringResource(R.string.loading_message), Modifier.padding(16.dp), faint)
-                    open.failed -> Row(Modifier.padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    open.loading -> Text(stringResource(R.string.loading_message), Modifier.padding(Edge), faint)
+                    open.failed -> Row(Modifier.padding(start = Edge, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text(stringResource(R.string.folder_failed), Modifier.weight(1f), faint)
                         SmallButton(R.string.try_again, onMore)
                     }
                     open.more -> LaunchedEffect(open) { onMore() }
-                    rows.isEmpty() -> Text(stringResource(if (isSpam) R.string.no_spam else R.string.folder_empty), Modifier.padding(16.dp), faint)
+                    rows.isEmpty() -> Text(stringResource(if (isSpam) R.string.no_spam else R.string.folder_empty), Modifier.padding(Edge), faint)
                 }
             }
         } }

@@ -1,5 +1,18 @@
 # What's new
 
+## 0.20.0
+
+**A new look.** The same Hauspost, drawn with more care.
+
+- What is new lies on a raised sheet, and mail you have read stays quietly below it. An open mail is a sheet of its own.
+- A new typeface, Geist, with clearer steps between sender, subject and the rest. Numbers and times line up.
+- Your accounts now have the strongest colors on the screen. The only filled buttons are the ones for writing.
+- **A mail opens out of its row**, and goes back to where it is by then. If animations are off on your phone, this one is too.
+- Updates and Promotions say who wrote, before you open them.
+- When there is nothing new, the inbox says so, and when it last checked.
+- Lists show the day, such as "Tue", for the past week. An open mail shows its full date and time.
+- All eight themes have the new layers, in light, dark and black.
+
 ## 0.19.1
 
 - The menu and back buttons, the account tabs and the mail below them now start on one line at the left.

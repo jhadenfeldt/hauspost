@@ -1,38 +1,38 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- The colors in which the app starts. They are the ones in Theme.kt, which a test makes sure of. -->
 <resources xmlns:tools="http://schemas.android.com/tools">
-    <color name="start_graphite_light">#FFFFFF</color>
+    <color name="start_graphite_light">#ECEFF3</color>
     <color name="start_graphite_light_mark">#1F5FBF</color>
-    <color name="start_graphite_dark">#1C1E22</color>
+    <color name="start_graphite_dark">#131518</color>
     <color name="start_graphite_dark_mark">#8AB4F8</color>
-    <color name="start_paper_light">#FBF6EA</color>
+    <color name="start_paper_light">#F4ECDC</color>
     <color name="start_paper_light_mark">#8A4B14</color>
-    <color name="start_paper_dark">#221D17</color>
+    <color name="start_paper_dark">#120E0B</color>
     <color name="start_paper_dark_mark">#E5B071</color>
-    <color name="start_fjord_light">#F4F7FA</color>
+    <color name="start_fjord_light">#E9EFF4</color>
     <color name="start_fjord_light_mark">#1B6484</color>
-    <color name="start_fjord_dark">#222B36</color>
+    <color name="start_fjord_dark">#12181F</color>
     <color name="start_fjord_dark_mark">#88C8DE</color>
-    <color name="start_moss_light">#F7FAF4</color>
+    <color name="start_moss_light">#EDF3E8</color>
     <color name="start_moss_light_mark">#35692B</color>
-    <color name="start_moss_dark">#1A211A</color>
+    <color name="start_moss_dark">#0D110D</color>
     <color name="start_moss_dark_mark">#9BD188</color>
-    <color name="start_plum_light">#FCF7FB</color>
+    <color name="start_plum_light">#F5ECF3</color>
     <color name="start_plum_light_mark">#8C3179</color>
-    <color name="start_plum_dark">#231B24</color>
+    <color name="start_plum_dark">#130D13</color>
     <color name="start_plum_dark_mark">#EBA6DA</color>
-    <color name="start_postgelb_light">#FFFFFF</color>
+    <color name="start_postgelb_light">#F9F5E8</color>
     <color name="start_postgelb_light_mark">#705600</color>
-    <color name="start_postgelb_dark">#1D1B15</color>
+    <color name="start_postgelb_dark">#0E0D09</color>
     <color name="start_postgelb_dark_mark">#FFCC00</color>
     <color name="start_high_contrast_light">#FFFFFF</color>
     <color name="start_high_contrast_light_mark">#003A9E</color>
     <color name="start_high_contrast_dark">#000000</color>
     <color name="start_high_contrast_dark_mark">#A9CCFF</color>
     <!-- From the wallpaper, where Android has that. -->
-    <color name="start_material_you_light">#FFFFFF</color>
+    <color name="start_material_you_light">#ECEFF3</color>
     <color name="start_material_you_light_mark">#1F5FBF</color>
-    <color name="start_material_you_dark">#1C1E22</color>
+    <color name="start_material_you_dark">#131518</color>
     <color name="start_material_you_dark_mark">#8AB4F8</color>
 
     <attr name="startBackground" format="color" />

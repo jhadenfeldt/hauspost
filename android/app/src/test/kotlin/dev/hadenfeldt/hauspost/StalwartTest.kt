@@ -96,6 +96,9 @@ class StalwartTest {
         val open = model.until("text") { it.open?.messages?.singleOrNull()?.loaded == true && it.seen.size == 1 }
         assertEquals("Schöne Feiertage", open.open!!.messages.single().text)
 
+        val checked = model.until("checked") { it.checked != null }.checked!!
+        assertTrue("$checked", checked in System.currentTimeMillis() / 1000 - 600..System.currentTimeMillis() / 1000)
+
         // A notification opens it too, and one for mail that is gone does nothing.
         model.closeConversation()
         model.openFromNotification(row.account, "gone")
@@ -347,6 +350,11 @@ class StalwartTest {
         val start = model.until("sorted") { it.ready }
         assertEquals(setOf("Hello"), subjects(start.new))
         assertEquals(mapOf(Category.UPDATES to 2, Category.PROMOTIONS to 1), start.groups)
+        // Each says who wrote, once.
+        for ((group, senders) in start.groupSenders) {
+            assertTrue("$group $senders", senders.isNotEmpty() && senders.none { it.isEmpty() } && senders == senders.distinct() && senders.size <= start.groups.getValue(group))
+        }
+        assertEquals(null, start.checked)
         assertEquals(mapOf(null to 1, bob to 1), start.counts)
 
         // Archive a group, and bring it back.
