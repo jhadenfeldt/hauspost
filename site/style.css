@@ -1,0 +1,89 @@
+/* Geist: Copyright 2024 The Geist Project Authors (https://github.com/vercel/geist-font), SIL Open Font License 1.1 */
+@font-face { font-family: Geist; src: url(/geist.woff2) format("woff2"); font-weight: 100 900; font-display: swap; }
+
+/* The colors of the app's Graphite theme, from Theme.kt. */
+:root {
+  color-scheme: light dark;
+  --background: #eceff3; --raised: #fff; --rim: #e3e6eb; --well: #dfe3e9;
+  --ink: #1b1d21; --faint: #59606b; --line: #e0e3e9; --accent: #1f5fbf; --on-accent: #fff;
+  --blue: #1f5fbf; --orange: #ab4b08; --green: #0c7566; --pink: #a83268; --violet: #7b3fc4; --yellow: #7d5b00;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: #131518; --raised: #212429; --rim: #282b31; --well: #1d2024;
+    --ink: #eceef1; --faint: #a3a9b3; --line: #30343b; --accent: #8ab4f8; --on-accent: #0f2342;
+    --blue: #8ab4f8; --orange: #f0a562; --green: #5cc9b4; --pink: #f19ac0; --violet: #c7a6f7; --yellow: #f2cf5b;
+  }
+}
+
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; scroll-behavior: smooth; }
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+body { margin: 0; background: var(--background); color: var(--ink); font: 400 17px/1.6 Geist, system-ui, sans-serif; }
+.wide { max-width: 1080px; margin-inline: auto; padding-inline: 24px; }
+a { color: var(--accent); text-underline-offset: 3px; text-decoration-thickness: 1px; }
+a:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 4px; }
+h1, h2, h3 { line-height: 1.15; text-wrap: balance; margin: 0; }
+p { margin: 0; text-wrap: pretty; }
+
+.top { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding-block: 20px; }
+.top a { color: var(--ink); text-decoration: none; }
+.name { display: flex; align-items: center; gap: 10px; font-weight: 650; font-size: 19px; }
+.name svg { width: 30px; height: 29px; color: var(--accent); }
+.top nav { display: flex; gap: 22px; font-size: 15px; }
+.top nav a { color: var(--faint); padding-block: 8px; }
+.top nav a:hover { color: var(--ink); }
+
+.hero { display: grid; grid-template-columns: 1.1fr 1fr; gap: 56px; align-items: center; padding-block: 40px 88px; }
+.hero h1 { font-size: clamp(40px, 6vw, 64px); font-weight: 680; letter-spacing: -.03em; }
+.hero .lead { font-size: 20px; color: var(--faint); margin-top: 22px; max-width: 30em; }
+.go { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 24px; margin-top: 32px; }
+.button { background: var(--accent); color: var(--on-accent); font-weight: 600; text-decoration: none; padding: 14px 24px; border-radius: 14px; }
+.small { font-size: 15px; color: var(--faint); margin-top: 18px; }
+.phones { display: flex; justify-content: center; }
+.phone { display: block; border-radius: 26px; border: 1px solid var(--line); box-shadow: 0 24px 60px -24px rgb(0 0 0 / .45); overflow: hidden; background: var(--background); }
+.phone img { display: block; width: 100%; height: auto; }
+.phones .phone { width: min(300px, 78vw); }
+
+/* What the app does, written the way it shows mail. */
+section { padding-bottom: 88px; }
+h2 { font-size: clamp(27px, 3.4vw, 36px); font-weight: 660; letter-spacing: -.02em; }
+.sheet { background: var(--raised); border: 1px solid var(--rim); border-radius: 22px; margin-top: 28px; padding: 10px 28px; }
+.row { display: grid; grid-template-columns: 4px 15em 1fr; column-gap: 18px; align-items: baseline; padding-block: 18px; }
+.row + .row { border-top: 1px solid var(--line); }
+.row::before { content: ""; align-self: stretch; border-radius: 2px; background: var(--color); }
+.row h3 { font-size: 17px; font-weight: 640; line-height: 1.5; }
+.row p { color: var(--faint); }
+
+.pair { display: grid; grid-template-columns: 1fr 1fr; gap: 48px; align-items: start; }
+.pair .phones { gap: 20px; }
+.pair .phones .phone { width: 47%; border-radius: 20px; }
+
+.read h2 { margin-bottom: 18px; }
+.read > p { max-width: 42em; }
+.read p + p, .read ul + p, .read p + ul { margin-top: 14px; }
+.read ul { padding-left: 1.15em; margin: 0; }
+.read li + li { margin-top: 8px; }
+
+footer { border-top: 1px solid var(--line); padding-block: 28px 48px; color: var(--faint); font-size: 15px; }
+footer .wide { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px 32px; }
+footer nav { display: flex; flex-wrap: wrap; gap: 8px 22px; }
+
+/* The privacy policy. */
+.text { max-width: 720px; margin: 24px auto 88px; padding: 0 24px; }
+.text h1 { font-size: clamp(36px, 5vw, 48px); font-weight: 680; letter-spacing: -.025em; margin-bottom: 16px; }
+.text h2 { font-size: 24px; margin: 44px 0 12px; }
+.text p + p, .text ul + p { margin-top: 14px; }
+.text ul { padding-left: 1.15em; margin: 14px 0; }
+.text li + li { margin-top: 10px; }
+code { font-size: .92em; background: var(--well); padding: 2px 6px; border-radius: 6px; overflow-wrap: anywhere; }
+
+@media (max-width: 820px) {
+  .hero, .pair { grid-template-columns: 1fr; gap: 44px; }
+  .hero { padding-block: 20px 64px; }
+  section { padding-bottom: 64px; }
+  .sheet { padding: 4px 18px; }
+  .row { grid-template-columns: 4px 1fr; column-gap: 14px; row-gap: 2px; }
+  .row::before { grid-row: span 2; }
+}
+@media (max-width: 420px) { .top nav { gap: 16px; } }

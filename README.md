@@ -7,7 +7,7 @@ itself, and talks to your mail server directly. No account with us, no ads, no t
 
 [<img src="docs/obtainium.png" height="48" alt="Add to Obtainium">](https://apps.obtainium.imranr.dev/redirect?r=obtainium://app/%7B%22id%22%3A%22dev.hadenfeldt.hauspost%22%2C%22url%22%3A%22https%3A%2F%2Fgithub.com%2Fjhadenfeldt%2Fhauspost%22%2C%22author%22%3A%22jhadenfeldt%22%2C%22name%22%3A%22Hauspost%22%7D)
 
-[**Download the APK**](https://github.com/jhadenfeldt/hauspost/releases/latest) · [Install with Obtainium](#install) · [Check your download](#check-your-download) · [What's new](CHANGELOG.md)
+[**Website**](https://hauspost.hadenfeldt.dev) · [**Download the APK**](https://github.com/jhadenfeldt/hauspost/releases/latest) · [Install with Obtainium](#install) · [Check your download](#check-your-download) · [What's new](CHANGELOG.md)
 
 | | | | |
 | :-: | :-: | :-: | :-: |
