@@ -47,6 +47,7 @@ import uniffi.hauspost.Snoozed
 import uniffi.hauspost.Sorting
 import uniffi.hauspost.Undo
 import uniffi.hauspost.findServer
+import uniffi.hauspost.finishInBrowser
 import uniffi.hauspost.mostSent
 import uniffi.hauspost.signIn
 import java.io.File
@@ -296,9 +297,17 @@ data class AddAccount(
     val inAll: Boolean = true,
     /** Remote ids of the shared mailboxes to add. */
     val shared: Set<String> = emptySet(),
+    /** Whether Google can be asked in the browser. */
+    val google: Boolean = false,
+    /** The user would rather use an app password. */
+    val appPassword: Boolean = false,
+    /** For an account that is here already. */
+    val again: Boolean = false,
     val busy: Boolean = false,
     val error: MailException? = null,
 ) {
+    val inBrowser get() = google && !appPassword && provider == AppPassword.Google
+
     val provider get() = AppPassword.entries.firstOrNull { foundServer.startsWith("imaps://${it.host}/") }
 }
 
@@ -324,6 +333,7 @@ class MailViewModel(
     private val storeInBackground: (delayMillis: Long) -> Unit = {},
     /** Called when there is another time to wake up, or none. See [Waker]. */
     private val wakeAt: (Long?) -> Unit = {},
+    private val googleClient: String = GoogleSignIn.CLIENT,
     private val openPriority: (Mail) -> Priority = { Priority(it, App.priorityFolder(app).path) },
     openMail: () -> Mail,
 ) : AndroidViewModel(app) {
@@ -337,8 +347,8 @@ class MailViewModel(
         },
         { SendWorker.schedule(app, it, draft = true) },
         { Waker.set(app, it) },
-        { (app as App).priority },
-        { (app as App).mail },
+        openPriority = { (app as App).priority },
+        openMail = { (app as App).mail },
     )
 
     private val mail by lazy(openMail)
@@ -1562,10 +1572,61 @@ class MailViewModel(
 
     private fun usedColors() = _state.value.accounts.map { it.color.toInt() }
 
-    fun startAdding() = _state.update { it.copy(adding = AddAccount(color = AccountColor.free(usedColors())), toast = null) }
+    fun startAdding() = _state.update { it.copy(adding = AddAccount(color = AccountColor.free(usedColors()), google = googleClient.isNotEmpty()), toast = null) }
+
+    /** For an account that the server no longer lets in. Its mail and settings stay. */
+    fun signInAgain(account: Account) {
+        startAdding()
+        edit { it.copy(address = account.username, again = true) }
+        nextStep()
+    }
+
+    /** Google's page to open, or null when that is not possible now. */
+    fun startInBrowser(): String? {
+        val form = _state.value.adding?.takeIf { it.inBrowser && !it.busy } ?: return null
+        edit { it.copy(error = null) }
+        return GoogleSignIn.start(getApplication(), googleClient, form.address.trim(), form.foundServer, form.again)
+    }
+
+    /** The browser came back with an answer. */
+    fun finishInBrowser(answer: String) {
+        val pending = GoogleSignIn.answered(getApplication(), answer) ?: return
+        signingIn?.cancel()
+        signingIn = viewModelScope.launch {
+            // Android may have closed the app meanwhile, and the form with it.
+            _state.first { it.ready }
+            if (_state.value.adding == null) startAdding()
+            edit { it.copy(step = 2, address = pending.address, foundServer = pending.server, username = pending.address, google = true, appPassword = false, again = pending.again, busy = true, error = null) }
+            try {
+                signedIn(withContext(io) { finishInBrowser(pending.started, answer, pending.server) }, inBrowser = true)
+            } catch (e: MailException) {
+                Log.write("signing in with the browser: ${e.javaClass.simpleName}")
+                edit { it.copy(error = e) }
+            }
+            edit { it.copy(busy = false) }
+        }
+    }
+
+    /** Goes on to the last step, unless the account is here already. */
+    private suspend fun signedIn(login: SignIn, inBrowser: Boolean = false) {
+        val form = _state.value.adding ?: return
+        val known = if (form.again || inBrowser) withContext(io) { mail.renew(login) } else null
+        if (known != null) {
+            stopAdding()
+            _state.update { it.copy(problems = it.problems - known, toast = Toast.Note(R.string.signed_in_again)) }
+            arrangeDelivery()
+            sync(known)
+            return
+        }
+        // In the browser, another account can be chosen than the one that was typed.
+        val address = if (inBrowser) login.username() else form.address
+        val name = address.substringAfter('@').substringBefore('.').replaceFirstChar { it.uppercase() }
+        edit { it.copy(step = 3, address = address, password = "", signIn = login, found = login.accounts(), name = name) }
+    }
 
     fun stopAdding() {
         stopWaiting()
+        GoogleSignIn.forget(getApplication())
         _state.update { it.copy(adding = null) }
     }
 
@@ -1579,7 +1640,7 @@ class MailViewModel(
     fun stepBack() {
         stopWaiting()
         when (_state.value.adding?.step) {
-            2 -> edit { it.copy(step = 1, password = "", error = null, busy = false) }
+            2 -> edit { if (it.appPassword) it.copy(appPassword = false, password = "", error = null, busy = false) else it.copy(step = 1, password = "", error = null, busy = false) }
             else -> stopAdding()
         }
     }
@@ -1597,9 +1658,8 @@ class MailViewModel(
                         edit { it.copy(step = 2, foundServer = server, username = username ?: form.address.trim()) }
                     }
                     2 -> {
-                        val login = withContext(io) { signIn(form.address.trim(), form.foundServer, form.username.trim(), form.password) }
-                        val name = form.address.substringAfter('@').substringBefore('.').replaceFirstChar { it.uppercase() }
-                        edit { it.copy(step = 3, password = "", signIn = login, found = login.accounts(), name = name) }
+                        if (form.inBrowser) return@launch edit { it.copy(busy = false) } // see `startInBrowser`
+                        signedIn(withContext(io) { signIn(form.address.trim(), form.foundServer, form.username.trim(), form.password) })
                     }
                     else -> {
                         withContext(io) { save(form) }

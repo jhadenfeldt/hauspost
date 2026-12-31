@@ -47,7 +47,7 @@ https://github.com/jhadenfeldt/hauspost
 Android asks once whether your browser may install apps. To update, install the newer APK over the old one. Your accounts
 and settings stay.
 
-Then add your account. Gmail and Yahoo need an app password: [here is how](docs/guide.md#adding-an-account).
+Then add your account. With Gmail you sign in on Google's page, and Yahoo needs an app password: [here is how](docs/guide.md#adding-an-account).
 
 ## Check your download
 
@@ -92,7 +92,7 @@ Your mail servers. Apart from them:
 ## Good to know
 
 Hauspost is young and changes often. Not there yet:
-Exchange, and signing in with Google instead of an app password. A Mac app that shares the same mail engine is planned.
+Exchange. A Mac app that shares the same mail engine is planned.
 
 Something wrong? **Settings > Log** shows what the app did, without passwords, addresses or mail. Look through it,
 then add it to an [issue](https://github.com/jhadenfeldt/hauspost/issues).

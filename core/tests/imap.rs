@@ -105,10 +105,12 @@ impl Person {
         self.boxes.lock().unwrap().iter().find(|m| m["role"] == role).unwrap()["id"].as_str().unwrap().into()
     }
     fn destroy(&self, filter: Value) {
-        jmap(self.user, json!([
+        let got = jmap(self.user, json!([
             ["Email/query", { "accountId": self.remote, "filter": filter }, "0"],
             ["Email/set", { "accountId": self.remote, "#destroy": { "resultOf": "0", "name": "Email/query", "path": "/ids" } }, "1"],
         ]));
+        // The server allows 1000 requests a minute. Mail that stays would show up in other tests.
+        assert!(got[1][0] == "Email/set" && got[1][1]["notDestroyed"].as_object().is_none_or(|n| n.is_empty()), "{got}");
     }
     /// Puts a message in a mailbox as if it had arrived there.
     fn receive(&self, role: &str, minute: u32, raw: &str) {

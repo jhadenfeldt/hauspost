@@ -234,6 +234,16 @@
     <string name="sends_with">Sends with %1$s</string>
     <string name="cannot_send">No server for sending was found. You can only read mail.</string>
     <string name="google_title">Sign in to Google</string>
+    <string name="google_browser_title">Sign in with Google</string>
+    <string name="google_browser_text">You sign in on Google\'s own page in your browser. Hauspost never sees your password.</string>
+    <string name="google_browser_open">Continue to Google</string>
+    <string name="google_unverified">Google may say that it has not verified this app. Hauspost is open source and not checked by Google yet. To go on, choose “Advanced” there.</string>
+    <string name="use_app_password">Use an app password instead</string>
+    <string name="no_browser_here">There is no browser to open Google\'s page. You can use an app password instead.</string>
+    <string name="sign_in_again">Sign in again</string>
+    <string name="signed_in_again">Signed in again</string>
+    <string name="error_not_allowed">Hauspost was not allowed to use your mail. Try again, and allow access to Gmail on Google\'s page.</string>
+    <string name="error_auth_browser">Google did not accept this sign-in. Try again.</string>
     <string name="google_text">Google does not accept your normal password in mail apps, so you need an app password.</string>
     <string name="create_app_password">Create an app password</string>
     <string name="google_create_text">If Google offers none, turn on 2-Step Verification first.</string>
@@ -397,7 +407,7 @@
     <string name="status_offline_some">%1$s cannot be reached. Showing saved mail.</string>
     <string name="status_offline">Offline. Showing saved mail.</string>
     <string name="status_auth">%1$s: sign-in was refused</string>
-    <string name="refused_text">Sign-in was refused, so no new mail arrives. If the password has changed, add the account again with the new one. Its mail and drafts stay.</string>
+    <string name="refused_text">Sign-in was refused, so no new mail arrives. Sign in again to go on. Mail, drafts and settings stay.</string>
     <string name="status_other">%1$s could not be updated: %2$s</string>
     <plurals name="messages">
         <item quantity="one">%d message</item>

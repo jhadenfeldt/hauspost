@@ -34,6 +34,11 @@ struct State {
     /// How many searches for a moved message fail before it can be found.
     slow: u32,
     refuse_smtp_login: bool,
+    /// The one that works, and what was asked of the server for tokens.
+    token: String,
+    asked: Vec<String>,
+    /// The user took the access back.
+    revoked: bool,
     /// Accepts this many more messages and drops the connection without saying so.
     drop_after_data: u32,
 }
@@ -51,7 +56,7 @@ impl Gmail {
         let smtp = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = |l: &TcpListener| l.local_addr().unwrap().port();
         let url = format!("imap://127.0.0.1:{}/?smtp=smtp%3A%2F%2F127.0.0.1%3A{}", port(&imap), port(&smtp));
-        let state = State { mail: vec![], next_uid: 10, commands: vec![], slow: 0, refuse_smtp_login: false, drop_after_data: 0 };
+        let state = State { mail: vec![], next_uid: 10, commands: vec![], slow: 0, refuse_smtp_login: false, token: String::new(), asked: vec![], revoked: false, drop_after_data: 0 };
         let me = Gmail(Arc::new(Mutex::new(state)), Url::parse(&url).unwrap());
         for (listener, serve) in [(imap, Self::imap as fn(&Self, TcpStream) -> std::io::Result<()>), (smtp, Self::smtp)] {
             let me = me.clone();
@@ -74,6 +79,44 @@ impl Gmail {
     }
     fn find(&self, subject: &str) -> Mail {
         self.state().mail.iter().find(|m| m.raw.contains(&format!("Subject: {subject}\r"))).unwrap().clone()
+    }
+
+    /// Google's server for tokens. Returns its address.
+    fn tokens(&self, scope: &'static str) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let at = format!("http://127.0.0.1:{}/token", listener.local_addr().unwrap().port());
+        let me = self.clone();
+        std::thread::spawn(move || for stream in listener.incoming() {
+            use base64::Engine as _;
+            let mut stream = stream.unwrap();
+            let mut lines = BufReader::new(stream.try_clone().unwrap());
+            let mut size = 0;
+            loop {
+                let mut line = String::new();
+                lines.read_line(&mut line).unwrap();
+                if let Some(length) = line.to_lowercase().strip_prefix("content-length:") {
+                    size = length.trim().parse().unwrap();
+                }
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            let mut form = vec![0; size];
+            lines.read_exact(&mut form).unwrap();
+            let form = String::from_utf8(form).unwrap();
+            let mut s = me.state();
+            s.asked.push(form.clone());
+            let (status, answer) = if s.revoked {
+                ("400 Bad Request", r#"{"error":"invalid_grant","error_description":"Token has been expired or revoked."}"#.to_string())
+            } else {
+                s.token = format!("ya29.{}", s.asked.len());
+                let id = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(r#"{"email":"me@gmail.com","email_verified":true}"#);
+                let first = if form.contains("authorization_code") { format!(r#","refresh_token":"1//lasting","id_token":"x.{id}.y""#) } else { String::new() };
+                ("200 OK", format!(r#"{{"access_token":"{}","expires_in":3599,"token_type":"Bearer","scope":"{scope}"{first}}}"#, s.token))
+            };
+            write!(stream, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}", answer.len()).unwrap();
+        });
+        at
     }
 
     fn imap(&self, stream: TcpStream) -> std::io::Result<()> {
@@ -112,7 +155,18 @@ impl Gmail {
                 ("AUTHENTICATE", _) => {
                     use base64::Engine as _;
                     let login = base64::engine::general_purpose::STANDARD.encode(format!("\0me@gmail.com\0{PASSWORD}"));
-                    if words[2] != login {
+                    if words[1] == "XOAUTH2" {
+                        let bearer = base64::engine::general_purpose::STANDARD.encode(format!("user=me@gmail.com\x01auth=Bearer {}\x01\x01", s.token));
+                        if s.token.is_empty() || words[2] != bearer {
+                            write!(out, "+ eyJzdGF0dXMiOiI0MDAiLCJzY2hlbWVzIjoiQmVhcmVyIn0=\r\n")?;
+                            out.flush()?;
+                            let mut nothing = String::new();
+                            lines.read_line(&mut nothing)?;
+                            assert_eq!(nothing, "\r\n");
+                            write!(out, "{tag} NO [AUTHENTICATIONFAILED] Invalid credentials (Failure)\r\n")?;
+                            continue;
+                        }
+                    } else if words[2] != login {
                         write!(out, "* NO [WEBALERT https://accounts.google.com/x] Web login required.\r\n{tag} NO [ALERT] Application-specific password required: https://support.google.com/accounts/answer/185833 (Failure)\r\n")?;
                         continue;
                     }
@@ -245,6 +299,12 @@ impl Gmail {
             }
             let answer = match line.split(' ').next().unwrap().trim_end() {
                 "EHLO" => "250-smtp.gmail.com at your service\r\n250-SIZE 35882577\r\n250-8BITMIME\r\n250-AUTH LOGIN PLAIN XOAUTH2\r\n250 SMTPUTF8",
+                "" => "535-5.7.8 Username and Password not accepted.\r\n535 5.7.8 https://support.google.com/mail/?p=BadCredentials - gsmtp",
+                "AUTH" if line.contains("XOAUTH2") && {
+                    use base64::Engine as _;
+                    let sent = base64::engine::general_purpose::STANDARD.decode(line.trim_end().rsplit(' ').next().unwrap()).unwrap();
+                    String::from_utf8(sent).unwrap() != format!("user=me@gmail.com\x01auth=Bearer {}\x01\x01", self.state().token)
+                } => "334 eyJzdGF0dXMiOiI0MDAiLCJzY2hlbWVzIjoiQmVhcmVyIn0=",
                 "AUTH" if self.state().refuse_smtp_login => "535-5.7.8 Username and Password not accepted.\r\n535 5.7.8 https://support.google.com/mail/?p=BadCredentials - gsmtp",
                 "AUTH" => "235 2.7.0 Accepted",
                 "DATA" => {
@@ -572,4 +632,54 @@ fn drafts_are_kept_at_gmail_without_leaving_old_ones() {
     engine.discard_draft(web.id).unwrap();
     engine.sync(a, &server).unwrap();
     assert_eq!((there().len(), engine.drafts().unwrap().len()), (0, 0));
+}
+
+const ALLOWED: &str = "openid https://mail.google.com/ https://www.googleapis.com/auth/userinfo.email";
+
+fn in_the_browser(gmail: &Gmail, scope: &'static str) -> Result<oauth::Granted> {
+    let mut started = oauth::start_google("id-1", "dev.example:/back", "typed@gmail.com").unwrap();
+    started.tokens = gmail.tokens(scope);
+    oauth::finish(&started, &format!("dev.example:/back?state={}&code=4%2F0Abc&scope=x", started.state))
+}
+
+#[test]
+fn signs_in_on_googles_page() {
+    let gmail = Gmail::start();
+    gmail.receive(ALL, &["\\Inbox"], 1, 1, raw("Hello", ""));
+    let granted = in_the_browser(&gmail, ALLOWED).unwrap();
+    assert_eq!(granted.address, "me@gmail.com"); // chosen there, not the one that was typed
+    let asked = gmail.state().asked.clone();
+    assert!(asked[0].contains("code=4%2F0Abc") && asked[0].contains("code_verifier=") && asked[0].contains("client_id=id-1") && !asked[0].contains("secret"), "{asked:?}");
+
+    // One token serves for reading and sending, for as long as it lasts.
+    let server = ImapBackend::connect(&gmail.1, "me@gmail.com", &granted.secret).unwrap();
+    server.check_sending().unwrap();
+    assert_eq!(gmail.state().asked.len(), 2);
+    assert!(gmail.state().asked[1].contains("grant_type=refresh_token") && gmail.state().asked[1].contains("1%2F%2Flasting"));
+
+    // Google can end a token early. A new one takes its place, and nobody notices.
+    gmail.state().token = "ya29.another".into();
+    server.check_sending().unwrap();
+    assert_eq!(gmail.state().asked.len(), 3);
+    assert!(gmail.state().commands.iter().filter(|c| c.starts_with("AUTHENTICATE")).all(|c| c.starts_with("AUTHENTICATE XOAUTH2 ")));
+
+    // Once the user takes the access back, it is over.
+    {
+        let mut s = gmail.state();
+        (s.token, s.revoked) = ("ya29.gone".into(), true);
+    }
+    assert!(matches!(server.check_sending(), Err(Error::AuthFailed)));
+    assert!(matches!(ImapBackend::connect(&gmail.1, "me@gmail.com", &granted.secret), Err(Error::AuthFailed)));
+}
+
+#[test]
+fn needs_access_to_the_mail() {
+    let gmail = Gmail::start();
+    assert!(matches!(in_the_browser(&gmail, "openid https://www.googleapis.com/auth/userinfo.email"), Err(Error::NotAllowed)));
+    // A refused token is no reason to try forever.
+    let granted = in_the_browser(&gmail, ALLOWED).unwrap();
+    let asked = gmail.state().asked.len();
+    let other = ImapBackend::connect(&gmail.1, "someone.else@gmail.com", &granted.secret);
+    assert!(matches!(other, Err(Error::AuthFailed)));
+    assert_eq!(gmail.state().asked.len(), asked + 1);
 }

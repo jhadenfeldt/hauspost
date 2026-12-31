@@ -5,8 +5,10 @@
 Type your address and Hauspost finds the servers for reading and sending. JMAP is preferred, so a
 Stalwart server is used at its best.
 
-- **Gmail** needs an [app password](https://myaccount.google.com/apppasswords), because Google does
-  not accept the normal one in mail apps. Everything else is known already. Archiving and deleting
+- **Gmail:** you sign in on Google's own page in your browser, and Hauspost never sees your password. Google may
+  say that it has not verified the app: choose "Advanced" to go on. You can take the access back at any time
+  in your [Google account](https://myaccount.google.com/connections). An
+  [app password](https://myaccount.google.com/apppasswords) works too. Everything else is known already. Archiving and deleting
   work as they do in Gmail, and it stores sent mail itself. Labels are folders here. "All Mail" must be visible to IMAP,
   as it is unless you changed that in Gmail's settings.
 - **Yahoo** needs an [app password](https://login.yahoo.com/account/security) too, which Yahoo does
@@ -16,6 +18,8 @@ Stalwart server is used at its best.
   two public services are asked: [Mozilla's list of mail providers](https://github.com/thunderbird/autoconfig),
   and Cloudflare's DNS for the servers that receive mail for the domain. They see the domain, but never
   your address. No lookup is made when you enter the server yourself.
+- When a server no longer accepts your sign-in, open the account in the settings and choose **Sign in again**. Mail, drafts
+  and settings stay. To go from an app password to signing in with Google, just add the same address again.
 - Passwords are only sent over encrypted connections to servers with a valid certificate.
 
 ## Priority and Other

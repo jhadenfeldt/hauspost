@@ -137,7 +137,7 @@ fun HauspostApp(model: MailViewModel) {
                     if (adding != null) {
                         val leave = state.accounts.isNotEmpty()
                         BackHandler(enabled = leave || adding.step == 2, onBack = model::stepBack)
-                        AddAccountScreen(adding, canClose = leave, model::edit, model::nextStep, model::stepBack, model::stopAdding)
+                        AddAccountScreen(adding, canClose = leave, model::edit, model::nextStep, model::stepBack, model::stopAdding, model::startInBrowser)
                     }
                 }
                 composing != null -> {
@@ -246,7 +246,7 @@ private fun Lists(state: UiState, model: MailViewModel, places: Places, useConta
         }
         state.accounts.any { it.id == state.editing } -> {
             val account = state.accounts.first { it.id == state.editing }
-            AccountScreen(account, onBack = { model.editAccount(null) }, model::saveAccount, onRemove = { model.removeAccount(account.id) }, canSort = state.categories.isNotEmpty(), hasPriority = state.priority.ready, sentAs = state.senders.firstOrNull { it.account == account.id }?.name, refused = state.problems[account.id] is MailException.AuthFailed)
+            AccountScreen(account, onBack = { model.editAccount(null) }, model::saveAccount, onRemove = { model.removeAccount(account.id) }, canSort = state.categories.isNotEmpty(), hasPriority = state.priority.ready, sentAs = state.senders.firstOrNull { it.account == account.id }?.name, refused = state.problems[account.id] is MailException.AuthFailed, onSignIn = { model.signInAgain(account) })
         }
         state.delivery != null -> {
             BackHandler { model.showNotifications(false) }

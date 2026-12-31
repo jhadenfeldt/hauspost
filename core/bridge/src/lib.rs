@@ -24,6 +24,9 @@ pub enum MailError {
     NoRecipient,
     #[error("too large")]
     TooLarge,
+    /// The user said no on the page of the provider, or only allowed a part.
+    #[error("access was not allowed")]
+    NotAllowed,
     #[error("{detail}")]
     Other { detail: String },
 }
@@ -33,6 +36,7 @@ impl From<core::Error> for MailError {
         match e {
             core::Error::ServerNotFound(_) => MailError::ServerNotFound,
             core::Error::AuthFailed => MailError::AuthFailed,
+            core::Error::NotAllowed => MailError::NotAllowed,
             core::Error::Insecure(_) => MailError::Insecure,
             core::Error::BadAddress(detail) => MailError::BadAddress { detail },
             core::Error::NoRecipient => MailError::NoRecipient,
@@ -602,6 +606,11 @@ pub struct SignIn {
 
 #[uniffi::export]
 impl SignIn {
+    /// The name that was signed in with.
+    pub fn username(&self) -> String {
+        self.username.clone()
+    }
+
     pub fn accounts(&self) -> Vec<FoundAccount> {
         let found = |a: &core::RemoteAccount| FoundAccount {
             remote_id: a.id.clone(),
@@ -744,6 +753,34 @@ pub fn sign_in(address: String, server: String, username: String, password: Stri
     Ok(Arc::new(SignIn { server: url.to_string(), username, password, backend }))
 }
 
+/// A sign-in that goes on in the browser. The app keeps it until the browser comes back.
+#[derive(Clone, uniffi::Record)]
+pub struct BrowserSignIn {
+    /// The page to open.
+    pub page: String,
+    pub state: String,
+    pub verifier: String,
+    pub client: String,
+    pub redirect: String,
+    pub tokens: String,
+}
+
+/// Begins to sign in at Google. `client` is the name Google knows the app by, and `redirect` opens the app again.
+#[uniffi::export]
+pub fn start_google(client: String, redirect: String, address: String) -> Result<BrowserSignIn> {
+    let s = core::oauth::start_google(&client, &redirect, &address)?;
+    Ok(BrowserSignIn { page: s.page, state: s.state, verifier: s.verifier, client: s.client, redirect: s.redirect, tokens: s.tokens })
+}
+
+/// Signs in with what the browser came back with, `answer`. The account is the one that was chosen there.
+#[uniffi::export]
+pub fn finish_in_browser(started: BrowserSignIn, answer: String, server: String) -> Result<Arc<SignIn>> {
+    let s = started;
+    let started = core::oauth::Started { page: s.page, state: s.state, verifier: s.verifier, client: s.client, redirect: s.redirect, tokens: s.tokens };
+    let granted = core::oauth::finish(&started, &answer)?;
+    sign_in(granted.address.clone(), server, granted.address, granted.secret)
+}
+
 fn parse(server: &str) -> Result<url::Url> {
     url::Url::parse(server).map_err(|e| MailError::Other { detail: e.to_string() })
 }
@@ -846,6 +883,17 @@ impl Mail {
         let id = self.engine.add_account(&sign_in.server, &sign_in.username, remote)?;
         self.engine.update_account(id, &name, color, in_unified)?;
         Ok(id)
+    }
+
+    /// Uses a new sign-in for an account that is here already, and returns its id. Null when there is none for this login.
+    pub fn renew(&self, sign_in: &SignIn) -> Result<Option<i64>> {
+        let key = key(&sign_in.server, &sign_in.username).to_lowercase();
+        let same = |a: &core::Account| self::key(&a.session_url, &a.username).to_lowercase() == key;
+        let Some(account) = self.engine.accounts()?.into_iter().find(same) else { return Ok(None) };
+        let key = self::key(&account.session_url, &account.username);
+        self.secrets.save(key.clone(), sign_in.password.clone());
+        self.connections().insert(key, sign_in.backend.clone());
+        Ok(Some(account.id))
     }
 
     /// Changes how an account appears. The server keeps its own name for it.

@@ -77,6 +77,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handle(intent: Intent) {
+        if (intent.action == Intent.ACTION_VIEW && intent.data?.scheme == packageName) return model.finishInBrowser(intent.dataString.orEmpty())
         Shared.from(intent)?.let { return model.share(it) }
         Notifier.conversation(intent.data)?.let { (account, thread) -> model.openFromNotification(account, thread) }
     }

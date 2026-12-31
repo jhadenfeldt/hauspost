@@ -209,7 +209,7 @@ fun AccountScreen(
     account: Account, onBack: () -> Unit, onSave: (Account) -> Unit, onRemove: () -> Unit, canSort: Boolean = true, hasPriority: Boolean = false,
     /** The name that the server puts on mail. Null when this account cannot send. */
     sentAs: String? = null,
-    refused: Boolean = false,
+    refused: Boolean = false, onSignIn: () -> Unit = {},
 ) {
     // What is stored can change meanwhile, so only what the user sees here is kept.
     val saver = listSaver<Account, Any>({ listOf(it.name, it.color.toInt(), it.inUnified, it.sorting, it.priority, it.senderName, it.signature) }) { kept ->
@@ -232,7 +232,10 @@ fun AccountScreen(
             verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
             Text(account.username, color = LocalPalette.current.faint)
-            if (refused) ErrorLine(stringResource(R.string.refused_text))
+            if (refused) {
+                ErrorLine(stringResource(R.string.refused_text))
+                Button(onSignIn, Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = RoundedCornerShape(8.dp)) { Text(stringResource(R.string.sign_in_again), fontWeight = FontWeight.SemiBold) }
+            }
             Field(R.string.name, edited.name, { edited = edited.copy(name = it) }, KeyboardOptions(imeAction = ImeAction.Done))
             ColorChoice(edited.color.toInt()) { edited = edited.copy(color = it.toUByte()) }
             SwitchRow(stringResource(R.string.show_in_all), stringResource(R.string.show_in_all_text), edited.inUnified) { edited = edited.copy(inUnified = it) }

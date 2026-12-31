@@ -10,6 +10,7 @@ mod engine;
 mod imap;
 mod invitation;
 mod jmap;
+pub mod oauth;
 pub mod log;
 pub mod priority;
 pub mod profile;
@@ -34,6 +35,9 @@ pub enum Error {
     ServerNotFound(String),
     #[error("the user name or password was not accepted")]
     AuthFailed,
+    /// The user said no on the page of the provider, or only allowed a part.
+    #[error("access to the mail was not allowed")]
+    NotAllowed,
     #[error("this server would send your password without encryption: {0}")]
     Insecure(String),
     /// Worth trying again later: no connection, server busy, and so on.

@@ -16,6 +16,7 @@ use crate::backend::*;
 use crate::category::{Hints, categorize};
 use crate::jmap::possible_spam;
 use crate::log::note;
+use crate::oauth::Secret;
 use crate::{Error, Result};
 use mail_parser::MessageParser;
 use mime::Part;
@@ -794,7 +795,7 @@ pub struct ImapBackend {
     url: Url,
     smtp: Option<Url>,
     address: String,
-    password: String,
+    secret: Secret,
     trust: Trust,
     accounts: Vec<RemoteAccount>,
     session: Mutex<Option<Session>>,
@@ -823,11 +824,12 @@ impl ImapBackend {
         let smtp = setting(server, "smtp").map(|s| Url::parse(&s)).transpose().map_err(protocol)?;
         // App passwords are shown in groups of four.
         let password = if find::wants_app_password(server) { password.split_whitespace().collect() } else { password.to_string() };
+        let secret = Secret::read(&password);
         let backend = Self {
             url: server.clone(),
             smtp,
             address: address.into(),
-            password,
+            secret,
             trust: Trust(certificates),
             accounts: vec![RemoteAccount { id: "mail".into(), name: address.into(), personal: true, read_only: false }],
             session: Mutex::default(),
@@ -840,9 +842,12 @@ impl ImapBackend {
     }
 
     fn sign_in(&self) -> Result<Connection> {
-        let mut connection = Connection::open(&self.url, &self.trust)?;
-        connection.sign_in(&setting(&self.url, "login").unwrap_or_else(|| self.address.clone()), &self.password)?;
-        Ok(connection)
+        let login = setting(&self.url, "login").unwrap_or_else(|| self.address.clone());
+        self.secret.sign_in(|proof| {
+            let mut connection = Connection::open(&self.url, &self.trust)?;
+            connection.sign_in(&login, &proof)?;
+            Ok(connection)
+        })
     }
 
     fn open(&self) -> Result<Session> {
@@ -877,7 +882,7 @@ impl ImapBackend {
     fn smtp(&self) -> Result<lettre::transport::smtp::client::SmtpConnection> {
         let url = self.smtp.as_ref().ok_or_else(|| Error::Protocol("this account has no server for sending".into()))?;
         let login = setting(url, "login").or_else(|| setting(&self.url, "login")).unwrap_or_else(|| self.address.clone());
-        smtp::sign_in(url, &login, &self.password, &self.trust)
+        self.secret.sign_in(|proof| smtp::sign_in(url, &login, &proof, &self.trust))
     }
 }
 

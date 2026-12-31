@@ -3,6 +3,7 @@
 use super::{Trust, wire};
 use crate::backend::{Outcome, Outgoing};
 use crate::log::{note, went};
+use crate::oauth::{self, Proof};
 use crate::text::Address;
 use crate::{Error, Result};
 use lettre::message::header::{ContentTransferEncoding, ContentType};
@@ -55,10 +56,15 @@ fn connect(url: &Url, trust: &Trust) -> Result<SmtpConnection> {
     Ok(connection)
 }
 
-pub fn sign_in(url: &Url, username: &str, password: &str, trust: &Trust) -> Result<SmtpConnection> {
+pub fn sign_in(url: &Url, username: &str, proof: &Proof, trust: &Trust) -> Result<SmtpConnection> {
     let mut connection = open(url, trust)?;
-    let login = Credentials::new(username.into(), password.into());
-    let answer = connection.auth(&[Mechanism::Plain, Mechanism::Login], &login);
+    let answer = match proof {
+        Proof::Password(password) => connection.auth(&[Mechanism::Plain, Mechanism::Login], &Credentials::new(username.into(), (*password).into())),
+        Proof::Token(token) => connection.command(format!("AUTH XOAUTH2 {}\r\n", oauth::xoauth2(username, token))).and_then(|answer| {
+            // It says why it refuses, and only then that it does.
+            if answer.has_code(334) { connection.command("\r\n") } else { Ok(answer) }
+        }),
+    };
     note!("smtp: sign in: {}", answer.as_ref().map_or_else(ToString::to_string, |_| "ok".into()));
     match answer {
         Ok(_) => Ok(connection),

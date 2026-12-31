@@ -30,3 +30,15 @@ rustup target add aarch64-linux-android x86_64-linux-android
 cd core && cargo test                      # add `-- --include-ignored` with the server running
 cd android && ./gradlew installDebug       # onto a connected phone
 ```
+
+## Signing in with Google
+
+Google knows apps by a client ID, which is in `GoogleSignIn.kt` and is not a secret. It only works together with the
+app ID and the signing key, so an app that you build and sign yourself needs its own:
+
+1. In the [Google Cloud console](https://console.cloud.google.com), make a project and turn on the Gmail API.
+2. Set up the consent screen for external users with the scope `https://mail.google.com/`, and publish it. While it is
+   only being tested, everyone has to sign in again after seven days.
+3. Create a client of the type Android with your app ID and the SHA-1 of your key, and allow a custom URI scheme for it.
+
+Without a client ID, the app offers app passwords.

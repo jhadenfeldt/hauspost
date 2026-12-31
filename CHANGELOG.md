@@ -1,5 +1,14 @@
 # What's new
 
+## 0.21.0
+
+**Sign in with Google.** Gmail no longer needs an app password. You sign in on Google's own page in your browser, and Hauspost
+never sees your password.
+
+- You already use Gmail here with an app password? It keeps working. To change over, add the same address again. Your mail and settings stay.
+- Google may say that it has not verified the app. That is true: Hauspost is open source, but Google has not checked it yet. Choose "Advanced" to go on.
+- **Sign in again.** When a server no longer accepts your sign-in, the account's page now has a button for it. You no longer have to add the account again.
+
 ## 0.20.0
 
 **A new look.** The same Hauspost, drawn with more care.

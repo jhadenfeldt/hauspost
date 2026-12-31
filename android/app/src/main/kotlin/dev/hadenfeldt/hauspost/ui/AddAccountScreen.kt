@@ -40,6 +40,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
@@ -61,6 +62,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.net.toUri
 import dev.hadenfeldt.hauspost.AccountColor
 import dev.hadenfeldt.hauspost.AddAccount
+import dev.hadenfeldt.hauspost.GoogleSignIn
 import dev.hadenfeldt.hauspost.R
 import uniffi.hauspost.MailException
 
@@ -72,6 +74,8 @@ fun AddAccountScreen(
     onNext: () -> Unit,
     onBack: () -> Unit,
     onClose: () -> Unit,
+    /** The page to sign in on, for the browser. */
+    onBrowser: () -> String? = { null },
 ) = Column(Modifier.fillMaxSize().systemBarsPadding().imePadding(), horizontalAlignment = Alignment.CenterHorizontally) {
     val palette = LocalPalette.current
     Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -90,16 +94,16 @@ fun AddAccountScreen(
         val atField = form.error is MailException.ServerNotFound || form.error is MailException.AuthFailed
         when (form.step) {
             1 -> FindServer(form, edit, onNext, error.takeIf { atField })
-            2 -> SignInForm(form, edit, onNext, error.takeIf { atField })
+            2 -> if (form.inBrowser) InBrowser(form, error, onBrowser) { edit { it.copy(appPassword = true, error = null) } } else SignInForm(form, edit, onNext, error.takeIf { atField })
             else -> Choose(form, edit)
         }
-        if (error != null && (!atField || form.step == 3)) ErrorLine(error, Modifier.semantics { liveRegion = LiveRegionMode.Assertive })
+        if (error != null && (!atField || form.step == 3) && !(form.step == 2 && form.inBrowser)) ErrorLine(error, Modifier.semantics { liveRegion = LiveRegionMode.Assertive })
         val complete = when (form.step) {
             1 -> if (form.server.isNullOrBlank()) form.address.substringAfter('@', "").isNotBlank() else true
             2 -> form.username.isNotBlank() && form.password.isNotEmpty()
             else -> true
         }
-        Button(onNext, Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled = complete && !form.busy, shape = RoundedCornerShape(8.dp)) {
+        if (form.step != 2 || !form.inBrowser) Button(onNext, Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled = complete && !form.busy, shape = RoundedCornerShape(8.dp)) {
             if (form.busy) {
                 CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
             } else {
@@ -159,6 +163,33 @@ private fun FindServer(form: AddAccount, edit: ((AddAccount) -> AddAccount) -> U
             KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go), onNext, stringResource(R.string.server_hint), error = error,
         )
     }
+}
+
+/** Asks Google in the browser. */
+@Composable
+private fun InBrowser(form: AddAccount, error: String?, onBrowser: () -> String?, onAppPassword: () -> Unit) {
+    val palette = LocalPalette.current
+    Title(R.string.google_browser_title, R.string.google_browser_text)
+    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Glyph(Icons.Check, null, tint = palette.accent)
+        Text(form.address.trim(), fontWeight = FontWeight.SemiBold)
+    }
+    val context = LocalContext.current
+    var failed by remember { mutableStateOf(false) }
+    if (error != null) ErrorLine(error, Modifier.semantics { liveRegion = LiveRegionMode.Assertive })
+    if (failed) ErrorLine(stringResource(R.string.no_browser_here))
+    Button(
+        { onBrowser()?.let { page -> failed = runCatching { GoogleSignIn.open(context, page) }.isFailure } },
+        Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled = !form.busy, shape = RoundedCornerShape(8.dp),
+    ) {
+        if (form.busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+        else {
+            Text(stringResource(R.string.google_browser_open), fontWeight = FontWeight.SemiBold)
+            Glyph(Icons.Browser, null, Modifier.padding(start = 8.dp).size(18.dp))
+        }
+    }
+    Text(stringResource(R.string.google_unverified), color = palette.faint)
+    TextButton(onAppPassword, Modifier.fillMaxWidth(), enabled = !form.busy) { Text(stringResource(R.string.use_app_password)) }
 }
 
 @Composable
@@ -307,7 +338,8 @@ private fun errorText(error: MailException, form: AddAccount) = when (error) {
             else -> R.string.error_no_server_typed
         },
     )
-    is MailException.AuthFailed -> stringResource(form.provider?.refused ?: R.string.error_auth)
+    is MailException.NotAllowed -> stringResource(R.string.error_not_allowed)
+    is MailException.AuthFailed -> stringResource(if (form.inBrowser) R.string.error_auth_browser else form.provider?.refused ?: R.string.error_auth)
     is MailException.Insecure -> stringResource(R.string.error_insecure)
     is MailException.Offline -> stringResource(R.string.error_offline)
     else -> stringResource(R.string.error_other, error.words)

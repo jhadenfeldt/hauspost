@@ -688,6 +688,10 @@ class ScreensTest {
 
     private val yahoo = AddAccount(2, "sam.hollis@yahoo.com", foundServer = "imaps://imap.mail.yahoo.com/?smtp=smtps%3A%2F%2Fsmtp.mail.yahoo.com", username = "sam.hollis@yahoo.com")
 
+    @Test fun addGoogleInTheBrowser() = show("add-google") { AddAccountScreen(gmail.copy(google = true), true, {}, {}, {}, {}) }
+
+    @Test fun addGoogleNotAllowed() = show("add-google-not-allowed", dark = false) { AddAccountScreen(gmail.copy(google = true, error = MailException.NotAllowed()), true, {}, {}, {}, {}) }
+
     @Test fun addYahoo() = show("add-yahoo") { AddAccountScreen(yahoo, true, {}, {}, {}, {}) }
 
     @Test fun addYahooRefused() = show("add-yahoo-refused", dark = false) {

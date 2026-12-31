@@ -2,6 +2,7 @@
 
 use super::Trust;
 use crate::log::{self, note, went};
+use crate::oauth::{self, Proof};
 use crate::{Error, Result};
 use base64::Engine as _;
 use std::collections::HashSet;
@@ -201,9 +202,15 @@ impl Connection {
         Ok(c)
     }
 
-    pub fn sign_in(&mut self, username: &str, password: &str) -> Result<()> {
+    pub fn sign_in(&mut self, username: &str, proof: &Proof) -> Result<()> {
         let known = std::mem::take(&mut self.abilities);
-        let answer = if known.contains("AUTH=PLAIN") {
+        let password = match proof {
+            Proof::Password(password) => password,
+            Proof::Token(_) => "",
+        };
+        let answer = if let Proof::Token(token) = proof {
+            self.run(&format!("AUTHENTICATE XOAUTH2 {}", oauth::xoauth2(username, token)))
+        } else if known.contains("AUTH=PLAIN") {
             let secret = base64::engine::general_purpose::STANDARD.encode(format!("\0{username}\0{password}"));
             if known.contains("SASL-IR") {
                 self.run(&format!("AUTHENTICATE PLAIN {secret}"))
