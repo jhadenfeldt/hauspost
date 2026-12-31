@@ -87,7 +87,10 @@ Your mail servers. Apart from them:
 - While you add an account, your mail domain is asked for its settings. If it has none, Mozilla's list of mail providers and Cloudflare's DNS are
   asked. They see the domain, never your address. You can also enter the server yourself.
 - If you turn on Priority, the language model is downloaded once from Hugging Face.
+- If you sign in with Google, Google's sign-in page, in your browser.
 - What you ask for in a mail: its images, its links, or leaving a newsletter.
+
+What is stored, and what Google sign-in is used for, is in the [privacy policy](PRIVACY.md).
 
 ## Good to know
 

@@ -8,6 +8,7 @@ never sees your password.
 - You already use Gmail here with an app password? It keeps working. To change over, add the same address again. Your mail and settings stay.
 - Google may say that it has not verified the app. That is true: Hauspost is open source, but Google has not checked it yet. Choose "Advanced" to go on.
 - **Sign in again.** When a server no longer accepts your sign-in, the account's page now has a button for it. You no longer have to add the account again.
+- **A privacy policy.** What stays on your phone, and who Hauspost talks to, is now [written down](https://github.com/jhadenfeldt/hauspost/blob/main/PRIVACY.md).
 
 ## 0.20.0
 

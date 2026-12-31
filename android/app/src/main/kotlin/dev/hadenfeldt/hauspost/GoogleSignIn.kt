@@ -17,9 +17,13 @@ import uniffi.hauspost.startGoogle
 object GoogleSignIn {
     /**
      * The name by which Google knows this app, from the Google Cloud console. It is not a secret. Google
-     * only accepts it together with the name and the signature of this app. While empty, only app passwords are offered.
+     * only accepts it together with the name and the signature of this app.
      */
-    const val CLIENT = ""
+    private const val CLIENT = "535185052938-ke6ko8iglblorcc6agj9lalvu0vt58fp.apps.googleusercontent.com"
+    private const val APP = "dev.hadenfeldt.hauspost"
+
+    /** Empty in builds with another name, such as debug builds. Google would refuse them, so they only offer app passwords. */
+    fun client(context: Context) = if (context.packageName == APP) CLIENT else ""
 
     class Pending(val started: BrowserSignIn, val address: String, val server: String, val again: Boolean)
 

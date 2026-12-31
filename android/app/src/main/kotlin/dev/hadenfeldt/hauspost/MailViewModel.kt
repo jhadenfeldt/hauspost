@@ -333,7 +333,7 @@ class MailViewModel(
     private val storeInBackground: (delayMillis: Long) -> Unit = {},
     /** Called when there is another time to wake up, or none. See [Waker]. */
     private val wakeAt: (Long?) -> Unit = {},
-    private val googleClient: String = GoogleSignIn.CLIENT,
+    private val googleClient: String = GoogleSignIn.client(app),
     private val openPriority: (Mail) -> Priority = { Priority(it, App.priorityFolder(app).path) },
     openMail: () -> Mail,
 ) : AndroidViewModel(app) {

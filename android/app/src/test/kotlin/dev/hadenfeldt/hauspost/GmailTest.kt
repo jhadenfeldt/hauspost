@@ -202,5 +202,6 @@ class GmailTest {
         assertEquals(listOf(account.id), mail.accounts().map { it.id })
         assertTrue(kept.values.single().startsWith("oauth:"))
         assertEquals(null, GoogleSignIn.pending(app))
+        assertEquals("", GoogleSignIn.client(app)) // a debug build, which Google does not know
     }
 }

@@ -41,4 +41,4 @@ app ID and the signing key, so an app that you build and sign yourself needs its
    only being tested, everyone has to sign in again after seven days.
 3. Create a client of the type Android with your app ID and the SHA-1 of your key, and allow a custom URI scheme for it.
 
-Without a client ID, the app offers app passwords.
+Put both the client ID and your app ID there. Builds with another app ID, such as debug builds, only offer app passwords.
